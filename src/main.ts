@@ -1,7 +1,9 @@
 import Phaser from 'phaser';
 
 import './style.css';
-import { VIEW_HEIGHT, VIEW_WIDTH } from './config';
+import { GRID_ORIGIN_Y, RENDER_SCALE, TILE, VIEW_HEIGHT, VIEW_WIDTH } from './config';
+import { farm } from './context';
+import { BOTTOM_BAR_LAYOUT } from './scenes/bottomBarLayout';
 import { FarmScene } from './scenes/FarmScene';
 import { ShopScene } from './scenes/ShopScene';
 import { UIScene } from './scenes/UIScene';
@@ -12,12 +14,16 @@ import { UIScene } from './scenes/UIScene';
  * 场景注册顺序即渲染顺序 —— UIScene 在 FarmScene 之后注册，
  * 因此始终绘制在主场景之上；两者并行运行，互不切换。
  * ShopScene 最后注册，按需由 UIScene 启停，盖在 HUD 之上。
+ *
+ * 画布尺寸 = 设计尺寸 × RENDER_SCALE。世界坐标仍是 960×640 那一套，
+ * 各场景用相机 setZoom(RENDER_SCALE) 把世界铺满更大的后备缓冲，
+ * 从而在大屏上不再被拉伸糊掉。详见 config.ts 中 RENDER_SCALE 的注释。
  */
 const config: Phaser.Types.Core.GameConfig = {
   type: Phaser.AUTO,
   parent: 'game-root',
-  width: VIEW_WIDTH,
-  height: VIEW_HEIGHT,
+  width: VIEW_WIDTH * RENDER_SCALE,
+  height: VIEW_HEIGHT * RENDER_SCALE,
   backgroundColor: '#22301f',
   scale: {
     mode: Phaser.Scale.FIT,
@@ -27,3 +33,25 @@ const config: Phaser.Types.Core.GameConfig = {
 };
 
 new Phaser.Game(config);
+
+/**
+ * 供自动化测试读取的布局钩子（scripts/smoke.mjs 使用）。
+ *
+ * 它让测试能把「设计坐标」换算成屏幕坐标，而不必在测试脚本里重算一遍布局公式 ——
+ * 否则每次调整界面（比如这次把渲染分辨率提到 2 倍、底部栏多一个按钮）
+ * 都要同步改测试，漏改就静默点到空处、断言变红却看不出原因。
+ *
+ * 只读、无副作用，不参与任何玩法逻辑。改这些数值时不需要动测试。
+ */
+(globalThis as unknown as Record<string, unknown>).__SJY__ = {
+  // 设计空间与网格
+  viewWidth: VIEW_WIDTH,
+  viewHeight: VIEW_HEIGHT,
+  tile: TILE,
+  gridOriginY: GRID_ORIGIN_Y,
+  cols: farm.width,
+  rows: farm.height,
+  renderScale: RENDER_SCALE,
+  // 底部栏（含三个操作按钮的中心坐标）
+  bottomBar: BOTTOM_BAR_LAYOUT,
+};

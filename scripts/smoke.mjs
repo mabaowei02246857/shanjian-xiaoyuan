@@ -1,7 +1,7 @@
 /**
  * 《山间小院》端到端冒烟测试
  *
- * 通过 CDP 驱动真实 Chromium：点击画布地块、按键推进日历、开合货郎摊位，
+ * 通过 CDP 驱动真实 Chromium：点击画布地块与底部「下一天」按钮、按 E 开合货郎摊位，
  * 再用截图像素指纹判断画面是否真的发生了变化。
  *
  * ⚠️ 为什么不直接在页面内 drawImage 读画布？
@@ -31,29 +31,41 @@ const DEBUG = `http://127.0.0.1:${DEBUG_PORT}`;
 const SHOT_DIR = process.env.SJY_SHOT_DIR ?? tmpdir();
 
 // ---------------------------------------------------------------------------
-// 与 src/config.ts、FarmScene、UIScene 保持一致的布局参数
+// 布局参数：从页面暴露的 __SJY__ 钩子读取（见 src/main.ts 尾部）
 //
-// 这些数字必须跟代码同步 —— 它们是测试与实现之间唯一的耦合点，
-// 因此集中在此处一次性说明，而不是散落在各断言里。
+// 为什么不在这里再抄一份常量：坐标是测试与实现之间最脆的耦合点，
+// 界面一改（比如这次把渲染分辨率提到 2 倍、底部栏多一个「下一天」按钮）
+// 测试若还按旧坐标点，就会点到空处、断言变红却看不出原因。
+// 现在页面自己广播布局，测试跟着走；只有页面是老版本（钩子不存在）时
+// 才回退到下面这份与当前源码一致的快照。
 // ---------------------------------------------------------------------------
 
-const TILE = 48;
-const COLS = 14;
-const ROWS = 9;
-const ORIGIN_X = (960 - COLS * TILE) / 2; // 144
-const ORIGIN_Y = 96; // config.ts 的 GRID_ORIGIN_Y
-const cellX = (col) => ORIGIN_X + col * TILE + TILE / 2;
-const cellY = (row) => ORIGIN_Y + row * TILE + TILE / 2;
+const FALLBACK_LAYOUT = {
+  viewWidth: 960,
+  viewHeight: 640,
+  tile: 48,
+  gridOriginY: 96,
+  cols: 14,
+  rows: 9,
+  renderScale: 2,
+  bottomBar: {
+    hotbarY: 574,
+    hotbarSlot: 52,
+    hotbarGap: 8,
+    slots: 8,
+    buttonW: 84,
+    buttonCenterY: 600,
+    dayButtonX: 628,
+    shopButtonX: 724,
+    restartButtonX: 820,
+  },
+};
 
-// 底部工具栏：8 格 × 52 + 7 × 8 = 472 宽，外加两个 84 宽按钮
-const HOTBAR_SLOT = 52;
-const HOTBAR_Y = 574;
-const HOTBAR_WIDTH = 8 * HOTBAR_SLOT + 7 * 8;
-const BOTTOM_WIDTH = HOTBAR_WIDTH + 16 + 84 + 12 + 84;
-const TOOLBAR_X = (960 - BOTTOM_WIDTH) / 2;
-const SHOP_BUTTON_X = TOOLBAR_X + HOTBAR_WIDTH + 16;
-const RESTART_BUTTON_X = SHOP_BUTTON_X + 84 + 12;
-const SLOT_CENTER_Y = HOTBAR_Y + HOTBAR_SLOT / 2;
+let L = FALLBACK_LAYOUT;
+
+const originX = () => (L.viewWidth - L.cols * L.tile) / 2;
+const cellX = (col) => originX() + col * L.tile + L.tile / 2;
+const cellY = (row) => L.gridOriginY + row * L.tile + L.tile / 2;
 
 // 货郎摊位面板（ShopScene 顶部常量）
 const SHOP_PANEL = { x: 110, y: 92, w: 740, h: 436 };
@@ -246,12 +258,20 @@ async function viewportTransform(client) {
   );
 }
 
-const toViewportRect = (t, gx, gy, gw, gh) => ({
-  x: t.left + gx * t.scale,
-  y: t.top + gy * t.scale,
-  w: gw * t.scale,
-  h: gh * t.scale,
-});
+/**
+ * 设计坐标（960×640 世界空间）→ 视口 CSS 像素。
+ * 画布后备缓冲 = 设计尺寸 × renderScale，所以换算要乘两层缩放：
+ * renderScale（世界→缓冲）与 t.scale（缓冲→CSS，来自 getBoundingClientRect）。
+ */
+const toViewportRect = (t, gx, gy, gw, gh) => {
+  const s = t.scale * L.renderScale;
+  return {
+    x: t.left + gx * s,
+    y: t.top + gy * s,
+    w: gw * s,
+    h: gh * s,
+  };
+};
 
 /** 以画布坐标点击 */
 async function clickCanvas(client, t, gx, gy) {
@@ -280,8 +300,13 @@ async function pressKey(client, key, code, keyCode) {
   await sleep(180);
 }
 
-const pressT = (client) => pressKey(client, 't', 'KeyT', 84);
-const pressB = (client) => pressKey(client, 'b', 'KeyB', 66);
+/** E：开合货郎摊位（对齐主流农场游戏的交互键位） */
+const pressE = (client) => pressKey(client, 'e', 'KeyE', 69);
+
+/** 点底部「下一天」按钮 —— 时间推进已改由按钮触发（鼠标可走完全流程） */
+async function advanceDayByButton(client, t) {
+  await clickCanvas(client, t, L.bottomBar.dayButtonX, L.bottomBar.buttonCenterY);
+}
 
 /** 画布坐标区域的像素指纹 */
 async function hashCanvasRegion(client, t, gx, gy, gw, gh) {
@@ -291,16 +316,20 @@ async function hashCanvasRegion(client, t, gx, gy, gw, gh) {
 }
 
 const hashPlot = (client, t, col, row) =>
-  hashCanvasRegion(client, t, cellX(col) - TILE / 2, cellY(row) - TILE / 2, TILE, TILE);
+  hashCanvasRegion(client, t, cellX(col) - L.tile / 2, cellY(row) - L.tile / 2, L.tile, L.tile);
 
 async function hashHud(client, t, name) {
   const [gx, gy, gw, gh] = HUD_REGIONS[name];
   return hashCanvasRegion(client, t, gx, gy, gw, gh);
 }
 
-/** 工具栏第 i 格的指纹 */
-const hashSlot = (client, t, i) =>
-  hashCanvasRegion(client, t, TOOLBAR_X + i * (HOTBAR_SLOT + 8), HOTBAR_Y, HOTBAR_SLOT, HOTBAR_SLOT);
+/** 工具栏第 i 格的指纹（格子左上角由 bottomBar 布局推得） */
+const hashSlot = (client, t, i) => {
+  const bb = L.bottomBar;
+  const toolbarX = (L.viewWidth - (bb.slots * bb.hotbarSlot + (bb.slots - 1) * bb.hotbarGap + 16 + bb.buttonW * 3 + 12 * 2)) / 2;
+  const slotX = toolbarX + i * (bb.hotbarSlot + bb.hotbarGap);
+  return hashCanvasRegion(client, t, slotX, bb.hotbarY, bb.hotbarSlot, bb.hotbarSlot);
+};
 
 async function saveShot(client, name) {
   const res = await client.send('Page.captureScreenshot', { format: 'png' });
@@ -367,6 +396,15 @@ async function main() {
   );
   check('canvas 已挂载并完成初始化', await evaluate(client, `!!document.querySelector('canvas')`), `渲染器：${renderer}`);
 
+  // 从页面读取真实布局（见 src/main.ts 的 __SJY__ 钩子）；读不到再用源码快照
+  const layoutRaw = await evaluate(client, `JSON.stringify(window.__SJY__ ?? null)`);
+  if (layoutRaw) {
+    L = JSON.parse(layoutRaw);
+    check('布局钩子 __SJY__ 可用（测试坐标与实现同源）', true, `renderScale=${L.renderScale} 画布 ${L.viewWidth * L.renderScale}×${L.viewHeight * L.renderScale}`);
+  } else {
+    check('布局钩子 __SJY__ 可用（测试坐标与实现同源）', false, '页面未暴露 __SJY__，已回退到源码快照');
+  }
+
   const t = await viewportTransform(client);
   console.log(`  视口映射：left=${t.left} top=${t.top} scale=${t.scale.toFixed(4)}`);
 
@@ -396,11 +434,11 @@ async function main() {
   check('同一天重复浇水 → 状态不再变化（幂等）', afterWater === afterWaterAgain, `${afterWater} → ${afterWaterAgain}`);
 
   // ---- 场景 2：推进日历 ----
-  console.log('\n[2] 时间推进');
+  console.log('\n[2] 时间推进（改由底部按钮触发，鼠标可走完全流程）');
   const dayBefore = await hashHud(client, t, 'day');
-  await pressT(client);
+  await advanceDayByButton(client, t);
   const dayAfter = await hashHud(client, t, 'day');
-  check('按 T → 游戏日推进，HUD 日期刷新', dayBefore !== dayAfter, `${dayBefore} → ${dayAfter}`);
+  check('点「下一天」→ 游戏日推进，HUD 日期刷新', dayBefore !== dayAfter, `${dayBefore} → ${dayAfter}`);
 
   // ---- 场景 3：灌溉至成熟 → 收获 ----
   console.log('\n[3] 灌溉至成熟 → 收获 → 入库');
@@ -408,7 +446,7 @@ async function main() {
 
   // 第 1 日已浇过 1 次；此后每日「推进一日 → 浇水」，累计凑满 9 个有效生长日
   for (let i = 1; i < GROW_DAYS; i += 1) {
-    await pressT(client);
+    await advanceDayByButton(client, t);
     await clickCanvas(client, t, cellX(P[0]), cellY(P[1]));
   }
 
@@ -430,9 +468,9 @@ async function main() {
   console.log('\n[4] 货郎摊位：卖收成换钱（任务 2.7）');
   const beforeShop = await hashCanvasRegion(client, t, 0, 60, 960, 300);
 
-  await pressB(client);
+  await pressE(client);
   const shopOpen = await hashCanvasRegion(client, t, 0, 60, 960, 300);
-  check('按 B → 打开货郎摊位', beforeShop !== shopOpen, `${beforeShop} → ${shopOpen}`);
+  check('按 E → 打开货郎摊位', beforeShop !== shopOpen, `${beforeShop} → ${shopOpen}`);
   await saveShot(client, 'shop');
 
   const moneyBeforeSell = await hashHud(client, t, 'money');
@@ -446,9 +484,9 @@ async function main() {
   const shopAfterSell = await hashCanvasRegion(client, t, 0, 60, 960, 300);
   check('卖出后摊位清单同步刷新（背包已扣减）', shopAfterSell !== shopOpen, `${shopOpen} → ${shopAfterSell}`);
 
-  await pressB(client);
+  await pressE(client);
   const shopClosed = await hashCanvasRegion(client, t, 0, 60, 960, 300);
-  check('再按 B → 收起摊位', shopClosed !== shopAfterSell, `${shopAfterSell} → ${shopClosed}`);
+  check('再按 E → 收起摊位', shopClosed !== shopAfterSell, `${shopAfterSell} → ${shopClosed}`);
 
   // ---- 场景 5：断水枯萎 ----
   console.log('\n[5] 断水枯萎路径');
@@ -456,7 +494,7 @@ async function main() {
   await clickCanvas(client, t, cellX(Q[0]), cellY(Q[1]));
   await clickCanvas(client, t, cellX(Q[0]), cellY(Q[1]));
   const qPlanted = await hashPlot(client, t, ...Q);
-  for (let i = 0; i < 3; i += 1) await pressT(client);
+  for (let i = 0; i < 3; i += 1) await advanceDayByButton(client, t);
   const qWilted = await hashPlot(client, t, ...Q);
   check('连续 3 日断水 → 作物枯萎（外观变化）', qPlanted !== qWilted, `${qPlanted} → ${qWilted}`);
 
@@ -486,7 +524,7 @@ async function main() {
   // ---- 场景 7：清档重开 ----
   console.log('\n[7] 清档重开');
   const beforeRestart = await hashHud(client, t2, 'day');
-  await clickCanvas(client, t2, RESTART_BUTTON_X + 42, SLOT_CENTER_Y);
+  await clickCanvas(client, t2, L.bottomBar.restartButtonX, L.bottomBar.buttonCenterY);
   await sleep(400);
   const afterRestart = await hashHud(client, t2, 'day');
   const plotAfterRestart = await hashPlot(client, t2, ...P);

@@ -108,6 +108,14 @@ export interface GameEventMap {
   'money:changed': { money: number; delta: number };
   /** 界面提示：操作反馈与场景化引导共用（对应交互设计决策 D1） */
   'ui:message': { text: string; kind: 'info' | 'success' | 'warn' };
+  /**
+   * 玩家通过界面入口请求推进一日（底部工具栏的「下一天」按钮）。
+   *
+   * 为什么要在意这条：按钮在 UIScene、而推进逻辑需要农田整体重绘（在 FarmScene）。
+   * 若让 UIScene 直接调场景层的方法，就变成「界面指挥场景」，方向是反的。
+   * 走总线之后，两个场景都只是各自订阅自己关心的信号。
+   */
+  'ui:dayAdvanceRequested': Record<string, never>;
 }
 
 /** 全部合法事件名 */

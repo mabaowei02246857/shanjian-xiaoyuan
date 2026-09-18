@@ -6,6 +6,7 @@ import { economy, inventory, time } from '../context';
 import { CROPS, CROP_BY_ID } from '../data/crops';
 import { ITEM_BY_ID, seedId } from '../data/items';
 import { requireNpc } from '../data/npcs';
+import { addText, applyRenderScale } from './renderScale';
 
 /**
  * 货郎摊位 —— 流程表任务 2.7 的界面部分。
@@ -48,6 +49,9 @@ export class ShopScene extends Phaser.Scene {
   }
 
   create(): void {
+    // 画布后备缓冲是设计尺寸的 RENDER_SCALE 倍，先把相机缩放回设计空间
+    applyRenderScale(this);
+
     // 遮罩：把底层画面压暗，同时吞掉落在面板之外的点击
     const mask = this.add.rectangle(0, 0, VIEW_WIDTH, VIEW_HEIGHT, 0x000000, 0.55).setOrigin(0, 0);
     mask.setInteractive();
@@ -56,24 +60,22 @@ export class ShopScene extends Phaser.Scene {
     panel.setStrokeStyle(1, COLOR_STROKE, 0.9);
 
     const npc = requireNpc('N02');
-    this.add.text(PANEL.x + 24, PANEL.y + 16, `${npc.name}的摊子`, {
+    addText(this, PANEL.x + 24, PANEL.y + 16, `${npc.name}的摊子`, {
       fontFamily: FONT_FAMILY,
       fontSize: '19px',
       color: '#e8f5e9',
     });
-    this.add.text(PANEL.x + 24, PANEL.y + 44, '只卖当季种得活的种子，也只收当季的菜', {
+    addText(this, PANEL.x + 24, PANEL.y + 44, '只卖当季种得活的种子，也只收当季的菜', {
       fontFamily: FONT_FAMILY,
       fontSize: '12px',
       color: '#9ccc9c',
     });
 
-    this.hintText = this.add
-      .text(VIEW_WIDTH / 2, PANEL.y + PANEL.h - 24, '', {
-        fontFamily: FONT_FAMILY,
-        fontSize: '13px',
-        color: '#9ccc9c',
-      })
-      .setOrigin(0.5, 0.5);
+    this.hintText = addText(this, VIEW_WIDTH / 2, PANEL.y + PANEL.h - 24, '', {
+      fontFamily: FONT_FAMILY,
+      fontSize: '13px',
+      color: '#9ccc9c',
+    }).setOrigin(0.5, 0.5);
 
     this.createCloseButton();
     this.createHeaders();
@@ -103,12 +105,12 @@ export class ShopScene extends Phaser.Scene {
   // -------------------------------------------------------------------------
 
   private createHeaders(): void {
-    this.add.text(LEFT_X, HEADER_Y, '买种子', {
+    addText(this, LEFT_X, HEADER_Y, '买种子', {
       fontFamily: FONT_FAMILY,
       fontSize: '15px',
       color: '#a5d6a7',
     });
-    this.add.text(RIGHT_X, HEADER_Y, '卖收成', {
+    addText(this, RIGHT_X, HEADER_Y, '卖收成', {
       fontFamily: FONT_FAMILY,
       fontSize: '15px',
       color: '#ffd54f',
@@ -126,13 +128,11 @@ export class ShopScene extends Phaser.Scene {
     rect.setInteractive({ useHandCursor: true });
     rect.on('pointerdown', () => this.close());
 
-    this.add
-      .text(cx, cy, '收摊（Esc 或 B）', {
-        fontFamily: FONT_FAMILY,
-        fontSize: '13px',
-        color: '#dfeedd',
-      })
-      .setOrigin(0.5, 0.5);
+    addText(this, cx, cy, '收摊（Esc 或 E）', {
+      fontFamily: FONT_FAMILY,
+      fontSize: '13px',
+      color: '#dfeedd',
+    }).setOrigin(0.5, 0.5);
   }
 
   private close(): void {
@@ -217,19 +217,19 @@ export class ShopScene extends Phaser.Scene {
 
   private addRowText(x: number, rowY: number, text: string, color: string): void {
     this.dynamic.add(
-      this.add.text(x, rowY + 8, text, { fontFamily: FONT_FAMILY, fontSize: '14px', color }),
+      addText(this, x, rowY + 8, text, { fontFamily: FONT_FAMILY, fontSize: '14px', color }),
     );
   }
 
   private addRowSubText(x: number, rowY: number, text: string, color: string): void {
     this.dynamic.add(
-      this.add.text(x, rowY + 25, text, { fontFamily: FONT_FAMILY, fontSize: '11px', color }),
+      addText(this, x, rowY + 25, text, { fontFamily: FONT_FAMILY, fontSize: '11px', color }),
     );
   }
 
   private addRowPrice(x: number, rowY: number, text: string): void {
     this.dynamic.add(
-      this.add.text(x, rowY + 12, text, {
+      addText(this, x, rowY + 12, text, {
         fontFamily: FONT_FAMILY,
         fontSize: '14px',
         color: '#ffd54f',
@@ -245,13 +245,11 @@ export class ShopScene extends Phaser.Scene {
     rect.setInteractive({ useHandCursor: true });
     rect.on('pointerdown', onClick);
 
-    const text = this.add
-      .text(x + ROW_BTN_W / 2, rowY + (ROW_H - 6) / 2, label, {
-        fontFamily: FONT_FAMILY,
-        fontSize: '13px',
-        color: '#ffffff',
-      })
-      .setOrigin(0.5, 0.5);
+    const text = addText(this, x + ROW_BTN_W / 2, rowY + (ROW_H - 6) / 2, label, {
+      fontFamily: FONT_FAMILY,
+      fontSize: '13px',
+      color: '#ffffff',
+    }).setOrigin(0.5, 0.5);
 
     this.dynamic.add(rect);
     this.dynamic.add(text);

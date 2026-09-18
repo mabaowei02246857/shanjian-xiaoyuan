@@ -9,6 +9,7 @@ import { SaveSystem } from './systems/saveSystem';
 import { createDefaultStore } from './systems/storage';
 import { TimeSystem } from './systems/timeSystem';
 import {
+  advanceOneDay as sessionAdvanceOneDay,
   loadOrStartNew as sessionLoadOrStartNew,
   restartGame as sessionRestartGame,
   saveNow as sessionSaveNow,
@@ -69,6 +70,9 @@ export const saveNow = (): boolean => sessionSaveNow(world);
 
 /** 读档；没有存档则开新局 */
 export const loadOrStartNew = (): 'loaded' | 'new' => sessionLoadOrStartNew(world);
+
+/** 推进一个游戏日（界面按钮与快捷键共用这一份实现） */
+export const advanceOneDay = (): { ok: boolean; day: number } => sessionAdvanceOneDay(world);
 
 /** 清档并重开 */
 export const restartGame = (): void => sessionRestartGame(world);

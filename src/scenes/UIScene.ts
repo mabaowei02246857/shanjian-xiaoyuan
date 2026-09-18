@@ -1,29 +1,34 @@
 import Phaser from 'phaser';
 
 import { bus } from '../bus';
-import {
-  FONT_FAMILY,
-  HOTBAR_GAP,
-  HOTBAR_SLOT,
-  HOTBAR_Y,
-  HUD_BAR_HEIGHT,
-  MESSAGE_Y,
-  VIEW_WIDTH,
-} from '../config';
+import { FONT_FAMILY, HOTBAR_SLOT, HUD_BAR_HEIGHT, MESSAGE_Y, VIEW_WIDTH } from '../config';
 import { economy, hotbar, inventory, restartGame, time } from '../context';
 import { ITEM_BY_ID } from '../data/items';
 import { SEASONS, TOTAL_DAYS } from '../data/seasons';
 import { INVENTORY_SLOTS } from '../systems/inventorySystem';
+import {
+  BUTTON_W,
+  DAY_BUTTON_X,
+  RESTART_BUTTON_X,
+  SHOP_BUTTON_X,
+  SLOT_CENTER_Y,
+  slotCenterX,
+} from './bottomBarLayout';
+import { addText, applyRenderScale } from './renderScale';
 
 /**
- * 界面场景：HUD、时间条、提示信息、底部工具栏与摊位入口。
+ * 界面场景：HUD、时间条、提示信息、底部工具栏与操作按钮。
  *
  * 与 FarmScene 并行运行 —— 这样界面元素不随摄像机滚动（立项文档 5.2）。
  * 本场景同样不含任何业务规则：所有数值都来自订阅的事件，
  * 点击工具栏只是把选中结果交给系统层（HotbarSystem），不在这里改任何状态。
  *
- * 摊位场景的生命周期由本场景单独持有（按钮与 B 键都指向同一个 toggleShop），
- * 避免两个场景各自开合同一个子场景、状态不一致。
+ * 摊位与「下一天」的入口都收敛在本场景：
+ *   - 摊位：按钮与 E 键指向同一个 toggleShop，避免两处各自开合导致状态不一致
+ *   - 下一天：只发一个总线请求，推进逻辑在编排层、重绘在 FarmScene
+ *
+ * 本文件里所有文本都走 addText()，它按 RENDER_SCALE 提高文字纹理密度。
+ * 直接写 this.add.text 会让文字在放大的画布上发虚 —— 这正是「画质低」的成因之一。
  */
 
 const BAR_BG = 0x111a12;
@@ -34,15 +39,8 @@ const SLOT_STROKE_SELECTED = 0xffd54f;
 const SWATCH_SEED = 0x2e7d32;
 const SWATCH_PRODUCE = 0xf9a825;
 
-/** 工具栏整体宽度：8 格 + 7 个间距 */
-const HOTBAR_WIDTH = INVENTORY_SLOTS * HOTBAR_SLOT + (INVENTORY_SLOTS - 1) * HOTBAR_GAP;
-const BUTTON_W = 84;
-/** 工具栏 + 货郎按钮 + 重开按钮的总宽，用于整体居中 */
-const BOTTOM_WIDTH = HOTBAR_WIDTH + 16 + BUTTON_W + 12 + BUTTON_W;
-const TOOLBAR_X = (VIEW_WIDTH - BOTTOM_WIDTH) / 2;
-const SHOP_BUTTON_X = TOOLBAR_X + HOTBAR_WIDTH + 16;
-const RESTART_BUTTON_X = SHOP_BUTTON_X + BUTTON_W + 12;
-const SLOT_CENTER_Y = HOTBAR_Y + HOTBAR_SLOT / 2;
+/** 工具栏整体宽度与按钮位置统一由 bottomBarLayout 提供 —— 测试也从那里读，
+ *  避免界面改了而测试还在按旧坐标点，静默失效。 */
 
 export class UIScene extends Phaser.Scene {
   private seasonText!: Phaser.GameObjects.Text;
@@ -66,12 +64,13 @@ export class UIScene extends Phaser.Scene {
   }
 
   create(): void {
+    applyRenderScale(this);
     this.scene.bringToTop();
 
     this.createTopBar();
     this.createMessage();
     this.createHotbar();
-    this.bindShopKeys();
+    this.bindShortcuts();
 
     // 只订阅，不反向调用场景层 —— 层间通信全部经由事件总线
     this.unsubscribers.push(
@@ -102,33 +101,29 @@ export class UIScene extends Phaser.Scene {
   private createTopBar(): void {
     this.add.rectangle(0, 0, VIEW_WIDTH, HUD_BAR_HEIGHT, BAR_BG, 0.9).setOrigin(0, 0);
 
-    this.seasonText = this.add.text(20, 14, '', {
+    this.seasonText = addText(this, 20, 14, '', {
       fontFamily: FONT_FAMILY,
       fontSize: '17px',
       color: '#e8f5e9',
     });
 
-    this.dayText = this.add.text(300, 16, '', {
+    this.dayText = addText(this, 300, 16, '', {
       fontFamily: FONT_FAMILY,
       fontSize: '15px',
       color: '#9ccc9c',
     });
 
-    this.seedText = this.add
-      .text(VIEW_WIDTH - 132, 16, '', {
-        fontFamily: FONT_FAMILY,
-        fontSize: '14px',
-        color: '#b9d6b0',
-      })
-      .setOrigin(1, 0);
+    this.seedText = addText(this, VIEW_WIDTH - 132, 16, '', {
+      fontFamily: FONT_FAMILY,
+      fontSize: '14px',
+      color: '#b9d6b0',
+    }).setOrigin(1, 0);
 
-    this.moneyText = this.add
-      .text(VIEW_WIDTH - 20, 15, '', {
-        fontFamily: FONT_FAMILY,
-        fontSize: '16px',
-        color: '#ffd54f',
-      })
-      .setOrigin(1, 0);
+    this.moneyText = addText(this, VIEW_WIDTH - 20, 15, '', {
+      fontFamily: FONT_FAMILY,
+      fontSize: '16px',
+      color: '#ffd54f',
+    }).setOrigin(1, 0);
   }
 
   // -------------------------------------------------------------------------
@@ -136,27 +131,25 @@ export class UIScene extends Phaser.Scene {
   // -------------------------------------------------------------------------
 
   private createMessage(): void {
-    this.messageText = this.add
-      .text(VIEW_WIDTH / 2, MESSAGE_Y, '', {
-        fontFamily: FONT_FAMILY,
-        fontSize: '15px',
-        color: '#ffffff',
-        backgroundColor: '#0d140bcc',
-        padding: { x: 14, y: 7 },
-      })
-      .setOrigin(0.5, 0);
+    this.messageText = addText(this, VIEW_WIDTH / 2, MESSAGE_Y, '', {
+      fontFamily: FONT_FAMILY,
+      fontSize: '15px',
+      color: '#ffffff',
+      backgroundColor: '#0d140bcc',
+      padding: { x: 14, y: 7 },
+    }).setOrigin(0.5, 0);
 
     // 文本为空时 Phaser 仍会绘制 backgroundColor，因此先隐藏，有消息时再显示
     this.messageText.setVisible(false);
   }
 
   // -------------------------------------------------------------------------
-  // 底部工具栏与入口按钮
+  // 底部工具栏与操作按钮
   // -------------------------------------------------------------------------
 
   private createHotbar(): void {
     for (let i = 0; i < INVENTORY_SLOTS; i += 1) {
-      const cx = TOOLBAR_X + i * (HOTBAR_SLOT + HOTBAR_GAP) + HOTBAR_SLOT / 2;
+      const cx = slotCenterX(i);
 
       const rect = this.add.rectangle(cx, SLOT_CENTER_Y, HOTBAR_SLOT, HOTBAR_SLOT, SLOT_BG, 0.92);
       rect.setStrokeStyle(1, SLOT_STROKE, 0.9);
@@ -168,22 +161,18 @@ export class UIScene extends Phaser.Scene {
         .rectangle(cx, SLOT_CENTER_Y - 15, HOTBAR_SLOT - 20, 8, SWATCH_SEED)
         .setVisible(false);
 
-      const label = this.add
-        .text(cx, SLOT_CENTER_Y + 2, '', {
-          fontFamily: FONT_FAMILY,
-          fontSize: '11px',
-          color: '#dfeedd',
-          align: 'center',
-        })
-        .setOrigin(0.5, 0.5);
+      const label = addText(this, cx, SLOT_CENTER_Y + 2, '', {
+        fontFamily: FONT_FAMILY,
+        fontSize: '11px',
+        color: '#dfeedd',
+        align: 'center',
+      }).setOrigin(0.5, 0.5);
 
-      const count = this.add
-        .text(cx + HOTBAR_SLOT / 2 - 5, SLOT_CENTER_Y + 15, '', {
-          fontFamily: FONT_FAMILY,
-          fontSize: '12px',
-          color: '#ffd54f',
-        })
-        .setOrigin(1, 0.5);
+      const count = addText(this, cx + HOTBAR_SLOT / 2 - 5, SLOT_CENTER_Y + 15, '', {
+        fontFamily: FONT_FAMILY,
+        fontSize: '12px',
+        color: '#ffd54f',
+      }).setOrigin(1, 0.5);
 
       this.slotRects[i] = rect;
       this.slotSwatches[i] = swatch;
@@ -192,8 +181,10 @@ export class UIScene extends Phaser.Scene {
       this.clickables.push(rect);
     }
 
+    // 「下一天」放在最靠近工具栏处 —— 三个按钮里它最常点
     this.clickables.push(
-      this.createButton(SHOP_BUTTON_X, '货郎 B', () => this.toggleShop()),
+      this.createButton(DAY_BUTTON_X, '下一天', () => bus.emit('ui:dayAdvanceRequested', {})),
+      this.createButton(SHOP_BUTTON_X, '货郎 E', () => this.toggleShop()),
       this.createButton(RESTART_BUTTON_X, '清档重开', () => {
         restartGame();
         this.showMessage('已清档，重新开始', 'warn');
@@ -208,21 +199,28 @@ export class UIScene extends Phaser.Scene {
     rect.setInteractive({ useHandCursor: true });
     rect.on('pointerdown', onClick);
 
-    this.add
-      .text(x + BUTTON_W / 2, SLOT_CENTER_Y, label, {
-        fontFamily: FONT_FAMILY,
-        fontSize: '13px',
-        color: '#dfeedd',
-      })
-      .setOrigin(0.5, 0.5);
+    addText(this, x + BUTTON_W / 2, SLOT_CENTER_Y, label, {
+      fontFamily: FONT_FAMILY,
+      fontSize: '13px',
+      color: '#dfeedd',
+    }).setOrigin(0.5, 0.5);
 
     return rect;
   }
 
-  private bindShopKeys(): void {
+  /**
+   * 快捷键。
+   *
+   * E 开合摊位 —— 与主流农场游戏（星露谷以 E 作交互键）一致，
+   * 且 E 就在 WASD 上方一行，左手不必离开家键区。
+   * 原先用 B（键盘右下角）与 T，按一次都要挪整只手，实测反馈很差。
+   *
+   * 「下一天」不设快捷键：改由按钮触发，鼠标即可走完全流程。
+   */
+  private bindShortcuts(): void {
     const kb = this.input.keyboard;
     if (!kb) return;
-    kb.on('keydown-B', () => this.toggleShop());
+    kb.on('keydown-E', () => this.toggleShop());
   }
 
   /**
@@ -242,7 +240,7 @@ export class UIScene extends Phaser.Scene {
 
     // 只有种子可选为「待播」；点到收成时给一句解释，而不是无声无息
     if (item?.kind === 'produce') {
-      this.showMessage(`${item.name}是收成，按 B 去货郎那儿卖掉`, 'info');
+      this.showMessage(`${item.name}是收成，按 E 去货郎那儿卖掉`, 'info');
       return;
     }
     hotbar.select(slot.itemId);

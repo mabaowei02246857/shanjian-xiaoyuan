@@ -3,8 +3,18 @@ import { describe, expect, it } from 'vitest';
 import { CROPS } from '../src/data/crops';
 import { seedId } from '../src/data/items';
 import { INITIAL_MONEY } from '../src/config';
-import { STARTER_SEED_COUNT, loadOrStartNew, restartGame, saveNow, startNewGame, takeSnapshot } from '../src/session';
+import {
+  STARTER_SEED_COUNT,
+  advanceOneDay,
+  loadOrStartNew,
+  restartGame,
+  saveNow,
+  startNewGame,
+  takeSnapshot,
+} from '../src/session';
 import { SAVE_KEY } from '../src/systems/saveSystem';
+import { TOTAL_DAYS } from '../src/data/seasons';
+import { isFinalDay } from '../src/systems/timeSystem';
 import { collect, makeWorld } from './helpers';
 
 /**
@@ -224,5 +234,72 @@ describe('restartGame —— 顺序正确性（本次修复的 bug）', () => {
     expect(w.farm.lifecycleAt(0, 0)).toBe('wild');
     expect(w.inventory.countOf(SEED)).toBe(STARTER_SEED_COUNT);
     expect(w.relation.stageOf('N01')).toBe(0);
+  });
+});
+
+describe('advanceOneDay —— 推进一日（按钮与快捷键共用这一份实现）', () => {
+  it('推进一天：日数 +1，并广播日期提示', () => {
+    const w = makeWorld();
+    startNewGame(w.world);
+    const messages = collect(w.bus, 'ui:message');
+
+    const result = advanceOneDay(w.world);
+
+    expect(result.ok).toBe(true);
+    expect(w.time.currentDay).toBe(2);
+    expect(messages.some((m) => m.text.includes('第 2 日'))).toBe(true);
+  });
+
+  it('推进会计入存档：再读档时日期已是推进后的', () => {
+    const w = makeWorld();
+    startNewGame(w.world);
+    advanceOneDay(w.world);
+    advanceOneDay(w.world);
+
+    const other = makeWorld();
+    other.store.set(SAVE_KEY, w.store.get(SAVE_KEY)!);
+    expect(loadOrStartNew(other.world)).toBe('loaded');
+    expect(other.time.currentDay).toBe(3);
+  });
+
+  it('推进后枯萎的地块会被上报（委托给了 FarmSystem）', () => {
+    const w = makeWorld();
+    startNewGame(w.world);
+    const seed = seedId(CROPS.find((c) => c.sowSeason === 'mangzhong')!.id);
+
+    w.farm.act(0, 0);
+    w.farm.act(0, 0, { seedItemId: seed });
+    w.farm.act(0, 0); // 第 1 日浇水
+
+    const wilted = collect(w.bus, 'crop:wilted');
+    for (let i = 0; i < 3; i += 1) advanceOneDay(w.world);
+
+    expect(w.farm.lifecycleAt(0, 0)).toBe('wilted');
+    expect(wilted).toHaveLength(1);
+  });
+
+  it('到了最后一天既不推进也不写存档，只给出提示', () => {
+    const w = makeWorld();
+    startNewGame(w.world);
+    w.time.setDay(TOTAL_DAYS);
+    const messages = collect(w.bus, 'ui:message');
+
+    const result = advanceOneDay(w.world);
+
+    expect(result.ok).toBe(false);
+    expect(result.day).toBe(TOTAL_DAYS);
+    expect(w.time.currentDay).toBe(TOTAL_DAYS);
+    expect(messages.at(-1)?.text).toContain('秋分');
+    expect(messages.at(-1)?.kind).toBe('warn');
+  });
+
+  it('连推 39 次可一路走到秋分（对应任务 3.1 的 40 日可推进）', () => {
+    const w = makeWorld();
+    startNewGame(w.world);
+    for (let i = 0; i < TOTAL_DAYS - 1; i += 1) expect(advanceOneDay(w.world).ok).toBe(true);
+
+    expect(w.time.currentDay).toBe(TOTAL_DAYS);
+    expect(isFinalDay(w.time.currentDay)).toBe(true);
+    expect(advanceOneDay(w.world).ok).toBe(false);
   });
 });

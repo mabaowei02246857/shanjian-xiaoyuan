@@ -9,6 +9,7 @@ import type { InventorySystem } from './systems/inventorySystem';
 import type { RelationSystem } from './systems/relationSystem';
 import type { SaveSnapshot, SaveSystem } from './systems/saveSystem';
 import type { TimeSystem } from './systems/timeSystem';
+import { isFinalDay } from './systems/timeSystem';
 
 /**
  * 一局游戏的编排：开局、存档、读档、重开。
@@ -102,6 +103,38 @@ export function loadOrStartNew(world: GameWorld): 'loaded' | 'new' {
 
   world.hotbar.ensureValid(world.inventory);
   return 'loaded';
+}
+
+/**
+ * 推进一个游戏日。
+ *
+ * 放在这里而不是放在场景里，是因为它现在有**两个入口**：底部工具栏的「下一天」按钮
+ * 与（历史遗留的）快捷键。若逻辑留在 FarmScene，界面层的按钮就得反向指挥场景层，
+ * 变成「UI 让场景干活」这种别扭的依赖。收进编排层后，两处入口共用同一份实现，
+ * 提示文案也只有一处，不会出现两边说法不一致。
+ *
+ * @returns ok=false 表示已经到最后一天，本次未推进
+ */
+export function advanceOneDay(world: GameWorld): { ok: boolean; day: number } {
+  if (isFinalDay(world.time.currentDay)) {
+    world.bus.emit('ui:message', { text: '已到秋分，本年结束', kind: 'warn' });
+    return { ok: false, day: world.time.currentDay };
+  }
+
+  world.time.advanceDay();
+  world.farm.refreshAfterDayAdvance();
+  saveNow(world);
+
+  world.bus.emit('ui:message', {
+    text: `第 ${world.time.currentDay} 日 · ${world.time.currentSeason.name}`,
+    kind: 'info',
+  });
+
+  if (isFinalDay(world.time.currentDay)) {
+    world.bus.emit('ui:message', { text: '秋分到了 —— 丰收宴见', kind: 'success' });
+  }
+
+  return { ok: true, day: world.time.currentDay };
 }
 
 /**

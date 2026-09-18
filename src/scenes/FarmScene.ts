@@ -2,11 +2,11 @@ import Phaser from 'phaser';
 
 import { bus } from '../bus';
 import { FONT_FAMILY, GRID_ORIGIN_Y, TILE, TITLE_Y, VIEW_WIDTH } from '../config';
-import { farm, hotbar, loadOrStartNew, saveNow, time } from '../context';
+import { advanceOneDay, farm, hotbar, loadOrStartNew, saveNow, time } from '../context';
 import { CROP_BY_ID } from '../data/crops';
 import { getProgress, getStage } from '../systems/cropSystem';
-import { isFinalDay } from '../systems/timeSystem';
 import type { CropStage } from '../types/game';
+import { addText, applyRenderScale } from './renderScale';
 
 // ---------------------------------------------------------------------------
 // 绘制参数
@@ -61,6 +61,9 @@ export class FarmScene extends Phaser.Scene {
   }
 
   create(): void {
+    // 画布后备缓冲是设计尺寸的 RENDER_SCALE 倍，先把相机缩放回设计空间
+    applyRenderScale(this);
+
     // 开局：有存档就接着玩，没有就新开一局并发放初始种子
     const mode = loadOrStartNew();
 
@@ -139,21 +142,17 @@ export class FarmScene extends Phaser.Scene {
   // -------------------------------------------------------------------------
 
   private drawTitle(): void {
-    this.add
-      .text(ORIGIN_X, TITLE_Y, '山间小院', {
-        fontFamily: FONT_FAMILY,
-        fontSize: '20px',
-        color: '#e8f5e9',
-      })
-      .setDepth(1);
+    addText(this, ORIGIN_X, TITLE_Y, '山间小院', {
+      fontFamily: FONT_FAMILY,
+      fontSize: '20px',
+      color: '#e8f5e9',
+    }).setDepth(1);
 
-    this.add
-      .text(ORIGIN_X + 96, TITLE_Y + 6, '方向键 / WASD 移动 · 点击地块操作 · T 推进一日 · B 找货郎', {
-        fontFamily: FONT_FAMILY,
-        fontSize: '13px',
-        color: '#9ccc9c',
-      })
-      .setDepth(1);
+    addText(this, ORIGIN_X + 96, TITLE_Y + 6, '方向键 / WASD 移动 · 点击地块操作 · Space 操作当前格 · E 找货郎', {
+      fontFamily: FONT_FAMILY,
+      fontSize: '13px',
+      color: '#9ccc9c',
+    }).setDepth(1);
   }
 
   private createGrid(): void {
@@ -209,16 +208,23 @@ export class FarmScene extends Phaser.Scene {
     this.keyD = kb.addKey(Phaser.Input.Keyboard.KeyCodes.D);
 
     kb.on('keydown-SPACE', () => this.act(this.col, this.row));
-    kb.on('keydown-T', () => this.advanceDay());
-    // 注意：B 键（开合货郎摊位）由 UIScene 统一处理 —— 摊位是界面层的东西，
-    // 且按钮与快捷键必须指向同一个开合动作，放在一处才不会状态不一致。
+    // 说明：这里刻意**不再绑定**远处按键。
+    // 「下一天」改由底部工具栏按钮触发（鼠标即可走完全流程），
+    // 请求经事件总线回到本场景执行；
+    // 「找货郎」改为 E —— 与主流农场游戏（星露谷以 E 作交互键）一致，
+    // 且 E 就在 WASD 上方一行，左手不必离开家键区。
 
-    // 网格之外的点击计为无效点击，供 H1 的误操作率指标使用（附录 D）
+    // 网格之外的点击计为无效点击，供 H1 的误操作率指标使用（附录 D）。
+    // 注意用 worldX/worldY 而非 x/y：相机被缩放 RENDER_SCALE 倍，
+    // x/y 是画布像素，而 isInsideGrid 与所有布局都用世界坐标（设计尺寸）。
     this.input.on('pointerdown', (pointer: Phaser.Input.Pointer) => {
-      if (!this.isInsideGrid(pointer.x, pointer.y)) {
-        bus.emit('ui:mistap', { x: Math.round(pointer.x), y: Math.round(pointer.y) });
+      if (!this.isInsideGrid(pointer.worldX, pointer.worldY)) {
+        bus.emit('ui:mistap', { x: Math.round(pointer.worldX), y: Math.round(pointer.worldY) });
       }
     });
+
+    // 「下一天」按钮由 UIScene 发出请求，经事件总线回到本场景执行
+    this.unsubscribers.push(bus.on('ui:dayAdvanceRequested', () => this.advanceDay()));
   }
 
   /**
@@ -245,26 +251,16 @@ export class FarmScene extends Phaser.Scene {
     if (result.ok) saveNow();
   }
 
+  /**
+   * 推进一日。
+   *
+   * 状态变更与提示文案都在 session.advanceOneDay 里（按钮也是调它），
+   * 本方法只负责场景侧的收尾 —— 把推进后的地块状态重绘一遍。
+   * 这样「推进一日」无论从按钮还是从其它入口触发，行为与文案都一致。
+   */
   private advanceDay(): void {
-    if (isFinalDay(time.currentDay)) {
-      bus.emit('ui:message', { text: '已到秋分，本年结束', kind: 'warn' });
-      return;
-    }
-
-    time.advanceDay();
-    farm.refreshAfterDayAdvance();
+    advanceOneDay();
     this.refreshAllPlots();
-
-    bus.emit('ui:message', {
-      text: `第 ${time.currentDay} 日 · ${time.currentSeason.name}`,
-      kind: 'info',
-    });
-
-    if (isFinalDay(time.currentDay)) {
-      bus.emit('ui:message', { text: '秋分到了 —— 丰收宴见', kind: 'success' });
-    }
-
-    saveNow();
   }
 
   // -------------------------------------------------------------------------
