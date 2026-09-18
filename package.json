@@ -5,7 +5,7 @@
   "type": "module",
   "description": "《山间小院》—— 用二十四节气替代四季的本土化农场模拟（人机交互课程设计）",
   "engines": {
-    "node": ">=24.0.0"
+    "node": "24.x"
   },
   "scripts": {
     "dev": "vite",
