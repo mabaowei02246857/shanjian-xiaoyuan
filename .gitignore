@@ -1,0 +1,20 @@
+node_modules/
+dist/
+dist-ssr/
+*.local
+
+# 日志
+*.log
+npm-debug.log*
+
+# 编辑器与系统
+.vscode/*
+!.vscode/extensions.json
+.DS_Store
+Thumbs.db
+
+# Office 临时锁文件（Word 打开 docx 时产生，非交付物）
+~$*.docx
+
+# 端到端测试的过程截图（正常情况下写在系统临时目录，此处兜底）
+.e2e-*.png

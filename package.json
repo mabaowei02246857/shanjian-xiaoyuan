@@ -1,0 +1,27 @@
+{
+  "name": "shanjian-xiaoyuan",
+  "private": true,
+  "version": "0.1.0",
+  "type": "module",
+  "description": "《山间小院》—— 用二十四节气替代四季的本土化农场模拟（人机交互课程设计）",
+  "engines": {
+    "node": ">=24.0.0"
+  },
+  "scripts": {
+    "dev": "vite",
+    "build": "tsc --noEmit && vite build",
+    "preview": "vite preview",
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run",
+    "test:watch": "vitest",
+    "test:e2e": "node scripts/smoke.mjs"
+  },
+  "dependencies": {
+    "phaser": "3.90.0"
+  },
+  "devDependencies": {
+    "typescript": "5.9.3",
+    "vite": "8.3.0",
+    "vitest": "^3.2.7"
+  }
+}
