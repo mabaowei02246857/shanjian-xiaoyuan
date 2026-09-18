@@ -17,8 +17,31 @@ export type SeasonId =
 /** 作物生长阶段 */
 export type CropStage = 'seed' | 'sprout' | 'growing' | 'mature' | 'wilted';
 
-/** 地块上可执行的动作 */
-export type PlotAction = 'till' | 'sow' | 'water' | 'harvest';
+/**
+ * 地块的生命周期状态 —— 地块状态机（流程表任务 2.4）的五种状态。
+ *
+ * 与 `CropStage` 的区别：`CropStage` 描述「作物长成什么样」，本类型描述
+ * 「这块地现在允许做什么」。前者是作物的属性，后者是地块的属性 ——
+ * 空地没有作物，但地块本身仍有状态（荒地 / 已整地）。
+ */
+export type PlotLifecycle = 'wild' | 'tilled' | 'growing' | 'harvestable' | 'wilted';
+
+/** 五种地块状态的中文名，供界面与拒绝原因复用，避免文案分散 */
+export const PLOT_LIFECYCLE_LABEL: Record<PlotLifecycle, string> = {
+  wild: '荒地',
+  tilled: '已整地',
+  growing: '生长中',
+  harvestable: '可收获',
+  wilted: '已枯萎',
+};
+
+/**
+ * 地块上可执行的动作。
+ * `clear` 与 `wither` 不来自玩家点击：前者是清理枯苗，后者由时间推进触发。
+ * 把它们一并纳入状态机，是为了让「枯萎」这条时间驱动的迁移
+ * 与玩家动作走同一套合法性判定，不留规则缝隙。
+ */
+export type PlotAction = 'till' | 'sow' | 'water' | 'harvest' | 'clear' | 'wither';
 
 /**
  * 单块田地的状态。

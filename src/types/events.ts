@@ -1,10 +1,19 @@
-import type { SeasonId } from './game';
+import type { PlotAction, PlotLifecycle, SeasonId } from './game';
+
+/** 背包格子（载荷里只带最小信息，界面按 itemId 查物品表） */
+export interface InventorySlotPayload {
+  itemId: string;
+  count: number;
+}
 
 /**
  * 事件总线的载荷表：键为事件名，值为载荷类型。
  *
  * 事件名沿用立项文档附录 D 的《埋点事件字典》，保持命名一致，
  * 使埋点系统只需订阅、无需在玩法代码里插入任何采集调用（约束三）。
+ *
+ * 本表在第 2 周随核心循环补全：新增的事件集中在「地块状态机 / 背包 / 交易 /
+ * 关系阶段 / 存档」五组，对应流程表 2.2、2.4、2.7、2.9 与关系模块的落地。
  */
 export interface GameEventMap {
   /** 时间推进后广播 */
@@ -14,10 +23,37 @@ export interface GameEventMap {
     seasonIndex: number;
     isFinalDay: boolean;
   };
+  /** 时间流速被切换（H3 的自变量，见《技术栈》§8） */
+  'time:speedChanged': { speed: number };
+
   /** 场景提示出现（用于验证 H1，见附录 D） */
   'hint:shown': { hintId: string; x: number; y: number; day: number };
-  /** 地块被操作（锄地 / 播种 / 浇水 / 收获前的通用动作） */
+
+  /** 地块被操作（锄地等玩家主动动作的通用事件） */
   'plot:acted': { x: number; y: number; action: 'till' | 'water' | 'harvest' };
+  /**
+   * 地块状态机发生一次成功迁移 —— 任务 2.4 的信号。
+   * 与 `plot:acted` 的分工：后者记录「玩家做了什么」，
+   * 本事件记录「地块变成了什么」，因此时间驱动的枯萎也走这条。
+   */
+  'plot:stateChanged': {
+    x: number;
+    y: number;
+    from: PlotLifecycle;
+    to: PlotLifecycle;
+    action: PlotAction;
+    day: number;
+  };
+  /** 地块操作被状态机拒绝（用于 H1 的误操作率指标） */
+  'plot:actionRejected': {
+    x: number;
+    y: number;
+    action: PlotAction;
+    from: PlotLifecycle;
+    reason: string;
+    day: number;
+  };
+
   /** 播种成功 */
   'crop:planted': {
     cropId: string;
@@ -33,7 +69,38 @@ export interface GameEventMap {
   'crop:harvested': { cropId: string; yield: number; day: number };
   /** 作物枯萎 */
   'crop:wilted': { cropId: string; daysSincePlanted: number };
-  /** 无效点击（用于验证 H1） */
+
+  /** 背包变化。载荷为全量快照而非增量，界面无需维护镜像状态 */
+  'inventory:changed': { slots: InventorySlotPayload[] };
+  /** 工具栏选中的种子改变 */
+  'selection:changed': { seedItemId: string | null };
+
+  /** 货郎摊位开合 */
+  'shop:opened': { day: number };
+  'shop:closed': { day: number };
+  /** 买入种子 */
+  'trade:bought': { itemId: string; qty: number; unitPrice: number; total: number; money: number };
+  /** 卖出收成 */
+  'trade:sold': { itemId: string; qty: number; unitPrice: number; total: number; money: number };
+
+  /** 关系阶段变化。注意载荷里没有点数 —— 阶段制替代好感点数制的落地 */
+  'relation:stageChanged': { npcId: string; from: number; to: number; stageName: string };
+
+  /** 存档写入 / 读取 / 清除 */
+  'save:written': { day: number; at: number };
+  'save:loaded': { day: number };
+  'save:cleared': Record<string, never>;
+  /**
+   * 一局游戏被重置（清档重开）。
+   *
+   * 为什么不能复用 `save:cleared`：清档的时机在整个重置流程的**开头**，
+   * 此时农田等系统还没回到初始状态，场景收到通知后重绘出来的是旧画面 ——
+   * 表现为「HUD 回到第 1 日，地里却还留着上一局的痕迹」。
+   * 本事件在全部系统重置完毕之后才广播，语义是「世界已经重置完成」。
+   */
+  'game:restarted': { day: number };
+
+  /** 无效点击（网格之外，用于验证 H1） */
   'ui:mistap': { x: number; y: number };
   /** 一天结束 */
   'day:end': { day: number; actionsToday: number };

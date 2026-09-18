@@ -1,0 +1,121 @@
+import type { EventBus } from './bus';
+import { CROPS } from './data/crops';
+import { seedId } from './data/items';
+import type { AnalyticsSystem } from './systems/analyticsSystem';
+import type { EconomySystem } from './systems/economySystem';
+import type { FarmSystem } from './systems/farmSystem';
+import type { HotbarSystem } from './systems/hotbarSystem';
+import type { InventorySystem } from './systems/inventorySystem';
+import type { RelationSystem } from './systems/relationSystem';
+import type { SaveSnapshot, SaveSystem } from './systems/saveSystem';
+import type { TimeSystem } from './systems/timeSystem';
+
+/**
+ * 一局游戏的编排：开局、存档、读档、重开。
+ *
+ * 为什么这些函数不放进任何系统模块：它们要同时操作五个系统，
+ * 属于装配职责；放进系统层会让系统之间互相认识，破坏单向依赖。
+ *
+ * 为什么做成接收 world 参数的普通函数，而不是直接写进 context.ts 的单例里：
+ * 这段编排里有真实的**顺序敏感逻辑**（重置期间事件的先后会决定界面读到新状态还是旧状态），
+ * 写在单例模块里就永远测不到。抽出来之后，单测用内存版 world 就能验证顺序，
+ * 而 context.ts 只负责把单例绑上去。
+ */
+
+/** 编排所依赖的全部系统。与 context.ts 里装配出来的那份是同一个形状 */
+export interface GameWorld {
+  bus: EventBus;
+  time: TimeSystem;
+  inventory: InventorySystem;
+  economy: EconomySystem;
+  relation: RelationSystem;
+  hotbar: HotbarSystem;
+  farm: FarmSystem;
+  save: SaveSystem;
+  analytics: AnalyticsSystem;
+}
+
+/** 开局赠送的种子包数。太少会让玩家一上来就被迫跑商店，太多则经济压力消失 */
+export const STARTER_SEED_COUNT = 6;
+
+/**
+ * 开始新的一局。
+ * 按当前节气发放一批适播种子 —— 否则玩家开局无种可播，
+ * 只能先去货郎那儿买，第一分钟就被卡在界面之外。
+ */
+export function startNewGame(world: GameWorld): void {
+  world.time.reset();
+  world.inventory.clear();
+  world.economy.reset();
+  world.relation.reset();
+  world.hotbar.reset();
+  world.farm.reset();
+
+  const starter = CROPS.find((c) => c.sowSeason === world.time.currentSeason.id);
+  if (starter) world.inventory.add(seedId(starter.id), STARTER_SEED_COUNT);
+  world.hotbar.ensureValid(world.inventory);
+}
+
+/** 汇总当前全部状态为一份可存档快照 */
+export function takeSnapshot(world: GameWorld): SaveSnapshot {
+  return {
+    day: world.time.currentDay,
+    money: world.economy.money,
+    inventory: world.inventory.toJSON(),
+    relations: world.relation.toJSON(),
+    farm: world.farm.toJSON(),
+  };
+}
+
+/** 立即存档，并把埋点一并落盘 */
+export function saveNow(world: GameWorld): boolean {
+  const ok = world.save.save(takeSnapshot(world));
+  world.analytics.flush();
+  return ok;
+}
+
+/**
+ * 读档；没有可用存档则开新局。
+ *
+ * @returns 'loaded' 表示这次是接着上次玩，'new' 表示是新开的一局
+ */
+export function loadOrStartNew(world: GameWorld): 'loaded' | 'new' {
+  const data = world.save.load();
+  if (!data) {
+    startNewGame(world);
+    return 'new';
+  }
+
+  world.time.setDay(data.day);
+  world.economy.load({ money: data.money });
+  world.inventory.load(data.inventory);
+  world.relation.load(data.relations);
+  const farmOk = world.farm.load(data.farm);
+
+  // 农田尺寸对不上说明存档来自另一个网格配置，此时 farm.load 内部已退回新局；
+  // 但其余系统仍带着旧数据，继续玩会出现「第 20 日却一块地都没锄」的错位，
+  // 因此整体重开。
+  if (!farmOk) {
+    startNewGame(world);
+    return 'new';
+  }
+
+  world.hotbar.ensureValid(world.inventory);
+  return 'loaded';
+}
+
+/**
+ * 清档并重开。
+ *
+ * 注意最后一步广播 `game:restarted` 而不是复用 `save:cleared`：
+ * 清档发生在整个重置流程的开头，那时农田还没回到初始状态，
+ * 场景收到 `save:cleared` 后重绘出来的会是上一局的画面。
+ * 只有等全部系统都重置完毕后再通知界面，画面才和状态一致。
+ */
+export function restartGame(world: GameWorld): void {
+  world.save.clear();
+  world.analytics.clear();
+  startNewGame(world);
+  saveNow(world);
+  world.bus.emit('game:restarted', { day: world.time.currentDay });
+}

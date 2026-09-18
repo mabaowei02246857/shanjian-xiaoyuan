@@ -1,0 +1,228 @@
+import { describe, expect, it } from 'vitest';
+
+import { CROPS } from '../src/data/crops';
+import { seedId } from '../src/data/items';
+import { INITIAL_MONEY } from '../src/config';
+import { STARTER_SEED_COUNT, loadOrStartNew, restartGame, saveNow, startNewGame, takeSnapshot } from '../src/session';
+import { SAVE_KEY } from '../src/systems/saveSystem';
+import { collect, makeWorld } from './helpers';
+
+/**
+ * 一局游戏的编排 —— 开局、存档、读档、重开。
+ *
+ * 这个文件的存在理由是一次真实 bug：清档重开时，`save:cleared` 在整个重置流程
+ * 的**开头**广播，场景收到通知后读到的是重置前的旧状态，
+ * 表现为「HUD 回到第 1 日，地里却还留着上一局的痕迹」。
+ * 顺序敏感的逻辑必须能被测到，因此它从 context.ts 的单例里抽了出来。
+ */
+
+const SEASON_CROP = CROPS.find((c) => c.sowSeason === 'mangzhong')!;
+const SEED = seedId(SEASON_CROP.id);
+
+describe('startNewGame —— 开局', () => {
+  it('回到第 1 日、初始资金、空地', () => {
+    const w = makeWorld();
+    startNewGame(w.world);
+
+    expect(w.time.currentDay).toBe(1);
+    expect(w.economy.money).toBe(INITIAL_MONEY);
+    expect(w.farm.lifecycleAt(0, 0)).toBe('wild');
+  });
+
+  it('按当季发放初始种子，否则玩家开局无种可播', () => {
+    const w = makeWorld();
+    startNewGame(w.world);
+
+    expect(w.inventory.countOf(SEED)).toBe(STARTER_SEED_COUNT);
+    expect(w.hotbar.selectedSeedItemId).toBe(SEED);
+  });
+
+  it('重置已有的进度（不是叠加）', () => {
+    const w = makeWorld();
+    startNewGame(w.world);
+    w.economy.buy(SEED, 1);
+    w.inventory.add('produce:C12', 5);
+    w.farm.act(0, 0);
+    w.time.setDay(20);
+    w.relation.gain('N01', 100);
+
+    startNewGame(w.world);
+
+    expect(w.time.currentDay).toBe(1);
+    expect(w.economy.money).toBe(INITIAL_MONEY);
+    expect(w.farm.lifecycleAt(0, 0)).toBe('wild');
+    expect(w.relation.stageOf('N01')).toBe(0);
+    expect(w.inventory.countOf('produce:C12')).toBe(0);
+    // 初始种子是重新发的，不是叠加成 12 包
+    expect(w.inventory.countOf(SEED)).toBe(STARTER_SEED_COUNT);
+  });
+});
+
+describe('takeSnapshot', () => {
+  it('字段齐全且与各系统一致', () => {
+    const w = makeWorld();
+    startNewGame(w.world);
+    w.farm.act(0, 0);
+
+    const snap = takeSnapshot(w.world);
+    expect(snap.day).toBe(w.time.currentDay);
+    expect(snap.money).toBe(w.economy.money);
+    expect(snap.inventory).toEqual(w.inventory.toJSON());
+    expect(snap.relations).toEqual(w.relation.toJSON());
+    expect(snap.farm.plots).toHaveLength(w.farm.width * w.farm.height);
+  });
+});
+
+describe('saveNow / loadOrStartNew', () => {
+  it('没有存档时开新局，并返回 new', () => {
+    const w = makeWorld();
+    expect(loadOrStartNew(w.world)).toBe('new');
+    expect(w.inventory.countOf(SEED)).toBe(STARTER_SEED_COUNT);
+  });
+
+  it('存过之后读档，返回 loaded 且状态一致', () => {
+    const w = makeWorld();
+    startNewGame(w.world);
+
+    // 玩一局：买种、锄地、播种、浇水、推进日、涨关系
+    w.economy.buy(SEED, 1);
+    w.farm.act(0, 0);
+    w.farm.act(0, 0, { seedItemId: SEED });
+    w.farm.act(0, 0);
+    w.time.advanceDay();
+    w.relation.gain('N02', 50);
+    saveNow(w.world);
+
+    const expected = {
+      day: w.time.currentDay,
+      money: w.economy.money,
+      seeds: w.inventory.countOf(SEED),
+      stage: w.relation.stageOf('N02'),
+      plot: w.farm.lifecycleAt(0, 0),
+    };
+
+    // 模拟刷新：同一份存储，全新的系统实例
+    const fresh = makeWorld();
+    fresh.store.set(SAVE_KEY, w.store.get(SAVE_KEY)!);
+
+    expect(loadOrStartNew(fresh.world)).toBe('loaded');
+    expect(fresh.time.currentDay).toBe(expected.day);
+    expect(fresh.economy.money).toBe(expected.money);
+    expect(fresh.inventory.countOf(SEED)).toBe(expected.seeds);
+    expect(fresh.relation.stageOf('N02')).toBe(expected.stage);
+    expect(fresh.farm.lifecycleAt(0, 0)).toBe(expected.plot);
+  });
+
+  it('存档的农田尺寸对不上时整体重开，而不是带着旧数据继续跑', () => {
+    const w = makeWorld();
+    startNewGame(w.world);
+    w.farm.act(0, 0);
+    w.time.setDay(15);
+    saveNow(w.world);
+
+    // 把存档里的网格改大，制造「来自另一套网格配置的存档」
+    const raw = JSON.parse(w.store.get(SAVE_KEY)!);
+    raw.farm.cols += 1;
+    w.store.set(SAVE_KEY, JSON.stringify(raw));
+
+    const w2 = makeWorld();
+    w2.store.set(SAVE_KEY, w.store.get(SAVE_KEY)!);
+
+    expect(loadOrStartNew(w2.world)).toBe('new');
+    expect(w2.time.currentDay).toBe(1);
+    expect(w2.farm.lifecycleAt(0, 0)).toBe('wild');
+  });
+});
+
+describe('restartGame —— 顺序正确性（本次修复的 bug）', () => {
+  it('清档重开后全部系统都回到初始状态', () => {
+    const w = makeWorld();
+    startNewGame(w.world);
+    w.farm.act(0, 0);
+    w.farm.act(0, 0, { seedItemId: SEED });
+    w.time.setDay(12);
+    w.economy.buy(SEED, 1);
+
+    restartGame(w.world);
+
+    expect(w.time.currentDay).toBe(1);
+    expect(w.economy.money).toBe(INITIAL_MONEY);
+    expect(w.farm.lifecycleAt(0, 0)).toBe('wild');
+    expect(w.inventory.countOf(SEED)).toBe(STARTER_SEED_COUNT);
+    expect(w.save.hasSave()).toBe(true);
+  });
+
+  it('game:restarted 广播时，农田已经回到初始状态', () => {
+    const w = makeWorld();
+    startNewGame(w.world);
+    w.farm.act(0, 0);
+    w.farm.act(0, 0, { seedItemId: SEED });
+    expect(w.farm.lifecycleAt(0, 0)).toBe('growing');
+
+    // 这是本文件的核心断言：事件到达时状态必须已经是「新局」。
+    // 若哪天有人把广播位置挪到重置之前，这条会立刻变红。
+    let stateWhenNotified: string | null = null;
+    w.bus.on('game:restarted', () => {
+      stateWhenNotified = w.farm.lifecycleAt(0, 0);
+    });
+
+    restartGame(w.world);
+    expect(stateWhenNotified).toBe('wild');
+  });
+
+  it('save:cleared 发生在重置之前，因此不能拿它当界面重绘的信号', () => {
+    const w = makeWorld();
+    startNewGame(w.world);
+    w.farm.act(0, 0);
+    w.farm.act(0, 0, { seedItemId: SEED });
+
+    let stateAtClear: string | null = null;
+    w.bus.on('save:cleared', () => {
+      stateAtClear = w.farm.lifecycleAt(0, 0);
+    });
+
+    restartGame(w.world);
+
+    // 记录这个事实，说明为什么必须另加 game:restarted
+    expect(stateAtClear).toBe('growing');
+    expect(stateAtClear).not.toBe('wild');
+  });
+
+  it('重开时清空上一局的埋点，避免两次会话的数据混在一起', () => {
+    const w = makeWorld();
+    startNewGame(w.world);
+    w.farm.act(0, 0);
+    w.analytics.flush();
+    expect(w.analytics.size).toBeGreaterThan(0);
+
+    restartGame(w.world);
+
+    // 重开之后只剩新局产生的记录（重置过程中各系统自身的广播）
+    const names = w.analytics.all().map((r) => r.name);
+    expect(names).not.toContain('plot:stateChanged');
+  });
+
+  it('重开后 game:restarted 只广播一次', () => {
+    const w = makeWorld();
+    startNewGame(w.world);
+    const events = collect(w.bus, 'game:restarted');
+    restartGame(w.world);
+    expect(events).toHaveLength(1);
+    expect(events[0].day).toBe(1);
+  });
+
+  it('反复重开不会累积副作用', () => {
+    const w = makeWorld();
+    startNewGame(w.world);
+    for (let i = 0; i < 3; i += 1) {
+      w.farm.act(0, 0);
+      w.economy.buy(SEED, 2);
+      restartGame(w.world);
+    }
+    expect(w.time.currentDay).toBe(1);
+    expect(w.economy.money).toBe(INITIAL_MONEY);
+    expect(w.farm.lifecycleAt(0, 0)).toBe('wild');
+    expect(w.inventory.countOf(SEED)).toBe(STARTER_SEED_COUNT);
+    expect(w.relation.stageOf('N01')).toBe(0);
+  });
+});

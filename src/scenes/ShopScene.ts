@@ -1,0 +1,288 @@
+import Phaser from 'phaser';
+
+import { bus } from '../bus';
+import { BUTTON_MIN_HEIGHT, FONT_FAMILY, VIEW_HEIGHT, VIEW_WIDTH } from '../config';
+import { economy, inventory, time } from '../context';
+import { CROPS, CROP_BY_ID } from '../data/crops';
+import { ITEM_BY_ID, seedId } from '../data/items';
+import { requireNpc } from '../data/npcs';
+
+/**
+ * 货郎摊位 —— 流程表任务 2.7 的界面部分。
+ *
+ * 完成标准：「出售后货币数值正确累加，种子成本正确扣除」。
+ * 界面本身不做任何算术 —— 买卖的校验与结算全在 EconomySystem，
+ * 这里只负责把结果显示出来、把点击转成一次 buy/sell 调用。
+ *
+ * 一条设计上的呼应：摊位**只卖当季能种的种子**。这既是任务 3.3
+ * 「节气切换时可购种子种类变化」的前置实现，也让「不知道该种什么」这件事
+ * 由货郎的货架来回答，而不是靠弹一段说明文字 —— 对应《游戏设定》
+ * 「以世界状态回声替代文字教程」的主张。
+ */
+
+const PANEL = { x: 110, y: 92, w: 740, h: 436 };
+const COL_GAP = 16;
+const COL_W = (PANEL.w - 24 * 2 - COL_GAP) / 2;
+const LEFT_X = PANEL.x + 24;
+const RIGHT_X = LEFT_X + COL_W + COL_GAP;
+const HEADER_Y = PANEL.y + 76;
+const ROW_TOP = HEADER_Y + 30;
+const ROW_H = 42;
+const MAX_ROWS = 6;
+const ROW_BTN_W = 54;
+const ROW_BTN_H = Math.max(BUTTON_MIN_HEIGHT - 6, 34);
+
+const COLOR_PANEL = 0x1a2417;
+const COLOR_ROW = 0x22301f;
+const COLOR_STROKE = 0x4a6347;
+const COLOR_BTN_BUY = 0x2f5d34;
+const COLOR_BTN_SELL = 0x7a5a1e;
+
+export class ShopScene extends Phaser.Scene {
+  private dynamic!: Phaser.GameObjects.Container;
+  private hintText!: Phaser.GameObjects.Text;
+  private unsubscribers: Array<() => void> = [];
+
+  constructor() {
+    super('ShopScene');
+  }
+
+  create(): void {
+    // 遮罩：把底层画面压暗，同时吞掉落在面板之外的点击
+    const mask = this.add.rectangle(0, 0, VIEW_WIDTH, VIEW_HEIGHT, 0x000000, 0.55).setOrigin(0, 0);
+    mask.setInteractive();
+
+    const panel = this.add.rectangle(PANEL.x, PANEL.y, PANEL.w, PANEL.h, COLOR_PANEL, 0.98).setOrigin(0, 0);
+    panel.setStrokeStyle(1, COLOR_STROKE, 0.9);
+
+    const npc = requireNpc('N02');
+    this.add.text(PANEL.x + 24, PANEL.y + 16, `${npc.name}的摊子`, {
+      fontFamily: FONT_FAMILY,
+      fontSize: '19px',
+      color: '#e8f5e9',
+    });
+    this.add.text(PANEL.x + 24, PANEL.y + 44, '只卖当季种得活的种子，也只收当季的菜', {
+      fontFamily: FONT_FAMILY,
+      fontSize: '12px',
+      color: '#9ccc9c',
+    });
+
+    this.hintText = this.add
+      .text(VIEW_WIDTH / 2, PANEL.y + PANEL.h - 24, '', {
+        fontFamily: FONT_FAMILY,
+        fontSize: '13px',
+        color: '#9ccc9c',
+      })
+      .setOrigin(0.5, 0.5);
+
+    this.createCloseButton();
+    this.createHeaders();
+
+    this.dynamic = this.add.container(0, 0);
+    this.render();
+
+    this.unsubscribers.push(
+      bus.on('inventory:changed', () => this.render()),
+      bus.on('money:changed', () => this.render()),
+    );
+
+    const kb = this.input.keyboard;
+    kb?.on('keydown-ESC', () => this.close());
+
+    // 开合状态与事件一一对应：场景真的起来了才广播 opened，
+    // 避免「事件说开了但场景没开」这类不一致
+    bus.emit('shop:opened', { day: time.currentDay });
+
+    this.events.once(Phaser.Scenes.Events.SHUTDOWN, () => {
+      for (const off of this.unsubscribers) off();
+      this.unsubscribers = [];
+      bus.emit('shop:closed', { day: time.currentDay });
+    });
+  }
+
+  // -------------------------------------------------------------------------
+
+  private createHeaders(): void {
+    this.add.text(LEFT_X, HEADER_Y, '买种子', {
+      fontFamily: FONT_FAMILY,
+      fontSize: '15px',
+      color: '#a5d6a7',
+    });
+    this.add.text(RIGHT_X, HEADER_Y, '卖收成', {
+      fontFamily: FONT_FAMILY,
+      fontSize: '15px',
+      color: '#ffd54f',
+    });
+  }
+
+  private createCloseButton(): void {
+    const w = 132;
+    const h = 36;
+    const cx = VIEW_WIDTH / 2;
+    const cy = PANEL.y + PANEL.h + 24;
+
+    const rect = this.add.rectangle(cx, cy, w, h, COLOR_ROW, 0.98);
+    rect.setStrokeStyle(1, COLOR_STROKE, 0.9);
+    rect.setInteractive({ useHandCursor: true });
+    rect.on('pointerdown', () => this.close());
+
+    this.add
+      .text(cx, cy, '收摊（Esc 或 B）', {
+        fontFamily: FONT_FAMILY,
+        fontSize: '13px',
+        color: '#dfeedd',
+      })
+      .setOrigin(0.5, 0.5);
+  }
+
+  private close(): void {
+    this.scene.stop();
+  }
+
+  // -------------------------------------------------------------------------
+  // 列表渲染
+  // -------------------------------------------------------------------------
+
+  private render(): void {
+    this.dynamic.removeAll(true);
+
+    const season = time.currentSeason;
+    // 只卖当季适播作物的种子（对应任务 3.3：节气切换时货架内容变化）
+    const buyable = CROPS.filter((c) => c.sowSeason === season.id);
+    const sellable = inventory.produces();
+
+    this.renderBuyColumn(buyable.map((c) => seedId(c.id)));
+    this.renderSellColumn(sellable.map((s) => s.itemId));
+
+    this.hintText.setText(`第 ${time.currentDay} 日 · ${season.name} · 现有 ${economy.money} 文`);
+  }
+
+  private renderBuyColumn(itemIds: readonly string[]): void {
+    if (itemIds.length === 0) {
+      this.addRowText(LEFT_X, 0, `${time.currentSeason.name}没有能下种的菜`, '#9ccc9c');
+      return;
+    }
+
+    itemIds.slice(0, MAX_ROWS).forEach((itemId, i) => {
+      const item = ITEM_BY_ID.get(itemId);
+      const crop = item ? CROP_BY_ID.get(item.cropId) : undefined;
+      if (!item || !crop) return;
+
+      const rowY = ROW_TOP + i * ROW_H;
+      this.addRowBackground(LEFT_X, rowY);
+      this.addRowText(LEFT_X + 10, rowY, item.name, '#dfeedd');
+      this.addRowPrice(LEFT_X + COL_W - 200, rowY, `${item.price} 文`);
+
+      this.addRowButton(LEFT_X + COL_W - 128, rowY, '买 1', COLOR_BTN_BUY, () => this.buy(itemId, 1));
+      this.addRowButton(LEFT_X + COL_W - 66, rowY, '买 5', COLOR_BTN_BUY, () => this.buy(itemId, 5));
+
+      // 顺手标一句生长天数，让「买哪个」这件事有依据
+      this.addRowSubText(LEFT_X + 10, rowY, `${crop.growDays} 日成熟`, '#8fae86');
+    });
+  }
+
+  private renderSellColumn(itemIds: readonly string[]): void {
+    if (itemIds.length === 0) {
+      this.addRowText(RIGHT_X, 0, '背包里还没有收成', '#9ccc9c');
+      return;
+    }
+
+    itemIds.slice(0, MAX_ROWS).forEach((itemId, i) => {
+      const item = ITEM_BY_ID.get(itemId);
+      if (!item) return;
+
+      const have = inventory.countOf(itemId);
+      const rowY = ROW_TOP + i * ROW_H;
+      this.addRowBackground(RIGHT_X, rowY);
+      this.addRowText(RIGHT_X + 10, rowY, item.name, '#dfeedd');
+      this.addRowPrice(RIGHT_X + COL_W - 200, rowY, `${item.price} 文`);
+      this.addRowSubText(RIGHT_X + 10, rowY, `有 ${have} 份`, '#c8b071');
+
+      this.addRowButton(RIGHT_X + COL_W - 128, rowY, '卖 1', COLOR_BTN_SELL, () => this.sell(itemId, 1));
+      this.addRowButton(RIGHT_X + COL_W - 66, rowY, '全卖', COLOR_BTN_SELL, () => this.sell(itemId, have));
+    });
+  }
+
+  // -------------------------------------------------------------------------
+  // 行内组件
+  // -------------------------------------------------------------------------
+
+  private addRowBackground(x: number, rowY: number): void {
+    const rect = this.add
+      .rectangle(x, rowY, COL_W, ROW_H - 6, COLOR_ROW, 0.9)
+      .setOrigin(0, 0);
+    rect.setStrokeStyle(1, COLOR_STROKE, 0.45);
+    this.dynamic.add(rect);
+  }
+
+  private addRowText(x: number, rowY: number, text: string, color: string): void {
+    this.dynamic.add(
+      this.add.text(x, rowY + 8, text, { fontFamily: FONT_FAMILY, fontSize: '14px', color }),
+    );
+  }
+
+  private addRowSubText(x: number, rowY: number, text: string, color: string): void {
+    this.dynamic.add(
+      this.add.text(x, rowY + 25, text, { fontFamily: FONT_FAMILY, fontSize: '11px', color }),
+    );
+  }
+
+  private addRowPrice(x: number, rowY: number, text: string): void {
+    this.dynamic.add(
+      this.add.text(x, rowY + 12, text, {
+        fontFamily: FONT_FAMILY,
+        fontSize: '14px',
+        color: '#ffd54f',
+      }),
+    );
+  }
+
+  private addRowButton(x: number, rowY: number, label: string, fill: number, onClick: () => void): void {
+    const rect = this.add
+      .rectangle(x, rowY + (ROW_H - 6) / 2, ROW_BTN_W, ROW_BTN_H, fill, 0.95)
+      .setOrigin(0, 0.5);
+    rect.setStrokeStyle(1, COLOR_STROKE, 0.8);
+    rect.setInteractive({ useHandCursor: true });
+    rect.on('pointerdown', onClick);
+
+    const text = this.add
+      .text(x + ROW_BTN_W / 2, rowY + (ROW_H - 6) / 2, label, {
+        fontFamily: FONT_FAMILY,
+        fontSize: '13px',
+        color: '#ffffff',
+      })
+      .setOrigin(0.5, 0.5);
+
+    this.dynamic.add(rect);
+    this.dynamic.add(text);
+  }
+
+  // -------------------------------------------------------------------------
+  // 交易：金额一律由 EconomySystem 结算，这里只把结果转成一句提示
+  // -------------------------------------------------------------------------
+
+  private buy(itemId: string, qty: number): void {
+    const result = economy.buy(itemId, qty);
+    if (!result.ok) {
+      bus.emit('ui:message', { text: result.reason, kind: 'warn' });
+      return;
+    }
+    bus.emit('ui:message', {
+      text: `买了 ${result.item.name} ×${result.qty}，花了 ${result.total} 文`,
+      kind: 'info',
+    });
+  }
+
+  private sell(itemId: string, qty: number): void {
+    if (qty <= 0) return;
+    const result = economy.sell(itemId, qty);
+    if (!result.ok) {
+      bus.emit('ui:message', { text: result.reason, kind: 'warn' });
+      return;
+    }
+    bus.emit('ui:message', {
+      text: `卖了 ${result.item.name} ×${result.qty}，得 ${result.total} 文`,
+      kind: 'success',
+    });
+  }
+}

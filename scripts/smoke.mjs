@@ -1,7 +1,7 @@
 /**
  * 《山间小院》端到端冒烟测试
  *
- * 通过 CDP 驱动真实 Chromium：点击画布地块、按键推进日历，
+ * 通过 CDP 驱动真实 Chromium：点击画布地块、按键推进日历、开合货郎摊位，
  * 再用截图像素指纹判断画面是否真的发生了变化。
  *
  * ⚠️ 为什么不直接在页面内 drawImage 读画布？
@@ -13,10 +13,10 @@
  * 依赖：Node 18+（用内置 fetch / WebSocket / zlib），无需任何 npm 包。
  *
  * 用法：
- *   1. 先启动预览服务：            npm run preview
+ *   1. 先启动开发或预览服务：      npm run dev   或   npm run preview
  *   2. 以调试端口启动浏览器：
  *      msedge --headless=new --disable-gpu --remote-debugging-port=9222 \
- *             --user-data-dir=<临时目录> http://localhost:4173/
+ *             --user-data-dir=<临时目录> http://localhost:5173/
  *   3. 运行：                      npm run test:e2e
  */
 
@@ -24,18 +24,52 @@ import { inflateSync } from 'node:zlib';
 import { writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 
-const URL_OF_GAME = process.argv[2] ?? 'http://localhost:4173/';
+const URL_OF_GAME = process.argv[2] ?? 'http://localhost:5173/';
 const DEBUG_PORT = Number(process.argv[3] ?? 9222);
 const DEBUG = `http://127.0.0.1:${DEBUG_PORT}`;
 // 过程截图写到系统临时目录，不污染项目目录
 const SHOT_DIR = process.env.SJY_SHOT_DIR ?? tmpdir();
 
-// 与 FarmScene / UIScene 保持一致的网格参数（14 × 9，格子 48px，画布 960 × 640）
+// ---------------------------------------------------------------------------
+// 与 src/config.ts、FarmScene、UIScene 保持一致的布局参数
+//
+// 这些数字必须跟代码同步 —— 它们是测试与实现之间唯一的耦合点，
+// 因此集中在此处一次性说明，而不是散落在各断言里。
+// ---------------------------------------------------------------------------
+
 const TILE = 48;
-const ORIGIN_X = (960 - 14 * TILE) / 2; // 144
-const ORIGIN_Y = (640 - 9 * TILE) / 2 + 16; // 120
+const COLS = 14;
+const ROWS = 9;
+const ORIGIN_X = (960 - COLS * TILE) / 2; // 144
+const ORIGIN_Y = 96; // config.ts 的 GRID_ORIGIN_Y
 const cellX = (col) => ORIGIN_X + col * TILE + TILE / 2;
 const cellY = (row) => ORIGIN_Y + row * TILE + TILE / 2;
+
+// 底部工具栏：8 格 × 52 + 7 × 8 = 472 宽，外加两个 84 宽按钮
+const HOTBAR_SLOT = 52;
+const HOTBAR_Y = 574;
+const HOTBAR_WIDTH = 8 * HOTBAR_SLOT + 7 * 8;
+const BOTTOM_WIDTH = HOTBAR_WIDTH + 16 + 84 + 12 + 84;
+const TOOLBAR_X = (960 - BOTTOM_WIDTH) / 2;
+const SHOP_BUTTON_X = TOOLBAR_X + HOTBAR_WIDTH + 16;
+const RESTART_BUTTON_X = SHOP_BUTTON_X + 84 + 12;
+const SLOT_CENTER_Y = HOTBAR_Y + HOTBAR_SLOT / 2;
+
+// 货郎摊位面板（ShopScene 顶部常量）
+const SHOP_PANEL = { x: 110, y: 92, w: 740, h: 436 };
+const SHOP_COL_W = (SHOP_PANEL.w - 48 - 16) / 2;
+const SHOP_LEFT_X = SHOP_PANEL.x + 24;
+const SHOP_RIGHT_X = SHOP_LEFT_X + SHOP_COL_W + 16;
+const SHOP_ROW_TOP = SHOP_PANEL.y + 76 + 30;
+
+// HUD 区域
+const HUD_REGIONS = {
+  money: [850, 8, 100, 34],
+  day: [295, 10, 320, 30],
+};
+
+// 当期适播作物（芒种 → 黄豆 C03），生长日 9
+const GROW_DAYS = 9;
 
 // ---------------------------------------------------------------------------
 // 极简 CDP 客户端
@@ -88,7 +122,9 @@ async function evaluate(client, expression) {
     awaitPromise: true,
   });
   if (res.exceptionDetails) {
-    throw new Error('页面内求值异常：' + (res.exceptionDetails.exception?.description ?? JSON.stringify(res.exceptionDetails)));
+    throw new Error(
+      '页面内求值异常：' + (res.exceptionDetails.exception?.description ?? JSON.stringify(res.exceptionDetails)),
+    );
   }
   return res.result.value;
 }
@@ -217,7 +253,8 @@ const toViewportRect = (t, gx, gy, gw, gh) => ({
   h: gh * t.scale,
 });
 
-async function clickGame(client, t, gx, gy) {
+/** 以画布坐标点击 */
+async function clickCanvas(client, t, gx, gy) {
   const p = toViewportRect(t, gx, gy, 0, 0);
   const base = { x: p.x, y: p.y, button: 'left', clickCount: 1 };
   await client.send('Input.dispatchMouseEvent', { type: 'mouseMoved', ...base });
@@ -243,25 +280,27 @@ async function pressKey(client, key, code, keyCode) {
   await sleep(180);
 }
 
-/** 以画布坐标取一块地块的像素指纹 */
-async function plotHash(client, t, col, row) {
-  const img = await capture(client);
-  const r = toViewportRect(t, cellX(col) - TILE / 2, cellY(row) - TILE / 2, TILE, TILE);
-  return regionHash(img, r.x, r.y, r.w, r.h);
-}
+const pressT = (client) => pressKey(client, 't', 'KeyT', 84);
+const pressB = (client) => pressKey(client, 'b', 'KeyB', 66);
 
-/** 以画布坐标取 HUD 某区域的像素指纹 */
-const HUD_REGIONS = {
-  money: [850, 8, 100, 34],
-  day: [295, 10, 320, 30],
-};
-
-async function hudHash(client, t, name) {
+/** 画布坐标区域的像素指纹 */
+async function hashCanvasRegion(client, t, gx, gy, gw, gh) {
   const img = await capture(client);
-  const [gx, gy, gw, gh] = HUD_REGIONS[name];
   const r = toViewportRect(t, gx, gy, gw, gh);
   return regionHash(img, r.x, r.y, r.w, r.h);
 }
+
+const hashPlot = (client, t, col, row) =>
+  hashCanvasRegion(client, t, cellX(col) - TILE / 2, cellY(row) - TILE / 2, TILE, TILE);
+
+async function hashHud(client, t, name) {
+  const [gx, gy, gw, gh] = HUD_REGIONS[name];
+  return hashCanvasRegion(client, t, gx, gy, gw, gh);
+}
+
+/** 工具栏第 i 格的指纹 */
+const hashSlot = (client, t, i) =>
+  hashCanvasRegion(client, t, TOOLBAR_X + i * (HOTBAR_SLOT + 8), HOTBAR_Y, HOTBAR_SLOT, HOTBAR_SLOT);
 
 async function saveShot(client, name) {
   const res = await client.send('Page.captureScreenshot', { format: 'png' });
@@ -311,10 +350,10 @@ async function main() {
   const title = await evaluate(client, 'document.title');
   check('已连接到游戏页面', href.startsWith(wanted), `${title || '(无标题)'} @ ${href}`);
 
-  // 回到确定状态：新开一局（第 1 日 / 120 文 / 空地）
+  // 清掉上一轮留下的存档，保证从确定状态开始（否则断言不可重复）
+  await evaluate(client, 'localStorage.clear()');
   await client.send('Page.reload', { ignoreCache: true });
   await sleep(2600);
-  await evaluate(client, 'document.readyState');
   for (let i = 0; i < 40; i += 1) {
     if (await evaluate(client, `!!document.querySelector('canvas')`)) break;
     await sleep(150);
@@ -331,72 +370,136 @@ async function main() {
   const t = await viewportTransform(client);
   console.log(`  视口映射：left=${t.left} top=${t.top} scale=${t.scale.toFixed(4)}`);
 
-  // ---- 场景 1：整地 → 播种 → 浇水 → 同日重复浇水 ----
+  // ---- 场景 1：整地 → 播种 → 浇水 ----
   console.log('\n[1] 单块地的玩法动作链');
 
   const P = [0, 0]; // 选一块远离玩家出生点的地，避免角色遮挡判定区域
-  const soilRaw = await plotHash(client, t, ...P);
+  const soilRaw = await hashPlot(client, t, ...P);
 
-  await clickGame(client, t, cellX(P[0]), cellY(P[1]));
-  const soilTilled = await plotHash(client, t, ...P);
+  await clickCanvas(client, t, cellX(P[0]), cellY(P[1]));
+  const soilTilled = await hashPlot(client, t, ...P);
   check('点击空地 → 完成整地', soilRaw !== soilTilled, `${soilRaw} → ${soilTilled}`);
 
-  await clickGame(client, t, cellX(P[0]), cellY(P[1]));
-  const afterSow = await plotHash(client, t, ...P);
+  const slot0Before = await hashSlot(client, t, 0);
+  await clickCanvas(client, t, cellX(P[0]), cellY(P[1]));
+  const afterSow = await hashPlot(client, t, ...P);
+  const slot0AfterSow = await hashSlot(client, t, 0);
   check('再次点击 → 完成播种（出现幼苗）', soilTilled !== afterSow, `${soilTilled} → ${afterSow}`);
+  check('播种消耗了一包种子（工具栏数量变化）', slot0Before !== slot0AfterSow, `${slot0Before} → ${slot0AfterSow}`);
 
-  await clickGame(client, t, cellX(P[0]), cellY(P[1]));
-  const afterWater = await plotHash(client, t, ...P);
+  await clickCanvas(client, t, cellX(P[0]), cellY(P[1]));
+  const afterWater = await hashPlot(client, t, ...P);
   check('再次点击 → 完成浇水（土壤色变深）', afterSow !== afterWater, `${afterSow} → ${afterWater}`);
 
-  await clickGame(client, t, cellX(P[0]), cellY(P[1]));
-  const afterWaterAgain = await plotHash(client, t, ...P);
+  await clickCanvas(client, t, cellX(P[0]), cellY(P[1]));
+  const afterWaterAgain = await hashPlot(client, t, ...P);
   check('同一天重复浇水 → 状态不再变化（幂等）', afterWater === afterWaterAgain, `${afterWater} → ${afterWaterAgain}`);
 
   // ---- 场景 2：推进日历 ----
   console.log('\n[2] 时间推进');
-  const dayBefore = await hudHash(client, t, 'day');
-  await pressKey(client, 't', 'KeyT', 84);
-  const dayAfter = await hudHash(client, t, 'day');
+  const dayBefore = await hashHud(client, t, 'day');
+  await pressT(client);
+  const dayAfter = await hashHud(client, t, 'day');
   check('按 T → 游戏日推进，HUD 日期刷新', dayBefore !== dayAfter, `${dayBefore} → ${dayAfter}`);
 
-  // ---- 场景 3：灌溉至成熟 → 收获结算 ----
-  // 当前节气为芒种，适播作物为 C03 黄豆（需 9 个有效生长日）
-  console.log('\n[3] 灌溉至成熟 → 收获 → 结算');
-  const GROW_DAYS = 9;
-  const moneyBefore = await hudHash(client, t, 'money');
+  // ---- 场景 3：灌溉至成熟 → 收获 ----
+  console.log('\n[3] 灌溉至成熟 → 收获 → 入库');
+  const moneyBeforeHarvest = await hashHud(client, t, 'money');
 
-  // 第 1 日已浇过 1 次；此后每日「浇水 → 推进一日」，累计达成 9 个有效生长日
+  // 第 1 日已浇过 1 次；此后每日「推进一日 → 浇水」，累计凑满 9 个有效生长日
   for (let i = 1; i < GROW_DAYS; i += 1) {
-    await pressKey(client, 't', 'KeyT', 84);
-    await clickGame(client, t, cellX(P[0]), cellY(P[1]));
+    await pressT(client);
+    await clickCanvas(client, t, cellX(P[0]), cellY(P[1]));
   }
 
-  const ripe = await plotHash(client, t, ...P);
+  const ripe = await hashPlot(client, t, ...P);
   check('灌溉达标 → 作物进入成熟状态（外观变化）', ripe !== afterWaterAgain, `${afterWaterAgain} → ${ripe}`);
-
   await saveShot(client, 'mature');
 
-  await clickGame(client, t, cellX(P[0]), cellY(P[1])); // 收获
-  const moneyAfter = await hudHash(client, t, 'money');
-  const afterHarvest = await plotHash(client, t, ...P);
-  check('点击成熟作物 → 收获并结算（HUD 金钱变化）', moneyBefore !== moneyAfter, `${moneyBefore} → ${moneyAfter}`);
-  check('收获后地块回到已整地的空地', afterHarvest !== ripe, `${ripe} → ${afterHarvest}`);
+  await clickCanvas(client, t, cellX(P[0]), cellY(P[1])); // 收获
+  const afterHarvest = await hashPlot(client, t, ...P);
+  const moneyAfterHarvest = await hashHud(client, t, 'money');
+  check('点击成熟作物 → 收获，地块回到已整地的空地', afterHarvest !== ripe, `${ripe} → ${afterHarvest}`);
+  check(
+    '收获不直接给钱 —— 收成进背包，出售是独立的第四条链',
+    moneyBeforeHarvest === moneyAfterHarvest,
+    `${moneyBeforeHarvest} → ${moneyAfterHarvest}`,
+  );
 
-  // ---- 场景 4：断水枯萎 ----
-  console.log('\n[4] 断水枯萎路径');
+  // ---- 场景 4：货郎摊位卖出 ----
+  console.log('\n[4] 货郎摊位：卖收成换钱（任务 2.7）');
+  const beforeShop = await hashCanvasRegion(client, t, 0, 60, 960, 300);
+
+  await pressB(client);
+  const shopOpen = await hashCanvasRegion(client, t, 0, 60, 960, 300);
+  check('按 B → 打开货郎摊位', beforeShop !== shopOpen, `${beforeShop} → ${shopOpen}`);
+  await saveShot(client, 'shop');
+
+  const moneyBeforeSell = await hashHud(client, t, 'money');
+  // 点右侧「卖 1」按钮：第一行的按钮中心
+  const sellButtonX = SHOP_RIGHT_X + SHOP_COL_W - 128 + 27;
+  const sellButtonY = SHOP_ROW_TOP + (42 - 6) / 2;
+  await clickCanvas(client, t, sellButtonX, sellButtonY);
+  const moneyAfterSell = await hashHud(client, t, 'money');
+  check('点卖出 → 货币数值正确累加（任务 2.7 完成标准）', moneyBeforeSell !== moneyAfterSell, `${moneyBeforeSell} → ${moneyAfterSell}`);
+
+  const shopAfterSell = await hashCanvasRegion(client, t, 0, 60, 960, 300);
+  check('卖出后摊位清单同步刷新（背包已扣减）', shopAfterSell !== shopOpen, `${shopOpen} → ${shopAfterSell}`);
+
+  await pressB(client);
+  const shopClosed = await hashCanvasRegion(client, t, 0, 60, 960, 300);
+  check('再按 B → 收起摊位', shopClosed !== shopAfterSell, `${shopAfterSell} → ${shopClosed}`);
+
+  // ---- 场景 5：断水枯萎 ----
+  console.log('\n[5] 断水枯萎路径');
   const Q = [1, 1];
-  await clickGame(client, t, cellX(Q[0]), cellY(Q[1])); // 整地
-  await clickGame(client, t, cellX(Q[0]), cellY(Q[1])); // 播种
-  const qPlanted = await plotHash(client, t, ...Q);
-  for (let i = 0; i < 3; i += 1) await pressKey(client, 't', 'KeyT', 84); // 连续 3 日不浇水
-  const qWilted = await plotHash(client, t, ...Q);
+  await clickCanvas(client, t, cellX(Q[0]), cellY(Q[1]));
+  await clickCanvas(client, t, cellX(Q[0]), cellY(Q[1]));
+  const qPlanted = await hashPlot(client, t, ...Q);
+  for (let i = 0; i < 3; i += 1) await pressT(client);
+  const qWilted = await hashPlot(client, t, ...Q);
   check('连续 3 日断水 → 作物枯萎（外观变化）', qPlanted !== qWilted, `${qPlanted} → ${qWilted}`);
 
-  // ---- 场景 5：运行时健康检查 ----
-  console.log('\n[5] 运行时健康检查');
+  // ---- 场景 6：刷新页面后进度保留（任务 2.9 完成标准）----
+  console.log('\n[6] 存档：刷新页面后进度不丢失（任务 2.9）');
+  const dayHashBeforeReload = await hashHud(client, t, 'day');
+  const plotHashBeforeReload = await hashPlot(client, t, ...P);
+  const moneyHashBeforeReload = await hashHud(client, t, 'money');
+
+  await client.send('Page.reload', { ignoreCache: true });
+  await sleep(2800);
+  await sleep(700);
+  const t2 = await viewportTransform(client);
+
+  const dayHashAfterReload = await hashHud(client, t2, 'day');
+  const plotHashAfterReload = await hashPlot(client, t2, ...P);
+  const moneyHashAfterReload = await hashHud(client, t2, 'money');
+
+  check('刷新后游戏日保持不变', dayHashBeforeReload === dayHashAfterReload, `${dayHashBeforeReload} → ${dayHashAfterReload}`);
+  check(
+    '刷新后地块状态保持不变（已整地的那块地还在）',
+    plotHashBeforeReload === plotHashAfterReload,
+    `${plotHashBeforeReload} → ${plotHashAfterReload}`,
+  );
+  check('刷新后金钱保持不变', moneyHashBeforeReload === moneyHashAfterReload, `${moneyHashBeforeReload} → ${moneyHashAfterReload}`);
+
+  // ---- 场景 7：清档重开 ----
+  console.log('\n[7] 清档重开');
+  const beforeRestart = await hashHud(client, t2, 'day');
+  await clickCanvas(client, t2, RESTART_BUTTON_X + 42, SLOT_CENTER_Y);
+  await sleep(400);
+  const afterRestart = await hashHud(client, t2, 'day');
+  const plotAfterRestart = await hashPlot(client, t2, ...P);
+  check('点「清档重开」→ 回到第 1 日', beforeRestart !== afterRestart, `${beforeRestart} → ${afterRestart}`);
+  check('重开后地块回到荒地', plotAfterRestart === soilRaw, `${plotAfterRestart} vs 初始荒地 ${soilRaw}`);
+
+  // ---- 场景 8：运行时健康检查 ----
+  console.log('\n[8] 运行时健康检查');
   const problems = client.consoleEvents.filter((e) => e.level === 'error' || e.level === 'exception');
   check('运行期间无 JS 异常或 error 级日志', problems.length === 0, problems.map((p) => p.text).join(' | ') || '无');
+
+  const analyticsRaw = await evaluate(client, `localStorage.getItem('sjy.analytics.v1')`);
+  check('埋点已写入本地存储（第 2 周闸门 M2 第三项）', typeof analyticsRaw === 'string' && analyticsRaw.length > 2, `${analyticsRaw ? JSON.parse(analyticsRaw).length : 0} 条记录`);
 
   await saveShot(client, 'final');
   client.ws.close();

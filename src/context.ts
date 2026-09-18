@@ -1,6 +1,21 @@
 import { bus } from './bus';
 import { AnalyticsSystem } from './systems/analyticsSystem';
+import { EconomySystem } from './systems/economySystem';
+import { FarmSystem } from './systems/farmSystem';
+import { HotbarSystem } from './systems/hotbarSystem';
+import { InventorySystem } from './systems/inventorySystem';
+import { RelationSystem } from './systems/relationSystem';
+import { SaveSystem } from './systems/saveSystem';
+import { createDefaultStore } from './systems/storage';
 import { TimeSystem } from './systems/timeSystem';
+import {
+  loadOrStartNew as sessionLoadOrStartNew,
+  restartGame as sessionRestartGame,
+  saveNow as sessionSaveNow,
+  startNewGame as sessionStartNewGame,
+  takeSnapshot,
+} from './session';
+import type { GameWorld } from './session';
 
 /**
  * 装配层：在模块加载时创建全局唯一的系统实例。
@@ -8,8 +23,55 @@ import { TimeSystem } from './systems/timeSystem';
  * 场景层从这里取得系统，避免各场景各自 new 出一份互不相通的状态。
  * 埋点系统的实例化本身就是「挂载」动作 —— 它只订阅事件，不需要
  * 玩法代码做任何配合（约束三）。
+ *
+ * 流程表 2.2 要求的六个系统模块在这里全部就位：
+ *   时间 timeSystem · 作物 cropSystem（纯函数，无实例）· 背包 inventorySystem
+ *   经济 economySystem · 关系 relationSystem · 存档 saveSystem
+ * 另有三个辅助模块（农田 farmSystem / 工具栏选中态 hotbarSystem / 埋点 analyticsSystem），
+ * 它们同样位于系统层、同样不依赖 Phaser。
+ *
+ * 开局与存读档的编排放在 `session.ts`：那部分逻辑顺序敏感、需要单测，
+ * 本文件只负责把单例绑上去。
  */
-export const time = new TimeSystem(bus);
-export const analytics = new AnalyticsSystem(bus);
 
-export { bus };
+/** 存储：浏览器用 localStorage，Node 或隐私模式自动退回内存实现 */
+const store = createDefaultStore();
+
+const time = new TimeSystem(bus);
+const inventory = new InventorySystem(bus);
+const economy = new EconomySystem(bus, inventory);
+const relation = new RelationSystem(bus);
+const hotbar = new HotbarSystem(bus);
+const farm = new FarmSystem(bus, time, inventory);
+const save = new SaveSystem(bus, store);
+
+/**
+ * 埋点最后创建。
+ * 它只订阅事件，创建时机决定它从哪一刻开始采集 ——
+ * 放在最后意味着不会把各系统构造时的初始广播也记进去，
+ * 数据集里留下的才是真正的玩法行为。
+ */
+const analytics = new AnalyticsSystem(bus, store);
+
+// 背包一变就校正选中态：避免出现「选中了一个已经用完的种子，点不动地」的卡壳感
+bus.on('inventory:changed', () => hotbar.ensureValid(inventory));
+
+/** 全局唯一的系统集合 */
+const world: GameWorld = { bus, time, inventory, economy, relation, hotbar, farm, save, analytics };
+
+export { analytics, bus, economy, farm, hotbar, inventory, relation, save, store, time, world };
+
+/** 开始新的一局（发放初始种子） */
+export const startNewGame = (): void => sessionStartNewGame(world);
+
+/** 立即存档 */
+export const saveNow = (): boolean => sessionSaveNow(world);
+
+/** 读档；没有存档则开新局 */
+export const loadOrStartNew = (): 'loaded' | 'new' => sessionLoadOrStartNew(world);
+
+/** 清档并重开 */
+export const restartGame = (): void => sessionRestartGame(world);
+
+/** 当前状态的可存档快照（供调试面板与导出使用） */
+export const snapshot = () => takeSnapshot(world);

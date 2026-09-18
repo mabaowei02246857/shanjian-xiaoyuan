@@ -1,27 +1,19 @@
 import Phaser from 'phaser';
 
 import { bus } from '../bus';
-import { FONT_FAMILY, INITIAL_MONEY, VIEW_HEIGHT, VIEW_WIDTH } from '../config';
-import { time } from '../context';
-import { CROPS, CROP_BY_ID } from '../data/crops';
-import type { CropConfig } from '../data/crops';
-import { getProgress, getStage, getYield, isSeasonFit } from '../systems/cropSystem';
+import { FONT_FAMILY, GRID_ORIGIN_Y, TILE, TITLE_Y, VIEW_WIDTH } from '../config';
+import { farm, hotbar, loadOrStartNew, saveNow, time } from '../context';
+import { CROP_BY_ID } from '../data/crops';
+import { getProgress, getStage } from '../systems/cropSystem';
 import { isFinalDay } from '../systems/timeSystem';
-import { createEmptyPlot } from '../types/game';
-import type { CropStage, PlotState, SeasonId } from '../types/game';
+import type { CropStage } from '../types/game';
 
 // ---------------------------------------------------------------------------
-// 网格与画布参数
+// 绘制参数
 // ---------------------------------------------------------------------------
 
-const COLS = 14;
-const ROWS = 9;
-const TILE = 48;
-const GRID_W = COLS * TILE;
-const GRID_H = ROWS * TILE;
-
+const GRID_W = farm.width * TILE;
 const ORIGIN_X = (VIEW_WIDTH - GRID_W) / 2;
-const ORIGIN_Y = (VIEW_HEIGHT - GRID_H) / 2 + 16;
 
 // 土壤与作物的颜色常量。集中在此处，便于后续替换为节气色彩系统。
 const COLOR_SOIL_RAW = 0x6b5b3e;
@@ -37,36 +29,24 @@ const STAGE_COLOR: Record<CropStage, number> = {
   wilted: 0x795548,
 };
 
-const STAGE_LABEL: Record<CropStage, string> = {
-  seed: '种子',
-  sprout: '幼芽',
-  growing: '生长中',
-  mature: '可以收获了',
-  wilted: '已枯萎',
-};
-
 /**
  * 主场景：地图、角色与地块交互。
  *
- * 注意本场景只做两件事 —— 把玩家操作翻译成事件、把事件渲染成画面。
- * 所有规则计算都在系统层，本文件不出现任何生长公式（架构约束）。
+ * 注意本场景现在只做两件事 —— 把玩家操作翻译成事件、把事件渲染成画面。
+ * 第 2 周把地块状态与动作执行搬进了系统层（FarmSystem），
+ * 因此本文件里不再出现任何状态迁移代码，只有「读状态、画出来」。
+ * 这不是重构洁癖：搬走之后，「五种状态的非法迁移被明确拒绝」才有地方可测。
  */
 export class FarmScene extends Phaser.Scene {
-  private plotStates: PlotState[][] = [];
   private soilRects: Phaser.GameObjects.Rectangle[][] = [];
   private cropRects: Phaser.GameObjects.Rectangle[][] = [];
 
   private player!: Phaser.GameObjects.Container;
   private cursor!: Phaser.GameObjects.Rectangle;
 
-  private col = Math.floor(COLS / 2);
-  private row = Math.floor(ROWS / 2);
+  private col = 0;
+  private row = 0;
   private moving = false;
-
-  private money = INITIAL_MONEY;
-
-  /** 已上报过枯萎的地块，避免重复发布同一事件 */
-  private readonly witherReported = new Set<string>();
 
   private cursors!: Phaser.Types.Input.Keyboard.CursorKeys;
   private keyW!: Phaser.Input.Keyboard.Key;
@@ -74,16 +54,20 @@ export class FarmScene extends Phaser.Scene {
   private keyS!: Phaser.Input.Keyboard.Key;
   private keyD!: Phaser.Input.Keyboard.Key;
 
+  private unsubscribers: Array<() => void> = [];
+
   constructor() {
     super('FarmScene');
   }
 
   create(): void {
-    this.cameras.main.setBackgroundColor('#22301f');
+    // 开局：有存档就接着玩，没有就新开一局并发放初始种子
+    const mode = loadOrStartNew();
 
-    this.plotStates = Array.from({ length: ROWS }, () =>
-      Array.from({ length: COLS }, () => createEmptyPlot()),
-    );
+    this.col = Math.floor(farm.width / 2);
+    this.row = Math.floor(farm.height / 2);
+
+    this.cameras.main.setBackgroundColor('#22301f');
 
     this.drawTitle();
     this.createGrid();
@@ -95,17 +79,41 @@ export class FarmScene extends Phaser.Scene {
     this.scene.launch('UIScene');
 
     this.updateCursor();
-    this.emitHudState();
+    this.refreshAllPlots();
 
-    // 场景化引导：以场景内的可操作提示替代教程弹窗（交互设计决策 D1）
-    const target = this.nearestUntilled();
-    bus.emit('hint:shown', {
-      hintId: 'first-till',
-      x: target.col,
-      y: target.row,
-      day: time.currentDay,
+    if (mode === 'loaded') {
+      bus.emit('ui:message', { text: `接着第 ${time.currentDay} 日继续`, kind: 'info' });
+    } else {
+      // 场景化引导：以场景内的可操作提示替代教程弹窗（交互设计决策 D1）
+      bus.emit('hint:shown', {
+        hintId: 'first-till',
+        x: Math.floor(farm.width / 2),
+        y: Math.floor(farm.height / 2),
+        day: time.currentDay,
+      });
+      bus.emit('ui:message', { text: '点击任意地块开始锄地', kind: 'info' });
+    }
+
+    // 工具栏切换种子后，把选择结果反映到光标描边上
+    this.unsubscribers.push(
+      bus.on('selection:changed', () => this.updateCursor()),
+      // 摊位开合：冻结 / 恢复本场景输入
+      bus.on('shop:opened', () => this.setFarmInputEnabled(false)),
+      bus.on('shop:closed', () => this.setFarmInputEnabled(true)),
+      // 清档重开：整块地图回到初始状态，需要整体重绘
+      bus.on('game:restarted', () => {
+        this.col = Math.floor(farm.width / 2);
+        this.row = Math.floor(farm.height / 2);
+        this.player.setPosition(this.cellX(this.col), this.cellY(this.row));
+        this.updateCursor();
+        this.refreshAllPlots();
+      }),
+    );
+
+    this.events.once(Phaser.Scenes.Events.SHUTDOWN, () => {
+      for (const off of this.unsubscribers) off();
+      this.unsubscribers = [];
     });
-    bus.emit('ui:message', { text: '点击任意地块开始锄地', kind: 'info' });
   }
 
   update(): void {
@@ -117,8 +125,8 @@ export class FarmScene extends Phaser.Scene {
     const down = this.cursors.down.isDown || this.keyS.isDown;
     if (!left && !right && !up && !down) return;
 
-    const nextCol = Phaser.Math.Clamp(this.col + (right ? 1 : left ? -1 : 0), 0, COLS - 1);
-    const nextRow = Phaser.Math.Clamp(this.row + (down ? 1 : up ? -1 : 0), 0, ROWS - 1);
+    const nextCol = Phaser.Math.Clamp(this.col + (right ? 1 : left ? -1 : 0), 0, farm.width - 1);
+    const nextRow = Phaser.Math.Clamp(this.row + (down ? 1 : up ? -1 : 0), 0, farm.height - 1);
     if (nextCol === this.col && nextRow === this.row) return;
 
     this.col = nextCol;
@@ -132,7 +140,7 @@ export class FarmScene extends Phaser.Scene {
 
   private drawTitle(): void {
     this.add
-      .text(ORIGIN_X, ORIGIN_Y - 40, '山间小院', {
+      .text(ORIGIN_X, TITLE_Y, '山间小院', {
         fontFamily: FONT_FAMILY,
         fontSize: '20px',
         color: '#e8f5e9',
@@ -140,7 +148,7 @@ export class FarmScene extends Phaser.Scene {
       .setDepth(1);
 
     this.add
-      .text(ORIGIN_X + 96, ORIGIN_Y - 34, '方向键 / WASD 移动 · 点击地块操作 · T 推进一日', {
+      .text(ORIGIN_X + 96, TITLE_Y + 6, '方向键 / WASD 移动 · 点击地块操作 · T 推进一日 · B 找货郎', {
         fontFamily: FONT_FAMILY,
         fontSize: '13px',
         color: '#9ccc9c',
@@ -149,18 +157,18 @@ export class FarmScene extends Phaser.Scene {
   }
 
   private createGrid(): void {
-    for (let row = 0; row < ROWS; row += 1) {
+    for (let row = 0; row < farm.height; row += 1) {
       this.soilRects[row] = [];
       this.cropRects[row] = [];
 
-      for (let col = 0; col < COLS; col += 1) {
+      for (let col = 0; col < farm.width; col += 1) {
         const x = this.cellX(col);
         const y = this.cellY(row);
 
         const soil = this.add.rectangle(x, y, TILE - 3, TILE - 3, COLOR_SOIL_RAW);
         soil.setStrokeStyle(1, 0x3d3222, 0.6);
         soil.setInteractive({ useHandCursor: true });
-        soil.on('pointerdown', () => this.onPlotClicked(col, row));
+        soil.on('pointerdown', () => this.act(col, row));
 
         const crop = this.add.rectangle(x, y, TILE * 0.42, 8, 0xffffff);
         crop.setVisible(false);
@@ -182,11 +190,7 @@ export class FarmScene extends Phaser.Scene {
     const head = this.add.circle(0, -18, 10, 0xf5d6a8);
     const hat = this.add.rectangle(0, -25, 26, 5, 0x33691e);
 
-    this.player = this.add.container(this.cellX(this.col), this.cellY(this.row), [
-      body,
-      head,
-      hat,
-    ]);
+    this.player = this.add.container(this.cellX(this.col), this.cellY(this.row), [body, head, hat]);
     this.player.setDepth(10);
   }
 
@@ -204,8 +208,10 @@ export class FarmScene extends Phaser.Scene {
     this.keyS = kb.addKey(Phaser.Input.Keyboard.KeyCodes.S);
     this.keyD = kb.addKey(Phaser.Input.Keyboard.KeyCodes.D);
 
-    kb.on('keydown-SPACE', () => this.onPlotClicked(this.col, this.row));
+    kb.on('keydown-SPACE', () => this.act(this.col, this.row));
     kb.on('keydown-T', () => this.advanceDay());
+    // 注意：B 键（开合货郎摊位）由 UIScene 统一处理 —— 摊位是界面层的东西，
+    // 且按钮与快捷键必须指向同一个开合动作，放在一处才不会状态不一致。
 
     // 网格之外的点击计为无效点击，供 H1 的误操作率指标使用（附录 D）
     this.input.on('pointerdown', (pointer: Phaser.Input.Pointer) => {
@@ -215,99 +221,28 @@ export class FarmScene extends Phaser.Scene {
     });
   }
 
+  /**
+   * 摊位打开时冻结本场景的输入。
+   * 否则摊位面板底下的地块仍会响应点击（Phaser 的输入是按场景分发的，
+   * 上层场景挡住画面并挡不住下层场景的命中判定）。
+   */
+  private setFarmInputEnabled(enabled: boolean): void {
+    this.input.enabled = enabled;
+    if (this.input.keyboard) this.input.keyboard.enabled = enabled;
+  }
+
   // -------------------------------------------------------------------------
-  // 玩法动作 —— 只发布事件，不含任何采集调用
+  // 玩法动作 —— 规则全部在系统层，这里只负责转达结果
   // -------------------------------------------------------------------------
 
-  private onPlotClicked(col: number, row: number): void {
-    const plot = this.plotStates[row][col];
-    const today = time.currentDay;
+  private act(col: number, row: number): void {
+    const result = farm.act(col, row, { seedItemId: hotbar.selectedSeedItemId });
 
-    // 1) 未锄地 → 锄地
-    if (!plot.tilled) {
-      plot.tilled = true;
-      bus.emit('plot:acted', { x: col, y: row, action: 'till' });
-      time.countAction();
-      this.refreshPlot(col, row);
-      this.emitHudState();
-      return;
-    }
+    this.refreshPlot(col, row);
 
-    // 2) 已锄地且空地 → 播种（自动选择当前节气的适播作物）
-    if (plot.cropId === null) {
-      const season = time.currentSeason.id;
-      const crop = this.pickCropForSeason(season);
-      plot.cropId = crop.id;
-      plot.plantedDay = today;
-      plot.wateredDays = [];
-      this.witherReported.delete(`${col},${row}`);
-
-      bus.emit('crop:planted', {
-        cropId: crop.id,
-        x: col,
-        y: row,
-        day: today,
-        seasonFit: isSeasonFit(crop, season),
-      });
-      time.countAction();
-      this.refreshPlot(col, row);
-      bus.emit('ui:message', { text: `播下了 ${crop.name}`, kind: 'success' });
-      return;
-    }
-
-    const crop = CROP_BY_ID.get(plot.cropId);
-    if (!crop || plot.plantedDay === null) return;
-
-    const stage = getStage(crop, plot.plantedDay, plot.wateredDays, today);
-
-    // 3) 成熟 → 收获
-    if (stage === 'mature') {
-      const amount = getYield();
-      const income = crop.basePrice * amount;
-
-      bus.emit('crop:harvested', { cropId: crop.id, yield: amount, day: today });
-      time.countAction();
-
-      this.money += income;
-      plot.cropId = null;
-      plot.plantedDay = null;
-      plot.wateredDays = [];
-
-      this.refreshPlot(col, row);
-      bus.emit('money:changed', { money: this.money, delta: income });
-      bus.emit('ui:message', { text: `收获 ${crop.name}，+${income} 文`, kind: 'success' });
-      return;
-    }
-
-    // 4) 枯萎 → 清理，作物枯萎只损失种子成本，不设游戏结束（交互设计决策 D7）
-    if (stage === 'wilted') {
-      plot.cropId = null;
-      plot.plantedDay = null;
-      plot.wateredDays = [];
-      this.witherReported.delete(`${col},${row}`);
-      this.refreshPlot(col, row);
-      bus.emit('ui:message', { text: `${crop.name} 枯了，地还在`, kind: 'warn' });
-      return;
-    }
-
-    // 5) 其余情况 → 浇水（同一天重复浇水不重复计数）
-    if (!plot.wateredDays.includes(today)) {
-      plot.wateredDays.push(today);
-      bus.emit('crop:watered', { x: col, y: row, day: today });
-      time.countAction();
-      this.refreshPlot(col, row);
-
-      // 用浇水「之后」的阶段出文案：否则最后一次浇水把作物浇到成熟时，
-      // 提示仍会写「生长中」，与实际画面不符。
-      const stageAfter = getStage(crop, plot.plantedDay, plot.wateredDays, today);
-      const text =
-        stageAfter === 'mature'
-          ? `${crop.name} 熟了，可以收获`
-          : `给 ${crop.name} 浇了水（${STAGE_LABEL[stageAfter]}）`;
-      bus.emit('ui:message', { text, kind: stageAfter === 'mature' ? 'success' : 'info' });
-    } else {
-      bus.emit('ui:message', { text: `${crop.name} 今天已经浇过了`, kind: 'info' });
-    }
+    // 文案由系统层返回、场景层发送 —— 系统层不决定用什么口吻对玩家说话
+    if (result.message) bus.emit('ui:message', result.message);
+    if (result.ok) saveNow();
   }
 
   private advanceDay(): void {
@@ -317,8 +252,8 @@ export class FarmScene extends Phaser.Scene {
     }
 
     time.advanceDay();
+    farm.refreshAfterDayAdvance();
     this.refreshAllPlots();
-    this.reportWithering();
 
     bus.emit('ui:message', {
       text: `第 ${time.currentDay} 日 · ${time.currentSeason.name}`,
@@ -328,29 +263,8 @@ export class FarmScene extends Phaser.Scene {
     if (isFinalDay(time.currentDay)) {
       bus.emit('ui:message', { text: '秋分到了 —— 丰收宴见', kind: 'success' });
     }
-  }
 
-  /** 推进一日后检查是否出现枯萎，只在状态首次翻转时上报 */
-  private reportWithering(): void {
-    for (let row = 0; row < ROWS; row += 1) {
-      for (let col = 0; col < COLS; col += 1) {
-        const plot = this.plotStates[row][col];
-        if (plot.cropId === null || plot.plantedDay === null) continue;
-
-        const crop = CROP_BY_ID.get(plot.cropId);
-        if (!crop) continue;
-
-        const stage = getStage(crop, plot.plantedDay, plot.wateredDays, time.currentDay);
-        const key = `${col},${row}`;
-        if (stage === 'wilted' && !this.witherReported.has(key)) {
-          this.witherReported.add(key);
-          bus.emit('crop:wilted', {
-            cropId: crop.id,
-            daysSincePlanted: time.currentDay - plot.plantedDay,
-          });
-        }
-      }
-    }
+    saveNow();
   }
 
   // -------------------------------------------------------------------------
@@ -358,7 +272,7 @@ export class FarmScene extends Phaser.Scene {
   // -------------------------------------------------------------------------
 
   private refreshPlot(col: number, row: number): void {
-    const plot = this.plotStates[row][col];
+    const plot = farm.plotAt(col, row);
     const soil = this.soilRects[row][col];
 
     if (!plot.tilled) {
@@ -373,15 +287,15 @@ export class FarmScene extends Phaser.Scene {
   }
 
   private refreshAllPlots(): void {
-    for (let row = 0; row < ROWS; row += 1) {
-      for (let col = 0; col < COLS; col += 1) {
+    for (let row = 0; row < farm.height; row += 1) {
+      for (let col = 0; col < farm.width; col += 1) {
         this.refreshPlot(col, row);
       }
     }
   }
 
   private renderCrop(col: number, row: number): void {
-    const plot = this.plotStates[row][col];
+    const plot = farm.plotAt(col, row);
     const rect = this.cropRects[row][col];
 
     if (plot.cropId === null || plot.plantedDay === null) {
@@ -425,10 +339,9 @@ export class FarmScene extends Phaser.Scene {
 
   private updateCursor(): void {
     this.cursor.setPosition(this.cellX(this.col), this.cellY(this.row));
-  }
-
-  private emitHudState(): void {
-    bus.emit('money:changed', { money: this.money, delta: 0 });
+    // 未选到种子时把光标描边转成警示色，让「没有种子」这件事在场景里可见
+    const noSeed = hotbar.selectedSeedItemId === null;
+    this.cursor.setStrokeStyle(2, noSeed ? 0xff8a65 : COLOR_CURSOR, noSeed ? 0.65 : 0.9);
   }
 
   // -------------------------------------------------------------------------
@@ -440,18 +353,15 @@ export class FarmScene extends Phaser.Scene {
   }
 
   private cellY(row: number): number {
-    return ORIGIN_Y + row * TILE + TILE / 2;
+    return GRID_ORIGIN_Y + row * TILE + TILE / 2;
   }
 
   private isInsideGrid(x: number, y: number): boolean {
-    return x >= ORIGIN_X && x <= ORIGIN_X + GRID_W && y >= ORIGIN_Y && y <= ORIGIN_Y + GRID_H;
-  }
-
-  private pickCropForSeason(season: SeasonId): CropConfig {
-    return CROPS.find((crop) => crop.sowSeason === season) ?? CROPS[0];
-  }
-
-  private nearestUntilled(): { col: number; row: number } {
-    return { col: Math.floor(COLS / 2), row: Math.floor(ROWS / 2) };
+    return (
+      x >= ORIGIN_X &&
+      x <= ORIGIN_X + GRID_W &&
+      y >= GRID_ORIGIN_Y &&
+      y <= GRID_ORIGIN_Y + farm.height * TILE
+    );
   }
 }

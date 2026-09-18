@@ -1,25 +1,64 @@
 import Phaser from 'phaser';
 
 import { bus } from '../bus';
-import { FONT_FAMILY, INITIAL_MONEY, VIEW_HEIGHT, VIEW_WIDTH } from '../config';
-import { time } from '../context';
+import {
+  FONT_FAMILY,
+  HOTBAR_GAP,
+  HOTBAR_SLOT,
+  HOTBAR_Y,
+  HUD_BAR_HEIGHT,
+  MESSAGE_Y,
+  VIEW_WIDTH,
+} from '../config';
+import { economy, hotbar, inventory, restartGame, time } from '../context';
+import { ITEM_BY_ID } from '../data/items';
 import { SEASONS, TOTAL_DAYS } from '../data/seasons';
-
-/** 顶部信息栏高度 */
-const BAR_HEIGHT = 46;
+import { INVENTORY_SLOTS } from '../systems/inventorySystem';
 
 /**
- * 界面场景：HUD、时间条与提示信息。
+ * 界面场景：HUD、时间条、提示信息、底部工具栏与摊位入口。
  *
- * 与 FarmScene 并行运行 —— 这样界面元素不随摄像机滚动
- * （立项文档 5.2）。本场景同样不含任何业务规则，只订阅事件并渲染。
+ * 与 FarmScene 并行运行 —— 这样界面元素不随摄像机滚动（立项文档 5.2）。
+ * 本场景同样不含任何业务规则：所有数值都来自订阅的事件，
+ * 点击工具栏只是把选中结果交给系统层（HotbarSystem），不在这里改任何状态。
+ *
+ * 摊位场景的生命周期由本场景单独持有（按钮与 B 键都指向同一个 toggleShop），
+ * 避免两个场景各自开合同一个子场景、状态不一致。
  */
+
+const BAR_BG = 0x111a12;
+const SLOT_BG = 0x1d2a1c;
+const SLOT_BG_EMPTY = 0x162016;
+const SLOT_STROKE = 0x3c523a;
+const SLOT_STROKE_SELECTED = 0xffd54f;
+const SWATCH_SEED = 0x2e7d32;
+const SWATCH_PRODUCE = 0xf9a825;
+
+/** 工具栏整体宽度：8 格 + 7 个间距 */
+const HOTBAR_WIDTH = INVENTORY_SLOTS * HOTBAR_SLOT + (INVENTORY_SLOTS - 1) * HOTBAR_GAP;
+const BUTTON_W = 84;
+/** 工具栏 + 货郎按钮 + 重开按钮的总宽，用于整体居中 */
+const BOTTOM_WIDTH = HOTBAR_WIDTH + 16 + BUTTON_W + 12 + BUTTON_W;
+const TOOLBAR_X = (VIEW_WIDTH - BOTTOM_WIDTH) / 2;
+const SHOP_BUTTON_X = TOOLBAR_X + HOTBAR_WIDTH + 16;
+const RESTART_BUTTON_X = SHOP_BUTTON_X + BUTTON_W + 12;
+const SLOT_CENTER_Y = HOTBAR_Y + HOTBAR_SLOT / 2;
+
 export class UIScene extends Phaser.Scene {
   private seasonText!: Phaser.GameObjects.Text;
   private dayText!: Phaser.GameObjects.Text;
   private moneyText!: Phaser.GameObjects.Text;
+  private seedText!: Phaser.GameObjects.Text;
   private messageText!: Phaser.GameObjects.Text;
   private messageTween?: Phaser.Tweens.Tween;
+
+  private slotRects: Phaser.GameObjects.Rectangle[] = [];
+  private slotSwatches: Phaser.GameObjects.Rectangle[] = [];
+  private slotLabels: Phaser.GameObjects.Text[] = [];
+  private slotCounts: Phaser.GameObjects.Text[] = [];
+  /** 需要随摊位开合整体禁用的一批可点对象 */
+  private clickables: Phaser.GameObjects.Rectangle[] = [];
+
   private unsubscribers: Array<() => void> = [];
 
   constructor() {
@@ -29,7 +68,39 @@ export class UIScene extends Phaser.Scene {
   create(): void {
     this.scene.bringToTop();
 
-    this.add.rectangle(0, 0, VIEW_WIDTH, BAR_HEIGHT, 0x111a12, 0.9).setOrigin(0, 0);
+    this.createTopBar();
+    this.createMessage();
+    this.createHotbar();
+    this.bindShopKeys();
+
+    // 只订阅，不反向调用场景层 —— 层间通信全部经由事件总线
+    this.unsubscribers.push(
+      bus.on('time:changed', (p) => this.renderTime(p.day, p.seasonIndex)),
+      bus.on('money:changed', (p) => this.renderMoney(p.money)),
+      bus.on('ui:message', (p) => this.showMessage(p.text, p.kind)),
+      bus.on('inventory:changed', () => this.renderHotbar()),
+      bus.on('selection:changed', () => this.renderHotbar()),
+      bus.on('shop:opened', () => this.setBottomInteractive(false)),
+      bus.on('shop:closed', () => this.setBottomInteractive(true)),
+    );
+
+    // UIScene 启动晚于 FarmScene 的首次广播，这里按当前状态补一次初始渲染
+    this.renderTime(time.currentDay, time.currentSeasonIndex);
+    this.renderMoney(economy.money);
+    this.renderHotbar();
+
+    this.events.once(Phaser.Scenes.Events.SHUTDOWN, () => {
+      for (const off of this.unsubscribers) off();
+      this.unsubscribers = [];
+    });
+  }
+
+  // -------------------------------------------------------------------------
+  // 顶部信息栏
+  // -------------------------------------------------------------------------
+
+  private createTopBar(): void {
+    this.add.rectangle(0, 0, VIEW_WIDTH, HUD_BAR_HEIGHT, BAR_BG, 0.9).setOrigin(0, 0);
 
     this.seasonText = this.add.text(20, 14, '', {
       fontFamily: FONT_FAMILY,
@@ -43,6 +114,14 @@ export class UIScene extends Phaser.Scene {
       color: '#9ccc9c',
     });
 
+    this.seedText = this.add
+      .text(VIEW_WIDTH - 132, 16, '', {
+        fontFamily: FONT_FAMILY,
+        fontSize: '14px',
+        color: '#b9d6b0',
+      })
+      .setOrigin(1, 0);
+
     this.moneyText = this.add
       .text(VIEW_WIDTH - 20, 15, '', {
         fontFamily: FONT_FAMILY,
@@ -50,9 +129,15 @@ export class UIScene extends Phaser.Scene {
         color: '#ffd54f',
       })
       .setOrigin(1, 0);
+  }
 
+  // -------------------------------------------------------------------------
+  // 提示条
+  // -------------------------------------------------------------------------
+
+  private createMessage(): void {
     this.messageText = this.add
-      .text(VIEW_WIDTH / 2, VIEW_HEIGHT - 48, '', {
+      .text(VIEW_WIDTH / 2, MESSAGE_Y, '', {
         fontFamily: FONT_FAMILY,
         fontSize: '15px',
         color: '#ffffff',
@@ -63,23 +148,109 @@ export class UIScene extends Phaser.Scene {
 
     // 文本为空时 Phaser 仍会绘制 backgroundColor，因此先隐藏，有消息时再显示
     this.messageText.setVisible(false);
-
-    // 只订阅，不反向调用场景层 —— 层间通信全部经由事件总线
-    this.unsubscribers.push(
-      bus.on('time:changed', (p) => this.renderTime(p.day, p.seasonIndex)),
-      bus.on('money:changed', (p) => this.renderMoney(p.money)),
-      bus.on('ui:message', (p) => this.showMessage(p.text, p.kind)),
-    );
-
-    // UIScene 启动晚于 FarmScene 的首次广播，这里按当前时间补一次初始渲染
-    this.renderTime(time.currentDay, time.currentSeasonIndex);
-    this.renderMoney(INITIAL_MONEY);
-
-    this.events.once(Phaser.Scenes.Events.SHUTDOWN, () => {
-      for (const off of this.unsubscribers) off();
-      this.unsubscribers = [];
-    });
   }
+
+  // -------------------------------------------------------------------------
+  // 底部工具栏与入口按钮
+  // -------------------------------------------------------------------------
+
+  private createHotbar(): void {
+    for (let i = 0; i < INVENTORY_SLOTS; i += 1) {
+      const cx = TOOLBAR_X + i * (HOTBAR_SLOT + HOTBAR_GAP) + HOTBAR_SLOT / 2;
+
+      const rect = this.add.rectangle(cx, SLOT_CENTER_Y, HOTBAR_SLOT, HOTBAR_SLOT, SLOT_BG, 0.92);
+      rect.setStrokeStyle(1, SLOT_STROKE, 0.9);
+      rect.setInteractive({ useHandCursor: true });
+      rect.on('pointerdown', () => this.onSlotClicked(i));
+
+      // 色块在文字之上、背景之下：用颜色一眼区分种子与收成
+      const swatch = this.add
+        .rectangle(cx, SLOT_CENTER_Y - 15, HOTBAR_SLOT - 20, 8, SWATCH_SEED)
+        .setVisible(false);
+
+      const label = this.add
+        .text(cx, SLOT_CENTER_Y + 2, '', {
+          fontFamily: FONT_FAMILY,
+          fontSize: '11px',
+          color: '#dfeedd',
+          align: 'center',
+        })
+        .setOrigin(0.5, 0.5);
+
+      const count = this.add
+        .text(cx + HOTBAR_SLOT / 2 - 5, SLOT_CENTER_Y + 15, '', {
+          fontFamily: FONT_FAMILY,
+          fontSize: '12px',
+          color: '#ffd54f',
+        })
+        .setOrigin(1, 0.5);
+
+      this.slotRects[i] = rect;
+      this.slotSwatches[i] = swatch;
+      this.slotLabels[i] = label;
+      this.slotCounts[i] = count;
+      this.clickables.push(rect);
+    }
+
+    this.clickables.push(
+      this.createButton(SHOP_BUTTON_X, '货郎 B', () => this.toggleShop()),
+      this.createButton(RESTART_BUTTON_X, '清档重开', () => {
+        restartGame();
+        this.showMessage('已清档，重新开始', 'warn');
+      }),
+    );
+  }
+
+  /** 通用按钮，返回可点矩形以便统一做交互开关 */
+  private createButton(x: number, label: string, onClick: () => void): Phaser.GameObjects.Rectangle {
+    const rect = this.add.rectangle(x + BUTTON_W / 2, SLOT_CENTER_Y, BUTTON_W, HOTBAR_SLOT, SLOT_BG, 0.92);
+    rect.setStrokeStyle(1, SLOT_STROKE, 0.9);
+    rect.setInteractive({ useHandCursor: true });
+    rect.on('pointerdown', onClick);
+
+    this.add
+      .text(x + BUTTON_W / 2, SLOT_CENTER_Y, label, {
+        fontFamily: FONT_FAMILY,
+        fontSize: '13px',
+        color: '#dfeedd',
+      })
+      .setOrigin(0.5, 0.5);
+
+    return rect;
+  }
+
+  private bindShopKeys(): void {
+    const kb = this.input.keyboard;
+    if (!kb) return;
+    kb.on('keydown-B', () => this.toggleShop());
+  }
+
+  /**
+   * 开合货郎摊位。开合状态与 shop:opened / shop:closed 事件一一对应，
+   * 由 ShopScene 自己在 create / shutdown 时广播，保证不会出现
+   * 「事件说开了但场景没开」这类不一致。
+   */
+  private toggleShop(): void {
+    if (this.scene.isActive('ShopScene')) this.scene.stop('ShopScene');
+    else this.scene.launch('ShopScene');
+  }
+
+  private onSlotClicked(index: number): void {
+    const slot = inventory.entries()[index];
+    if (!slot) return;
+    const item = ITEM_BY_ID.get(slot.itemId);
+
+    // 只有种子可选为「待播」；点到收成时给一句解释，而不是无声无息
+    if (item?.kind === 'produce') {
+      this.showMessage(`${item.name}是收成，按 B 去货郎那儿卖掉`, 'info');
+      return;
+    }
+    hotbar.select(slot.itemId);
+  }
+
+  // -------------------------------------------------------------------------
+  // 渲染
+  // -------------------------------------------------------------------------
 
   private renderTime(day: number, seasonIndex: number): void {
     const season = SEASONS[seasonIndex];
@@ -89,6 +260,61 @@ export class UIScene extends Phaser.Scene {
 
   private renderMoney(money: number): void {
     this.moneyText.setText(`${money} 文`);
+  }
+
+  private renderHotbar(): void {
+    const slots = inventory.entries();
+    const selected = hotbar.selectedSeedItemId;
+
+    for (let i = 0; i < INVENTORY_SLOTS; i += 1) {
+      const rect = this.slotRects[i];
+      const swatch = this.slotSwatches[i];
+      const label = this.slotLabels[i];
+      const count = this.slotCounts[i];
+      const slot = slots[i];
+
+      if (!slot) {
+        rect.setFillStyle(SLOT_BG_EMPTY, 0.5);
+        rect.setStrokeStyle(1, SLOT_STROKE, 0.45);
+        swatch.setVisible(false);
+        label.setText('');
+        count.setText('');
+        continue;
+      }
+
+      const item = ITEM_BY_ID.get(slot.itemId);
+      const isSeed = item?.kind === 'seed';
+      const isSelected = selected !== null && slot.itemId === selected;
+
+      rect.setFillStyle(SLOT_BG, 0.95);
+      rect.setStrokeStyle(
+        isSelected ? 2 : 1,
+        isSelected ? SLOT_STROKE_SELECTED : SLOT_STROKE,
+        isSelected ? 1 : 0.9,
+      );
+
+      // 种子用深绿、收成用金黄：与地块上成熟作物的颜色形成呼应
+      swatch.setFillStyle(isSeed ? SWATCH_SEED : SWATCH_PRODUCE);
+      swatch.setVisible(true);
+
+      label.setText(item?.name ?? slot.itemId);
+      count.setText(String(slot.count));
+    }
+
+    const sel = selected ? ITEM_BY_ID.get(selected) : undefined;
+    this.seedText.setText(sel ? `待播：${sel.name}` : '待播：无种子');
+    this.seedText.setColor(sel ? '#b9d6b0' : '#ff8a65');
+  }
+
+  /**
+   * 摊位打开时禁用底部的点击。
+   * 用 `input.enabled` 而非重新 setInteractive —— 后者会重复叠加监听器，
+   * 表现为「点一次按钮触发两次」，是这类开关最容易踩的坑。
+   */
+  private setBottomInteractive(enabled: boolean): void {
+    for (const obj of this.clickables) {
+      if (obj.input) obj.input.enabled = enabled;
+    }
   }
 
   private showMessage(text: string, kind: 'info' | 'success' | 'warn'): void {

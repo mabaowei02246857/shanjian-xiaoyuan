@@ -1,0 +1,148 @@
+import type { EventBus } from '../bus';
+import type { PlotState } from '../types/game';
+import type { KVStore } from './storage';
+
+/**
+ * 存档系统 —— 流程表任务 2.2 六模块之一、任务 2.9 的实现。
+ *
+ * 完成标准：「刷新页面后进度不丢失」。
+ *
+ * 设计取舍：本模块**不持有任何游戏状态**，只做两件事 ——
+ * 把调用方给来的一份快照写进存储、把存储里的快照读出来还给调用方。
+ * 这样存档模块不需要认识时间、背包、经济、关系各自的内部结构，
+ * 将来任何一个系统改了内部字段，只要它自己的 toJSON/load 配套改好，
+ * 存档模块一行都不用动。装配的活儿留在场景层（最上层）做。
+ *
+ * 本模块不依赖 Phaser 与 localStorage（存储经 KVStore 注入）。
+ */
+
+/** 存储键。带版本号，将来结构不兼容时直接换键名而不是原地改语义 */
+export const SAVE_KEY = 'sjy.save.v1';
+
+/** 当前存档结构版本 */
+export const SAVE_VERSION = 1;
+
+/** 存档内容 */
+export interface SaveGame {
+  version: number;
+  /** 存档时刻（毫秒时间戳） */
+  savedAt: number;
+  day: number;
+  money: number;
+  inventory: Record<string, number>;
+  relations: Record<string, number>;
+  farm: {
+    cols: number;
+    rows: number;
+    plots: PlotState[];
+  };
+}
+
+/** 一次存档所需的全部数据，由场景层从各系统汇总 */
+export type SaveSnapshot = Omit<SaveGame, 'version' | 'savedAt'>;
+
+export class SaveSystem {
+  private lastAt: number | null = null;
+
+  constructor(
+    private readonly bus: EventBus,
+    private readonly store: KVStore,
+    /** 时间源可注入，使单测不必依赖真实时钟 */
+    private readonly now: () => number = () => Date.now(),
+  ) {}
+
+  /** 最近一次成功存档的时刻，供界面显示「已保存」提示 */
+  get lastSavedAt(): number | null {
+    return this.lastAt;
+  }
+
+  /** 是否存在可读取的存档 */
+  hasSave(): boolean {
+    return this.read() !== null;
+  }
+
+  /** 写入存档 */
+  save(snapshot: SaveSnapshot): boolean {
+    const payload: SaveGame = { version: SAVE_VERSION, savedAt: this.now(), ...snapshot };
+    try {
+      this.store.set(SAVE_KEY, JSON.stringify(payload));
+    } catch {
+      // 存储写入失败（配额满 / 隐私模式）不应让游戏崩掉，只是这一局不落盘
+      return false;
+    }
+    this.lastAt = payload.savedAt;
+    this.bus.emit('save:written', { day: payload.day, at: payload.savedAt });
+    return true;
+  }
+
+  /**
+   * 读取存档。
+   * 版本不符、结构缺失、JSON 损坏一律返回 null ——
+   * 调用方看到 null 就走新开一局的流程，而不是带着半截数据继续跑。
+   */
+  load(): SaveGame | null {
+    const data = this.read();
+    if (!data) return null;
+    this.bus.emit('save:loaded', { day: data.day });
+    return data;
+  }
+
+  /** 清除存档（重开一局） */
+  clear(): void {
+    this.store.remove(SAVE_KEY);
+    this.lastAt = null;
+    this.bus.emit('save:cleared', {});
+  }
+
+  /** 导出为 JSON 字符串，对应交付物 D3 的数据归档需求 */
+  exportJSON(): string | null {
+    const data = this.read();
+    return data ? JSON.stringify(data, null, 2) : null;
+  }
+
+  // -------------------------------------------------------------------------
+
+  /** 读取并校验。校验不通过返回 null，不抛错 */
+  private read(): SaveGame | null {
+    let raw: string | null;
+    try {
+      raw = this.store.get(SAVE_KEY);
+    } catch {
+      return null;
+    }
+    if (!raw) return null;
+
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(raw);
+    } catch {
+      return null;
+    }
+    return validateSave(parsed);
+  }
+}
+
+/** 存档结构校验：宁可当作没有存档，也不要拿一份半截数据去初始化游戏 */
+function validateSave(parsed: unknown): SaveGame | null {
+  if (!parsed || typeof parsed !== 'object') return null;
+  const s = parsed as Partial<SaveGame>;
+
+  if (s.version !== SAVE_VERSION) return null;
+  if (typeof s.day !== 'number' || !Number.isFinite(s.day)) return null;
+  if (typeof s.money !== 'number' || !Number.isFinite(s.money)) return null;
+  if (!s.inventory || typeof s.inventory !== 'object') return null;
+  if (!s.relations || typeof s.relations !== 'object') return null;
+  if (!s.farm || !Array.isArray(s.farm.plots)) return null;
+  if (typeof s.farm.cols !== 'number' || typeof s.farm.rows !== 'number') return null;
+  if (s.farm.plots.length !== s.farm.cols * s.farm.rows) return null;
+
+  return {
+    version: s.version,
+    savedAt: typeof s.savedAt === 'number' ? s.savedAt : 0,
+    day: s.day,
+    money: s.money,
+    inventory: s.inventory as Record<string, number>,
+    relations: s.relations as Record<string, number>,
+    farm: { cols: s.farm.cols, rows: s.farm.rows, plots: s.farm.plots },
+  };
+}

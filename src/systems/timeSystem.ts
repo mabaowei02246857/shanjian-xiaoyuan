@@ -43,7 +43,30 @@ export class TimeSystem {
 
   /** 修改时间流速（H3 的自变量）。后续版本接入自动计时后生效。 */
   setSpeed(minutes: TimeSpeedMinutes): void {
+    if (this.speedMinutes === minutes) return;
     this.speedMinutes = minutes;
+    this.bus.emit('time:speedChanged', { speed: minutes });
+  }
+
+  /**
+   * 直接设定当前游戏日，供读档使用。
+   * 会夹到 [1, TOTAL_DAYS] 区间：越界的 day 会让季节索引越界，
+   * 读档时宁可夹紧也不要让后续取 season 取到 undefined。
+   */
+  setDay(day: number): void {
+    if (!Number.isFinite(day)) return;
+    const clamped = Math.min(TOTAL_DAYS, Math.max(1, Math.floor(day)));
+    if (clamped === this.day) return;
+    this.day = clamped;
+    this.actionsToday = 0;
+    this.emitChanged();
+  }
+
+  /** 重开一局 */
+  reset(): void {
+    this.day = 1;
+    this.actionsToday = 0;
+    this.emitChanged();
   }
 
   /** 记录一次玩法操作，供 day:end 统计 */

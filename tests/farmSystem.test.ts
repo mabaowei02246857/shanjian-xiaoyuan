@@ -1,0 +1,320 @@
+import { describe, expect, it } from 'vitest';
+
+import { CROPS, CROP_BY_ID } from '../src/data/crops';
+import { produceId, seedId } from '../src/data/items';
+import { WILT_AFTER_DRY_DAYS } from '../src/systems/cropSystem';
+import { collect, makeWorld } from './helpers';
+
+/**
+ * 农田系统与操作链 —— 流程表任务 2.5「四条操作链」与 2.4 的系统级验证。
+ *
+ * 这一整份文件都是纯 Node 逻辑，没有任何 Phaser —— 这本身就是 2.2 完成标准
+ * 「六模块均可在 Node 环境下导入」的直接证据：如果 FarmSystem 不小心引用了
+ * Phaser，这个文件连导入都会失败。
+ */
+
+/** 开局时（第 1 日）当季适播的作物。芒种对应黄豆与玉米 */
+const SEASON_CROP = CROPS.find((c) => c.sowSeason === 'mangzhong')!;
+const SEED = seedId(SEASON_CROP.id);
+const PRODUCE = produceId(SEASON_CROP.id);
+
+/** 把某块地推进到「可收获」：当日浇水一次，此后每日浇水并推进一日 */
+function growToMaturity(w: ReturnType<typeof makeWorld>, col: number, row: number): void {
+  w.inventory.add(SEED, 1);
+  w.farm.act(col, row, { seedItemId: SEED }); // 整地
+  w.farm.act(col, row, { seedItemId: SEED }); // 播种
+  w.farm.act(col, row, { seedItemId: SEED }); // 第 1 日浇水（别漏：播种当天也能浇）
+
+  // 之后每日「推进一日 → 浇水」，累计凑满 growDays 个有效生长日
+  for (let i = 1; i < SEASON_CROP.growDays; i += 1) {
+    w.time.advanceDay();
+    w.farm.act(col, row, { seedItemId: SEED });
+  }
+}
+
+describe('FarmSystem —— 四条操作链', () => {
+  it('锄地：荒地 → 已整地，并广播状态迁移', () => {
+    const w = makeWorld();
+    const changes = collect(w.bus, 'plot:stateChanged');
+
+    expect(w.farm.lifecycleAt(0, 0)).toBe('wild');
+    const result = w.farm.act(0, 0);
+
+    expect(result.ok).toBe(true);
+    expect(result.action).toBe('till');
+    expect(w.farm.lifecycleAt(0, 0)).toBe('tilled');
+    expect(w.farm.plotAt(0, 0).tilled).toBe(true);
+    expect(changes).toHaveLength(1);
+    expect(changes[0]).toMatchObject({ x: 0, y: 0, from: 'wild', to: 'tilled', action: 'till' });
+  });
+
+  it('播种：消耗一包种子并落下作物', () => {
+    const w = makeWorld();
+    w.inventory.add(SEED, 3);
+    w.farm.act(0, 0); // 整地
+
+    const before = w.inventory.countOf(SEED);
+    const result = w.farm.act(0, 0, { seedItemId: SEED });
+
+    expect(result.ok).toBe(true);
+    expect(result.action).toBe('sow');
+    expect(w.inventory.countOf(SEED)).toBe(before - 1);
+    expect(w.farm.plotAt(0, 0).cropId).toBe(SEASON_CROP.id);
+    expect(w.farm.plotAt(0, 0).plantedDay).toBe(1);
+    expect(w.farm.lifecycleAt(0, 0)).toBe('growing');
+  });
+
+  it('播种时携带节气适配标记', () => {
+    const w = makeWorld();
+    const planted = collect(w.bus, 'crop:planted');
+
+    w.inventory.add(SEED, 1);
+    w.farm.act(0, 0);
+    w.farm.act(0, 0, { seedItemId: SEED });
+
+    expect(planted).toHaveLength(1);
+    expect(planted[0].seasonFit).toBe(true);
+    expect(planted[0].cropId).toBe(SEASON_CROP.id);
+  });
+
+  it('没种子时播种被拒绝，并给出理由与提示', () => {
+    const w = makeWorld();
+    const rejected = collect(w.bus, 'plot:actionRejected');
+
+    w.farm.act(0, 0); // 整地
+    const result = w.farm.act(0, 0, { seedItemId: null });
+
+    expect(result.ok).toBe(false);
+    expect(result.reason).toBe('没有可用的种子');
+    expect(result.message?.kind).toBe('warn');
+    // 地块必须保持已整地，不能被失败的播种改坏
+    expect(w.farm.lifecycleAt(0, 0)).toBe('tilled');
+    expect(rejected).toHaveLength(1);
+    expect(rejected[0].action).toBe('sow');
+  });
+
+  it('浇水：当日未浇过才生效，同一天重复浇水不改状态（幂等）', () => {
+    const w = makeWorld();
+    w.inventory.add(SEED, 1);
+    w.farm.act(0, 0);
+    w.farm.act(0, 0, { seedItemId: SEED });
+
+    const watered = collect(w.bus, 'crop:watered');
+
+    const first = w.farm.act(0, 0);
+    expect(first.ok).toBe(true);
+    expect(first.action).toBe('water');
+    expect(w.farm.plotAt(0, 0).wateredDays).toEqual([1]);
+    expect(watered).toHaveLength(1);
+
+    // 同日再浇：不算错、不重复计数、状态不变
+    const second = w.farm.act(0, 0);
+    expect(second.ok).toBe(true);
+    expect(second.message?.text).toContain('今天已经浇过了');
+    expect(w.farm.plotAt(0, 0).wateredDays).toEqual([1]);
+    expect(watered).toHaveLength(1);
+  });
+
+  it('收获：收成进背包，地块回到已整地', () => {
+    const w = makeWorld();
+    growToMaturity(w, 0, 0);
+
+    expect(w.farm.lifecycleAt(0, 0)).toBe('harvestable');
+    const result = w.farm.act(0, 0);
+
+    expect(result.ok).toBe(true);
+    expect(result.action).toBe('harvest');
+    expect(w.inventory.countOf(PRODUCE)).toBe(1);
+    expect(w.farm.lifecycleAt(0, 0)).toBe('tilled');
+    expect(w.farm.plotAt(0, 0).cropId).toBeNull();
+    expect(w.farm.plotAt(0, 0).plantedDay).toBeNull();
+  });
+
+  it('收获不会直接给钱 —— 收成要拿去卖（出售是独立的第四条链）', () => {
+    const w = makeWorld();
+    const money = w.economy.money;
+    growToMaturity(w, 0, 0);
+    w.farm.act(0, 0);
+    expect(w.economy.money).toBe(money);
+  });
+
+  it('收获后需要新的种子才能再种，不会凭空长出一茬', () => {
+    const w = makeWorld();
+    growToMaturity(w, 0, 0);
+    w.farm.act(0, 0); // 收获
+
+    const result = w.farm.act(0, 0, { seedItemId: null });
+    expect(result.ok).toBe(false);
+    expect(result.reason).toBe('没有可用的种子');
+  });
+});
+
+describe('FarmSystem —— 边界与异常', () => {
+  it('背包满时收获被拒绝，且作物留在原地不会被吞掉', () => {
+    const w = makeWorld();
+    growToMaturity(w, 0, 0);
+
+    // 用 8 种不同物品把 8 个格子占满
+    const fillers = ['C01', 'C02', 'C04', 'C05', 'C06', 'C07', 'C08', 'C09'].map((id) => seedId(id));
+    for (const id of fillers) expect(w.inventory.add(id, 1).ok).toBe(true);
+    expect(w.inventory.usedSlots).toBe(8);
+
+    const result = w.farm.act(0, 0);
+    expect(result.ok).toBe(false);
+    expect(result.message?.kind).toBe('warn');
+    // 关键：地块仍是可收获，作物没丢
+    expect(w.farm.lifecycleAt(0, 0)).toBe('harvestable');
+    expect(w.inventory.countOf(PRODUCE)).toBe(0);
+  });
+
+  it('坐标越界被拒绝', () => {
+    const w = makeWorld();
+    const rejected = collect(w.bus, 'plot:actionRejected');
+
+    expect(w.farm.act(-1, 0).ok).toBe(false);
+    expect(w.farm.act(0, w.farm.height).ok).toBe(false);
+    expect(rejected).toHaveLength(2);
+  });
+
+  it('传入非种子物品时播种被拒绝', () => {
+    const w = makeWorld();
+    w.inventory.add(PRODUCE, 1); // 放一份收成进去
+    w.farm.act(0, 0); // 整地
+
+    const result = w.farm.act(0, 0, { seedItemId: PRODUCE });
+    expect(result.ok).toBe(false);
+    expect(w.farm.lifecycleAt(0, 0)).toBe('tilled');
+    // 收成不能因为一次失败的操作被消耗掉
+    expect(w.inventory.countOf(PRODUCE)).toBe(1);
+  });
+});
+
+describe('FarmSystem —— 枯萎由时间驱动', () => {
+  it('连续断水达到阈值后枯萎，并广播事件', () => {
+    const w = makeWorld();
+    w.inventory.add(SEED, 1);
+    w.farm.act(0, 0);
+    w.farm.act(0, 0, { seedItemId: SEED });
+    w.farm.act(0, 0); // 第 1 日浇水
+
+    const wilted = collect(w.bus, 'crop:wilted');
+    const changes = collect(w.bus, 'plot:stateChanged');
+
+    for (let i = 0; i < WILT_AFTER_DRY_DAYS; i += 1) {
+      w.time.advanceDay();
+      w.farm.refreshAfterDayAdvance();
+    }
+
+    expect(w.farm.lifecycleAt(0, 0)).toBe('wilted');
+    expect(wilted).toHaveLength(1);
+    expect(changes.some((c) => c.to === 'wilted' && c.action === 'wither')).toBe(true);
+  });
+
+  it('同一茬枯萎只上报一次，不会连日重复计数', () => {
+    const w = makeWorld();
+    w.inventory.add(SEED, 1);
+    w.farm.act(0, 0);
+    w.farm.act(0, 0, { seedItemId: SEED });
+    w.farm.act(0, 0);
+
+    const wilted = collect(w.bus, 'crop:wilted');
+    for (let i = 0; i < WILT_AFTER_DRY_DAYS + 3; i += 1) {
+      w.time.advanceDay();
+      w.farm.refreshAfterDayAdvance();
+    }
+    expect(wilted).toHaveLength(1);
+  });
+
+  it('已成熟的作物不会枯萎', () => {
+    const w = makeWorld();
+    growToMaturity(w, 0, 0);
+    for (let i = 0; i < 5; i += 1) {
+      w.time.advanceDay();
+      w.farm.refreshAfterDayAdvance();
+    }
+    expect(w.farm.lifecycleAt(0, 0)).toBe('harvestable');
+  });
+
+  it('枯苗可以清理，清完回到已整地', () => {
+    const w = makeWorld();
+    w.inventory.add(SEED, 1);
+    w.farm.act(0, 0);
+    w.farm.act(0, 0, { seedItemId: SEED });
+    w.farm.act(0, 0);
+    for (let i = 0; i < WILT_AFTER_DRY_DAYS; i += 1) {
+      w.time.advanceDay();
+      w.farm.refreshAfterDayAdvance();
+    }
+
+    const result = w.farm.act(0, 0);
+    expect(result.ok).toBe(true);
+    expect(result.action).toBe('clear');
+    expect(w.farm.lifecycleAt(0, 0)).toBe('tilled');
+  });
+});
+
+describe('FarmSystem —— 序列化', () => {
+  it('存档往返后地块状态一致', () => {
+    const w = makeWorld();
+    w.inventory.add(SEED, 2);
+    w.farm.act(0, 0);
+    w.farm.act(0, 0, { seedItemId: SEED });
+    w.farm.act(3, 4); // 另一块地只整地
+
+    const dumped = JSON.parse(JSON.stringify(w.farm.toJSON()));
+    const other = makeWorld();
+    expect(other.farm.load(dumped)).toBe(true);
+
+    expect(other.farm.lifecycleAt(0, 0)).toBe('growing');
+    expect(other.farm.plotAt(0, 0).cropId).toBe(SEASON_CROP.id);
+    expect(other.farm.lifecycleAt(3, 4)).toBe('tilled');
+  });
+
+  it('尺寸不匹配时整体退回新局，不做部分恢复', () => {
+    const w = makeWorld();
+    w.farm.act(0, 0);
+    const dumped = w.farm.toJSON();
+    dumped.cols = dumped.cols + 1; // 制造尺寸不符
+
+    const other = makeWorld();
+    expect(other.farm.load(dumped)).toBe(false);
+    expect(other.farm.lifecycleAt(0, 0)).toBe('wild');
+  });
+
+  it('脏条目被规范化为合法地块，而不是让游戏起不来', () => {
+    const w = makeWorld();
+    const bad = {
+      cols: w.farm.width,
+      rows: w.farm.height,
+      plots: Array.from({ length: w.farm.width * w.farm.height }, () => ({
+        tilled: 'yes',
+        cropId: 'C99',
+        plantedDay: 'x',
+        wateredDays: ['a', 1, null],
+      })),
+    };
+    expect(w.farm.load(bad as never)).toBe(true);
+    const plot = w.farm.plotAt(0, 0);
+    expect(plot.tilled).toBe(false);
+    expect(plot.cropId).toBeNull();
+    expect(plot.plantedDay).toBeNull();
+    expect(plot.wateredDays).toEqual([]);
+  });
+
+  it('未识别的作物编号不会让状态推算抛错', () => {
+    const w = makeWorld();
+    const plot = w.farm.plotAt(0, 0);
+    plot.tilled = true;
+    plot.cropId = 'C99';
+    plot.plantedDay = 1;
+    expect(() => w.farm.lifecycleAt(0, 0)).not.toThrow();
+    expect(w.farm.lifecycleAt(0, 0)).toBe('tilled');
+  });
+
+  it('农田尺寸与数据层作物表自洽（每种作物的生长日都小于总游戏日）', () => {
+    for (const c of CROPS) {
+      expect(c.growDays).toBeLessThan(40);
+      expect(CROP_BY_ID.get(c.id)).toBeDefined();
+    }
+  });
+});

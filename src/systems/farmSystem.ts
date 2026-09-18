@@ -1,0 +1,507 @@
+import type { EventBus } from '../bus';
+import { CROP_BY_ID } from '../data/crops';
+import { ITEM_BY_ID, produceId } from '../data/items';
+import { createEmptyPlot } from '../types/game';
+import type { PlotAction, PlotLifecycle, PlotState } from '../types/game';
+import { getStage, getYield, isSeasonFit } from './cropSystem';
+import type { InventorySystem } from './inventorySystem';
+import { actionLabel, plotLifecycle, transition } from './plotStateMachine';
+import type { TimeSystem } from './timeSystem';
+
+/**
+ * 农田系统 —— 地块状态的持有者与动作执行者。
+ *
+ * 为什么把本来是 FarmScene 私有的地块数组搬到这里：
+ * 约束一（状态与渲染分离）要求场景层「只把玩家操作翻译成事件、把事件渲染成画面」。
+ * 原实现在 FarmScene 里同时持有地块状态、执行状态迁移并绘制画面，
+ * 结果是生长规则可以单测、但**操作规则不能单测** —— 而后者正是任务 2.4
+ * 「五种状态的非法迁移被明确拒绝」要验收的东西。
+ * 搬进系统层之后，整条操作链可以在 Node 下逐条验证。
+ *
+ * 本模块不依赖 Phaser。
+ */
+
+/** 农田网格尺寸。与 FarmScene 的绘制参数同源，避免两处各写一份 */
+export const FARM_COLS = 14;
+export const FARM_ROWS = 9;
+
+export type MessageKind = 'info' | 'success' | 'warn';
+
+export interface FarmActionResult {
+  ok: boolean;
+  action: PlotAction;
+  from: PlotLifecycle;
+  to: PlotLifecycle;
+  /** 失败原因，可直接展示 */
+  reason?: string;
+  /**
+   * 给界面的反馈文案。
+   * 由系统层**返回**而不是直接广播 `ui:message`，是为了让文案的发送方
+   * 始终留在场景层 —— 系统层只产出领域结果，不决定用什么口吻告诉玩家。
+   */
+  message?: { text: string; kind: MessageKind };
+}
+
+const STAGE_LABEL: Record<string, string> = {
+  seed: '种子',
+  sprout: '幼芽',
+  growing: '生长中',
+  mature: '已成熟',
+  wilted: '已枯萎',
+};
+
+export class FarmSystem {
+  private grid: PlotState[][] = [];
+  /** 已上报过枯萎的地块，避免同一茬重复发事件 */
+  private readonly witherReported = new Set<string>();
+
+  constructor(
+    private readonly bus: EventBus,
+    private readonly time: TimeSystem,
+    private readonly inventory: InventorySystem,
+    private readonly cols: number = FARM_COLS,
+    private readonly rows: number = FARM_ROWS,
+  ) {
+    this.reset();
+  }
+
+  get width(): number {
+    return this.cols;
+  }
+
+  get height(): number {
+    return this.rows;
+  }
+
+  plotAt(col: number, row: number): PlotState {
+    return this.grid[row][col];
+  }
+
+  lifecycleAt(col: number, row: number): PlotLifecycle {
+    return plotLifecycle(this.plotAt(col, row), this.time.currentDay);
+  }
+
+  isInside(col: number, row: number): boolean {
+    return col >= 0 && col < this.cols && row >= 0 && row < this.rows;
+  }
+
+  /**
+   * 由地块当前状态推出「点一下」应当执行的动作。
+   * 这使得玩家只需要一个操作（点击），而不用先选工具 —— 对应交互设计决策
+   * 「以场景可供性替代工具切换」。
+   */
+  actionFor(state: PlotLifecycle): PlotAction {
+    switch (state) {
+      case 'wild':
+        return 'till';
+      case 'tilled':
+        return 'sow';
+      case 'growing':
+        return 'water';
+      case 'harvestable':
+        return 'harvest';
+      case 'wilted':
+        return 'clear';
+    }
+  }
+
+  /**
+   * 对一块地执行一次操作。
+   *
+   * @param col 列
+   * @param row 行
+   * @param opts.seedItemId 播种时使用的种子物品编号；缺省表示没有可用的种子
+   */
+  act(col: number, row: number, opts: { seedItemId?: string | null } = {}): FarmActionResult {
+    const day = this.time.currentDay;
+
+    if (!this.isInside(col, row)) {
+      const reason = `地块坐标 (${col}, ${row}) 超出农田范围`;
+      this.bus.emit('plot:actionRejected', { x: col, y: row, action: 'till', from: 'wild', reason, day });
+      return { ok: false, action: 'till', from: 'wild', to: 'wild', reason };
+    }
+
+    const plot = this.grid[row][col];
+    const from = plotLifecycle(plot, day);
+    const action = this.actionFor(from);
+
+    // 一切迁移都必须过状态机。「由状态推动作」理论上必然合法，
+    // 但这里仍然走完整校验 —— 一旦将来有人给状态机加了限制而忘了改
+    // actionFor，会在这一行立刻暴露，而不是悄悄执行一次非法迁移。
+    const check = transition(from, action);
+    if (!check.ok) {
+      this.reject(col, row, action, from, check.reason, day);
+      return { ok: false, action, from, to: from, reason: check.reason };
+    }
+
+    switch (action) {
+      case 'till':
+        return this.applyTill(col, row, plot, from, day);
+      case 'sow':
+        return this.applySow(col, row, plot, from, day, opts.seedItemId ?? null);
+      case 'water':
+        return this.applyWater(col, row, plot, from, day);
+      case 'harvest':
+        return this.applyHarvest(col, row, plot, from, day);
+      case 'clear':
+        return this.applyClear(col, row, plot, from, day);
+      case 'wither':
+        // 枯萎由时间推进（refreshAfterDayAdvance）触发，永远不该由玩家点击发起。
+        // 这里显式拒绝而不是靠 `default` 兜底，是为了让这条不变量写在代码里 ——
+        // 将来若有人把 wither 加进 actionFor，会在这里立刻被挡住。
+        return {
+          ok: false,
+          action,
+          from,
+          to: from,
+          reason: '枯萎由时间推进触发，不能主动执行',
+        };
+    }
+  }
+
+  /**
+   * 时间推进后调用：检查有没有地块刚刚枯萎。
+   * 只在状态**首次**翻转时上报，避免同一茬连续多日重复计数污染埋点。
+   */
+  refreshAfterDayAdvance(): void {
+    const day = this.time.currentDay;
+
+    for (let row = 0; row < this.rows; row += 1) {
+      for (let col = 0; col < this.cols; col += 1) {
+        const plot = this.grid[row][col];
+        if (plot.cropId === null || plot.plantedDay === null) continue;
+
+        const crop = CROP_BY_ID.get(plot.cropId);
+        if (!crop) continue;
+
+        const state = plotLifecycle(plot, day);
+        const key = this.key(col, row);
+        if (state === 'wilted' && !this.witherReported.has(key)) {
+          this.witherReported.add(key);
+          this.bus.emit('crop:wilted', {
+            cropId: crop.id,
+            daysSincePlanted: day - plot.plantedDay,
+          });
+          this.bus.emit('plot:stateChanged', {
+            x: col,
+            y: row,
+            from: 'growing',
+            to: 'wilted',
+            action: 'wither',
+            day,
+          });
+        }
+      }
+    }
+  }
+
+  /** 重开一局 */
+  reset(): void {
+    this.grid = Array.from({ length: this.rows }, () =>
+      Array.from({ length: this.cols }, () => createEmptyPlot()),
+    );
+    this.witherReported.clear();
+  }
+
+  /** 序列化：展平为一维，尺寸随存档一并保存，便于校验 */
+  toJSON(): { cols: number; rows: number; plots: PlotState[] } {
+    const plots: PlotState[] = [];
+    for (let row = 0; row < this.rows; row += 1) {
+      for (let col = 0; col < this.cols; col += 1) {
+        plots.push(this.grid[row][col]);
+      }
+    }
+    return { cols: this.cols, rows: this.rows, plots };
+  }
+
+  /**
+   * 反序列化。
+   * 尺寸不匹配或条目非法时**整体退回新局**，而不是部分恢复 ——
+   * 半截存档比没有存档更难排查。
+   */
+  load(data: { cols?: number; rows?: number; plots?: PlotState[] } | undefined): boolean {
+    if (!data || data.cols !== this.cols || data.rows !== this.rows) {
+      this.reset();
+      return false;
+    }
+    const plots = data.plots;
+    if (!Array.isArray(plots) || plots.length !== this.cols * this.rows) {
+      this.reset();
+      return false;
+    }
+
+    this.witherReported.clear();
+    for (let row = 0; row < this.rows; row += 1) {
+      for (let col = 0; col < this.cols; col += 1) {
+        const raw = plots[row * this.cols + col];
+        this.grid[row][col] = normalizePlot(raw);
+      }
+    }
+    return true;
+  }
+
+  // -------------------------------------------------------------------------
+  // 各动作的效果施加。每个分支只负责「改状态 + 发事件」，
+  // 合法性判定已经在上游由状态机完成。
+  // -------------------------------------------------------------------------
+
+  private applyTill(
+    col: number,
+    row: number,
+    plot: PlotState,
+    from: PlotLifecycle,
+    day: number,
+  ): FarmActionResult {
+    plot.tilled = true;
+    this.bus.emit('plot:acted', { x: col, y: row, action: 'till' });
+    this.afterTransition(col, row, from, 'tilled', 'till', day);
+    this.time.countAction();
+    return {
+      ok: true,
+      action: 'till',
+      from,
+      to: 'tilled',
+      message: { text: '地锄好了，可以下种', kind: 'info' },
+    };
+  }
+
+  private applySow(
+    col: number,
+    row: number,
+    plot: PlotState,
+    from: PlotLifecycle,
+    day: number,
+    seedItemId: string | null,
+  ): FarmActionResult {
+    if (!seedItemId) {
+      const reason = '没有可用的种子';
+      this.reject(col, row, 'sow', from, reason, day);
+      return {
+        ok: false,
+        action: 'sow',
+        from,
+        to: from,
+        reason,
+        message: { text: '背包里没有种子，去货郎那儿买一包', kind: 'warn' },
+      };
+    }
+
+    const item = ITEM_BY_ID.get(seedItemId);
+    if (!item || item.kind !== 'seed') {
+      const reason = `选中的不是种子：${seedItemId}`;
+      this.reject(col, row, 'sow', from, reason, day);
+      return { ok: false, action: 'sow', from, to: from, reason };
+    }
+
+    const crop = CROP_BY_ID.get(item.cropId);
+    if (!crop) {
+      const reason = `未找到作物配置：${item.cropId}`;
+      this.reject(col, row, 'sow', from, reason, day);
+      return { ok: false, action: 'sow', from, to: from, reason };
+    }
+
+    // 先扣种子再落地：种子不足时状态尚未改动
+    const taken = this.inventory.remove(seedItemId, 1);
+    if (!taken.ok) {
+      this.reject(col, row, 'sow', from, taken.reason, day);
+      return { ok: false, action: 'sow', from, to: from, reason: taken.reason, message: { text: taken.reason, kind: 'warn' } };
+    }
+
+    plot.cropId = crop.id;
+    plot.plantedDay = day;
+    plot.wateredDays = [];
+    this.witherReported.delete(this.key(col, row));
+
+    this.bus.emit('crop:planted', {
+      cropId: crop.id,
+      x: col,
+      y: row,
+      day,
+      seasonFit: isSeasonFit(crop, this.time.currentSeason.id),
+    });
+    this.afterTransition(col, row, from, 'growing', 'sow', day);
+    this.time.countAction();
+
+    return {
+      ok: true,
+      action: 'sow',
+      from,
+      to: 'growing',
+      message: { text: `播下了 ${crop.name}`, kind: 'success' },
+    };
+  }
+
+  private applyWater(
+    col: number,
+    row: number,
+    plot: PlotState,
+    from: PlotLifecycle,
+    day: number,
+  ): FarmActionResult {
+    const crop = plot.cropId ? CROP_BY_ID.get(plot.cropId) : undefined;
+    if (!crop || plot.plantedDay === null) {
+      const reason = '这块地上没有作物';
+      this.reject(col, row, 'water', from, reason, day);
+      return { ok: false, action: 'water', from, to: from, reason };
+    }
+
+    // 同一天重复浇水：不报错、不计数、不改状态，只回一句提示。
+    // 玩家连点两下不该被当成错误操作记进误操作率。
+    if (plot.wateredDays.includes(day)) {
+      return {
+        ok: true,
+        action: 'water',
+        from,
+        to: from,
+        message: { text: `${crop.name}今天已经浇过了`, kind: 'info' },
+      };
+    }
+
+    plot.wateredDays.push(day);
+    this.bus.emit('crop:watered', { x: col, y: row, day });
+
+    // 浇水可能刚好把作物浇到成熟，因此迁移目标要用浇水后的阶段重算
+    const stageAfter = getStage(crop, plot.plantedDay, plot.wateredDays, day);
+    const to: PlotLifecycle = stageAfter === 'mature' ? 'harvestable' : 'growing';
+    this.afterTransition(col, row, from, to, 'water', day);
+    this.time.countAction();
+
+    return {
+      ok: true,
+      action: 'water',
+      from,
+      to,
+      message:
+        to === 'harvestable'
+          ? { text: `${crop.name}熟了，可以收获`, kind: 'success' }
+          : { text: `给 ${crop.name} 浇了水（${STAGE_LABEL[stageAfter] ?? stageAfter}）`, kind: 'info' },
+    };
+  }
+
+  private applyHarvest(
+    col: number,
+    row: number,
+    plot: PlotState,
+    from: PlotLifecycle,
+    day: number,
+  ): FarmActionResult {
+    const crop = plot.cropId ? CROP_BY_ID.get(plot.cropId) : undefined;
+    if (!crop) {
+      const reason = '这块地上没有作物';
+      this.reject(col, row, 'harvest', from, reason, day);
+      return { ok: false, action: 'harvest', from, to: from, reason };
+    }
+
+    const amount = getYield();
+    // 先入背包：背包满时拒绝收获，地块保持可收获状态，作物不会白白消失
+    const added = this.inventory.add(produceId(crop.id), amount);
+    if (!added.ok) {
+      this.reject(col, row, 'harvest', from, added.reason, day);
+      return {
+        ok: false,
+        action: 'harvest',
+        from,
+        to: from,
+        reason: added.reason,
+        message: { text: `背包满了，先卖掉一些再收`, kind: 'warn' },
+      };
+    }
+
+    this.bus.emit('crop:harvested', { cropId: crop.id, yield: amount, day });
+
+    plot.cropId = null;
+    plot.plantedDay = null;
+    plot.wateredDays = [];
+    this.witherReported.delete(this.key(col, row));
+
+    this.afterTransition(col, row, from, 'tilled', 'harvest', day);
+    this.time.countAction();
+
+    return {
+      ok: true,
+      action: 'harvest',
+      from,
+      to: 'tilled',
+      message: { text: `收了 ${crop.name} ×${amount}，拿去货郎那儿能换钱`, kind: 'success' },
+    };
+  }
+
+  private applyClear(
+    col: number,
+    row: number,
+    plot: PlotState,
+    from: PlotLifecycle,
+    day: number,
+  ): FarmActionResult {
+    const cropName = plot.cropId ? (CROP_BY_ID.get(plot.cropId)?.name ?? '作物') : '作物';
+
+    plot.cropId = null;
+    plot.plantedDay = null;
+    plot.wateredDays = [];
+    this.witherReported.delete(this.key(col, row));
+
+    this.afterTransition(col, row, from, 'tilled', 'clear', day);
+
+    return {
+      ok: true,
+      action: 'clear',
+      from,
+      to: 'tilled',
+      message: { text: `${cropName}枯了，地还在`, kind: 'warn' },
+    };
+  }
+
+  // -------------------------------------------------------------------------
+
+  private afterTransition(
+    col: number,
+    row: number,
+    from: PlotLifecycle,
+    to: PlotLifecycle,
+    action: PlotAction,
+    day: number,
+  ): void {
+    this.bus.emit('plot:stateChanged', { x: col, y: row, from, to, action, day });
+  }
+
+  private reject(
+    col: number,
+    row: number,
+    action: PlotAction,
+    from: PlotLifecycle,
+    reason: string,
+    day: number,
+  ): void {
+    this.bus.emit('plot:actionRejected', { x: col, y: row, action, from, reason, day });
+  }
+
+  private key(col: number, row: number): string {
+    return `${col},${row}`;
+  }
+}
+
+/**
+ * 把存档里的地块条目规范化为合法结构。
+ * 任何字段缺失或类型不对都回退到默认值 —— 地块是高频写入的数据，
+ * 一次半截写入就可能留下脏条目，不能让整局游戏起不来。
+ */
+function normalizePlot(raw: unknown): PlotState {
+  if (!raw || typeof raw !== 'object') return createEmptyPlot();
+  const p = raw as Partial<PlotState>;
+
+  const tilled = p.tilled === true;
+  const cropId = typeof p.cropId === 'string' && CROP_BY_ID.has(p.cropId) ? p.cropId : null;
+  const plantedDay = typeof p.plantedDay === 'number' && Number.isFinite(p.plantedDay) ? p.plantedDay : null;
+  const wateredDays = Array.isArray(p.wateredDays)
+    ? p.wateredDays.filter((d): d is number => typeof d === 'number' && Number.isFinite(d))
+    : [];
+
+  // 作物编号与播种日必须成对出现，缺一个就视为空地
+  if (cropId === null || plantedDay === null) {
+    return { tilled, cropId: null, plantedDay: null, wateredDays: [] };
+  }
+  return { tilled, cropId, plantedDay, wateredDays };
+}
+
+/** 供界面复用的动作名（避免场景层再写一份文案表） */
+export { actionLabel };
