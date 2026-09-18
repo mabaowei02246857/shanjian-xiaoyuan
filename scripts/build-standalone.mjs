@@ -40,11 +40,39 @@ if (!existsSync(join(DIST, 'index.html'))) {
 const distHtml = readFileSync(join(DIST, 'index.html'), 'utf8');
 
 // ---------------------------------------------------------------------------
+// 0. 移除「开发入口兜底提示」
+//
+// index.html 里有一段经典脚本：检测到 file: 协议就把游戏隐藏、显示
+// 「这是开发入口，双击会白屏」的说明。它只对开发期入口有意义。
+//
+// 而单文件版**恰恰就是给 file:// 用的** —— 留着这段，双击单文件版就会看到
+// 「请改用单文件版」的提示页，而游戏被藏起来，正好和本脚本的目的相反。
+// （这个坑真实发生过：兜底提示是在单文件版生成之后才加进 index.html 的，
+//   当时那份产物侥幸能用，但一旦重新生成就会坏。）
+//
+// 用 id 精确定位而不是靠正则猜结构，避免误伤其它 div / script。
+// ---------------------------------------------------------------------------
+const devFallbackMarker = 'dev-entry-fallback';
+const hasFallback = distHtml.includes('file-protocol-notice') || distHtml.includes(devFallbackMarker);
+
+const cleanedHtml = distHtml
+  .replace(/<div\b[^>]*id="file-protocol-notice"[^>]*>[\s\S]*?<\/div>/i, '')
+  .replace(/<script\b[^>]*id="dev-entry-fallback"[^>]*>[\s\S]*?<\/script>/i, '');
+
+if (hasFallback && cleanedHtml.includes('file-protocol-notice')) {
+  fail(
+    '未能完全移除开发入口兜底提示（仍残留 file-protocol-notice）。\n' +
+      '单文件版若保留该段，在 file:// 下会隐藏游戏 —— 请检查 index.html 中\n' +
+      '<div id="file-protocol-notice"> 与 <script id="dev-entry-fallback"> 的结构是否被改动。',
+  );
+}
+
+// ---------------------------------------------------------------------------
 // 1. 从产物 HTML 里找出资源路径
 // ---------------------------------------------------------------------------
 
-const scriptMatch = distHtml.match(/<script\b[^>]*\bsrc="([^"]+)"[^>]*>\s*<\/script>/i);
-const styleMatch = distHtml.match(/<link\b[^>]*\brel="stylesheet"[^>]*\bhref="([^"]+)"[^>]*>/i);
+const scriptMatch = cleanedHtml.match(/<script\b[^>]*\bsrc="([^"]+)"[^>]*>\s*<\/script>/i);
+const styleMatch = cleanedHtml.match(/<link\b[^>]*\brel="stylesheet"[^>]*\bhref="([^"]+)"[^>]*>/i);
 
 if (!scriptMatch) fail('dist/index.html 里没有找到外链脚本，产物结构可能已变化。');
 

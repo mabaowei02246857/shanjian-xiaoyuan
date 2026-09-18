@@ -19,6 +19,12 @@
       想直接双击就玩，请打开同目录下的 山间小院.html（单文件版，
       由 `npm run build:standalone` 生成）。
     -->
+    <!--
+      下面这段「开发入口兜底提示」只对开发期入口有意义。
+      注意：它带 id="dev-entry-fallback"，scripts/build-standalone.mjs 会在打包
+      单文件版时把它连同上面那个提示块一起移除 —— 因为单文件版本就是给 file:// 用的，
+      留着这段反而会在 file:// 下把游戏藏起来。改这里时别把 id 删了。
+    -->
     <div
       id="file-protocol-notice"
       style="
@@ -54,8 +60,9 @@
       </p>
     </div>
 
-    <script>
-      // 经典脚本，在 file:// 下也会执行 —— 这正是用它做兜底提示的原因
+    <script id="dev-entry-fallback">
+      // 经典脚本，在 file:// 下也会执行 —— 这正是用它做兜底提示的原因。
+      // 打包单文件版时本段会被 scripts/build-standalone.mjs 移除（见上方注释）。
       (function () {
         if (location.protocol === 'file:') {
           document.getElementById('file-protocol-notice').style.display = 'block';
