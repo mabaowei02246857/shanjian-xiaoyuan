@@ -442,7 +442,6 @@ async function main() {
 
   // ---- 场景 3：灌溉至成熟 → 收获 ----
   console.log('\n[3] 灌溉至成熟 → 收获 → 入库');
-  const moneyBeforeHarvest = await hashHud(client, t, 'money');
 
   // 第 1 日已浇过 1 次；此后每日「推进一日 → 浇水」，累计凑满 9 个有效生长日
   for (let i = 1; i < GROW_DAYS; i += 1) {
@@ -454,6 +453,10 @@ async function main() {
   check('灌溉达标 → 作物进入成熟状态（外观变化）', ripe !== afterWaterAgain, `${afterWaterAgain} → ${ripe}`);
   await saveShot(client, 'mature');
 
+  // 金钱指纹必须在收获动作的紧邻前后取（同一天内）：顶栏有 10% 透明度，
+  // 跨天比较会被换季背景色的漂移污染 —— 节气色彩系统上线后这一点从
+  // 「理论风险」变成了实际失败过一次的坑。
+  const moneyBeforeHarvest = await hashHud(client, t, 'money');
   await clickCanvas(client, t, cellX(P[0]), cellY(P[1])); // 收获
   const afterHarvest = await hashPlot(client, t, ...P);
   const moneyAfterHarvest = await hashHud(client, t, 'money');

@@ -121,14 +121,25 @@ export function advanceOneDay(world: GameWorld): { ok: boolean; day: number } {
     return { ok: false, day: world.time.currentDay };
   }
 
+  const prevSeason = world.time.currentSeason;
   world.time.advanceDay();
   world.farm.refreshAfterDayAdvance();
   saveNow(world);
 
-  world.bus.emit('ui:message', {
-    text: `第 ${world.time.currentDay} 日 · ${world.time.currentSeason.name}`,
-    kind: 'info',
-  });
+  const season = world.time.currentSeason;
+  if (season.id !== prevSeason.id) {
+    // 换季提示带上农谚 —— 世界状态回声（D 组决策）：
+    // 让「时间在流动」由画面色温与这句话共同说明，而不是只靠日期数字。
+    world.bus.emit('ui:message', {
+      text: `${season.name}到了 · ${season.proverb}`,
+      kind: 'success',
+    });
+  } else {
+    world.bus.emit('ui:message', {
+      text: `第 ${world.time.currentDay} 日 · ${season.name}`,
+      kind: 'info',
+    });
+  }
 
   if (isFinalDay(world.time.currentDay)) {
     world.bus.emit('ui:message', { text: '秋分到了 —— 丰收宴见', kind: 'success' });

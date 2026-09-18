@@ -4,6 +4,8 @@ import { bus } from '../bus';
 import { FONT_FAMILY, GRID_ORIGIN_Y, TILE, TITLE_Y, VIEW_WIDTH } from '../config';
 import { advanceOneDay, farm, hotbar, loadOrStartNew, saveNow, time } from '../context';
 import { CROP_BY_ID } from '../data/crops';
+import type { SeasonColors } from '../data/seasons';
+import { SEASONS } from '../data/seasons';
 import { getProgress, getStage } from '../systems/cropSystem';
 import type { CropStage } from '../types/game';
 import { addText, applyRenderScale } from './renderScale';
@@ -15,10 +17,8 @@ import { addText, applyRenderScale } from './renderScale';
 const GRID_W = farm.width * TILE;
 const ORIGIN_X = (VIEW_WIDTH - GRID_W) / 2;
 
-// 土壤与作物的颜色常量。集中在此处，便于后续替换为节气色彩系统。
-const COLOR_SOIL_RAW = 0x6b5b3e;
-const COLOR_SOIL_TILLED = 0x8a7350;
-const COLOR_SOIL_WET = 0x5c4a30;
+// 光标与作物状态色。**作物状态色不随节气变** —— 成熟=金黄 / 枯萎=枯棕
+// 是状态冗余编码（交互设计 D 组决策），跟季节变会让玩家认不出成熟度。
 const COLOR_CURSOR = 0xffd54f;
 
 const STAGE_COLOR: Record<CropStage, number> = {
@@ -28,6 +28,9 @@ const STAGE_COLOR: Record<CropStage, number> = {
   mature: 0xf9a825,
   wilted: 0x795548,
 };
+
+/** 换季颜色过渡时长（ms）。太短感觉不到「换季」，太长则玩家点下一天时被动画拖住 */
+const SEASON_TRANSITION_MS = 900;
 
 /**
  * 主场景：地图、角色与地块交互。
@@ -56,6 +59,14 @@ export class FarmScene extends Phaser.Scene {
 
   private unsubscribers: Array<() => void> = [];
 
+  // ---- 节气色彩系统的场景侧状态 ----
+  /** 颜色过渡的起点节气 */
+  private colorFrom = 0;
+  /** 颜色过渡的终点节气（= 当前节气） */
+  private colorTo = 0;
+  /** 过渡进度，1 表示已完成（初始就是这个值：开局不做过渡，直接落到当前节气色） */
+  private colorMix = 1;
+
   constructor() {
     super('FarmScene');
   }
@@ -70,7 +81,10 @@ export class FarmScene extends Phaser.Scene {
     this.col = Math.floor(farm.width / 2);
     this.row = Math.floor(farm.height / 2);
 
-    this.cameras.main.setBackgroundColor('#22301f');
+    // 节气色彩系统：背景与土壤色由当前节气决定（读档开局直接落到该节气色）
+    this.colorFrom = time.currentSeasonIndex;
+    this.colorTo = time.currentSeasonIndex;
+    this.cameras.main.setBackgroundColor(SEASONS[time.currentSeasonIndex].colors.sky);
 
     this.drawTitle();
     this.createGrid();
@@ -100,6 +114,10 @@ export class FarmScene extends Phaser.Scene {
     // 工具栏切换种子后，把选择结果反映到光标描边上
     this.unsubscribers.push(
       bus.on('selection:changed', () => this.updateCursor()),
+      // 换季：环境色从旧节气插值到新节气，让「时间在流动」看得见
+      bus.on('time:changed', (p) => {
+        if (p.seasonIndex !== this.colorTo) this.transitionSeasonColors(p.seasonIndex);
+      }),
       // 摊位开合：冻结 / 恢复本场景输入
       bus.on('shop:opened', () => this.setFarmInputEnabled(false)),
       bus.on('shop:closed', () => this.setFarmInputEnabled(true)),
@@ -109,6 +127,12 @@ export class FarmScene extends Phaser.Scene {
         this.row = Math.floor(farm.height / 2);
         this.player.setPosition(this.cellX(this.col), this.cellY(this.row));
         this.updateCursor();
+        // 重开回到第 1 日（芒种）：环境色直接归位，不做过渡 ——
+        // 清档本来就是状态归零，再播一段「换季动画」反而误导
+        this.colorFrom = time.currentSeasonIndex;
+        this.colorTo = time.currentSeasonIndex;
+        this.colorMix = 1;
+        this.cameras.main.setBackgroundColor(SEASONS[time.currentSeasonIndex].colors.sky);
         this.refreshAllPlots();
       }),
     );
@@ -164,7 +188,7 @@ export class FarmScene extends Phaser.Scene {
         const x = this.cellX(col);
         const y = this.cellY(row);
 
-        const soil = this.add.rectangle(x, y, TILE - 3, TILE - 3, COLOR_SOIL_RAW);
+        const soil = this.add.rectangle(x, y, TILE - 3, TILE - 3, this.mixedColors().soilRaw);
         soil.setStrokeStyle(1, 0x3d3222, 0.6);
         soil.setInteractive({ useHandCursor: true });
         soil.on('pointerdown', () => this.act(col, row));
@@ -267,16 +291,71 @@ export class FarmScene extends Phaser.Scene {
   // 渲染刷新
   // -------------------------------------------------------------------------
 
+  /** 两份节气色按 mix 插值。mix=1 时结果即终点色，与「无过渡」代码路径统一 */
+  private mixedColors(): SeasonColors {
+    const from = SEASONS[this.colorFrom].colors;
+    const to = SEASONS[this.colorTo].colors;
+    const t = this.colorMix;
+    if (t >= 1 || this.colorFrom === this.colorTo) return to;
+    return {
+      sky: this.lerpColor(from.sky, to.sky, t),
+      soilRaw: this.lerpColor(from.soilRaw, to.soilRaw, t),
+      soilTilled: this.lerpColor(from.soilTilled, to.soilTilled, t),
+      soilWet: this.lerpColor(from.soilWet, to.soilWet, t),
+    };
+  }
+
+  private lerpColor(a: number, b: number, t: number): number {
+    const ar = (a >> 16) & 255;
+    const ag = (a >> 8) & 255;
+    const ab = a & 255;
+    const br = (b >> 16) & 255;
+    const bg = (b >> 8) & 255;
+    const bb = b & 255;
+    return (
+      (Math.round(ar + (br - ar) * t) << 16) |
+      (Math.round(ag + (bg - ag) * t) << 8) |
+      Math.round(ab + (bb - ab) * t)
+    );
+  }
+
+  /**
+   * 换季过渡：背景与全部土壤色在 SEASON_TRANSITION_MS 内从旧节气插值到新节气。
+   * 每帧对 126 块地 setFillStyle 的开销可忽略；不做这个的话，换季只剩顶栏文字
+   * 在变，「节气色彩系统」就名存实亡。
+   */
+  private transitionSeasonColors(targetIndex: number): void {
+    this.colorFrom = this.colorTo;
+    this.colorTo = targetIndex;
+    this.colorMix = 0;
+
+    // tween 一个哑对象而不是场景实例：Phaser 对任意数字属性都能插值，
+    // 但让 tween 直接改写 this 上的字段属于隐式耦合，哑对象一眼能看懂归属
+    const driver = { t: 0 };
+    this.tweens.add({
+      targets: driver,
+      t: 1,
+      duration: SEASON_TRANSITION_MS,
+      ease: 'Sine.easeInOut',
+      onUpdate: () => {
+        this.colorMix = driver.t;
+        this.cameras.main.setBackgroundColor(this.mixedColors().sky);
+        this.refreshAllPlots();
+      },
+    });
+  }
+
   private refreshPlot(col: number, row: number): void {
     const plot = farm.plotAt(col, row);
     const soil = this.soilRects[row][col];
+    const colors = this.mixedColors();
 
     if (!plot.tilled) {
-      soil.setFillStyle(COLOR_SOIL_RAW);
+      soil.setFillStyle(colors.soilRaw);
     } else if (plot.wateredDays.includes(time.currentDay)) {
-      soil.setFillStyle(COLOR_SOIL_WET);
+      soil.setFillStyle(colors.soilWet);
     } else {
-      soil.setFillStyle(COLOR_SOIL_TILLED);
+      soil.setFillStyle(colors.soilTilled);
     }
 
     this.renderCrop(col, row);
