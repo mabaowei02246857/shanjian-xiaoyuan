@@ -7,6 +7,63 @@
   </head>
   <body>
     <div id="game-root"></div>
+
+    <!--
+      双击打开本文件必然白屏，这是开发服务器入口的正常现象，不是文件损坏。
+      三层原因：① 下面引用的是 .ts，浏览器不会执行，须先经 Vite 编译；
+      ② src="/src/main.ts" 是绝对路径，在 file:// 下会指向磁盘根目录；
+      ③ type="module" 的脚本在 file:// 下会被 CORS 拦掉（origin 为 null）。
+
+      因此这里放一段「经典脚本」做兜底提示 —— 内联脚本不受上述限制，
+      一定会在页面里执行，于是用户看到的是一句解释而不是一片空白。
+      想直接双击就玩，请打开同目录下的 山间小院.html（单文件版，
+      由 `npm run build:standalone` 生成）。
+    -->
+    <div
+      id="file-protocol-notice"
+      style="
+        display: none;
+        max-width: 640px;
+        margin: 12vh auto;
+        padding: 28px 32px;
+        border: 1px solid #3c523a;
+        border-radius: 10px;
+        background: #1d2a1c;
+        color: #dfeedd;
+        font-family: 'Microsoft YaHei', 'PingFang SC', system-ui, sans-serif;
+        line-height: 1.9;
+      "
+    >
+      <h1 style="margin: 0 0 12px; font-size: 20px; color: #e8f5e9">山间小院</h1>
+      <p style="margin: 0 0 16px; color: #ffcc80">
+        这个文件是<b>开发入口</b>，双击打开会白屏 —— 这不是文件损坏。
+      </p>
+      <p style="margin: 0 0 8px">想玩的话，二选一：</p>
+      <ol style="margin: 0 0 16px; padding-left: 22px">
+        <li>
+          双击同目录下的 <b>山间小院.html</b>（单文件版，无需任何环境）；
+        </li>
+        <li>
+          或者在项目目录执行 <code style="color: #a5d6a7">npm run dev</code>，
+          再打开 <code style="color: #a5d6a7">http://localhost:5173/</code>。
+        </li>
+      </ol>
+      <p style="margin: 0; font-size: 13px; color: #9ccc9c">
+        原因：本页引用的是 TypeScript 源文件，需要 Vite 先编译；且 ES 模块在
+        <code>file://</code> 协议下会被浏览器的同源策略拦掉。
+      </p>
+    </div>
+
+    <script>
+      // 经典脚本，在 file:// 下也会执行 —— 这正是用它做兜底提示的原因
+      (function () {
+        if (location.protocol === 'file:') {
+          document.getElementById('file-protocol-notice').style.display = 'block';
+          document.getElementById('game-root').style.display = 'none';
+        }
+      })();
+    </script>
+
     <script type="module" src="/src/main.ts"></script>
   </body>
 </html>

@@ -41,10 +41,43 @@ npm run typecheck    # 仅做类型检查，不产出文件
 npm run build        # 类型检查 + 生产构建，产物在 dist/
 npm run preview      # 本地预览已构建的产物
 
+npm run build:standalone   # 额外产出「双击即玩」的单文件版 山间小院.html
+
 npm test             # 系统层单元测试（Vitest，一次性）
 npm run test:watch   # 单元测试监听模式
 npm run test:e2e     # 端到端冒烟测试（需先按 §4.2 启动浏览器）
 ```
+
+### 三种打开方式，别用错
+
+| 想干什么 | 怎么做 | 说明 |
+| --- | --- | --- |
+| **开发**（改代码、热更新） | `npm run dev` → http://localhost:5173/ | 日常用这个 |
+| **给人试玩 / 交付**（零环境） | `npm run build:standalone` → 双击 **`山间小院.html`** | 单文件，无需 Node、无需服务器、无需联网 |
+| 预览构建产物 | `npm run preview` | 产物服务器 |
+
+> ⚠️ **不要双击项目根目录的 `index.html`** —— 它是**开发期入口**，必然白屏。
+> 三层原因：① 它引用的是 `.ts`，浏览器不会执行，须先经 Vite 编译；
+> ② `src="/src/main.ts"` 是绝对路径，在 `file://` 下会指向磁盘根目录；
+> ③ `type="module"` 的脚本在 `file://` 下会被 CORS 拦掉（origin 为 null）。
+>
+> 为了不让人再被这一点绊住，`index.html` 里放了一段**经典脚本**做兜底：
+> 检测到 `file:` 协议就显示一句说明并指向单文件版，因此现在双击它看到的是
+> 一段解释，而不是一片空白。这段内联脚本在 `http` 下不会触发，不影响开发。
+
+### 关于单文件版（`山间小院.html`）
+
+`scripts/build-standalone.mjs`（零第三方依赖）把 `dist/` 的 JS 与 CSS
+内联进一个 HTML，并用**经典 `<script>`** 承载 —— 浏览器不发起任何网络或文件请求，
+所以 `file://` 下能正常工作。实测在无任何特权启动参数的情况下：
+canvas 正常渲染、点击与按键交互生效、**且 `localStorage` 在 `file://` 下可用**，
+存档与埋点都能落盘。
+
+脚本会先校验产物确实是单个自包含 chunk（无顶层 `import`/`export`、
+无 `import.meta`、无动态 `import()`），不满足就明确报错而不是产出坏文件。
+
+单文件版约 **1.18 MB**，是课程演示的兜底方案：不依赖网络，
+因而不受 `*.vercel.app` 在大陆无法直连这一问题的任何影响（见 §九）。
 
 ### 关于开发服务器与可用性测试
 
@@ -94,7 +127,9 @@ npm run test:e2e     # 端到端冒烟测试（需先按 §4.2 启动浏览器�
 │       └── ShopScene.ts      # 货郎摊位（按需启停）
 ├── tests/                    # 系统层单元测试（9 个文件 / 171 项）
 ├── scripts/
-│   └── smoke.mjs             # 端到端冒烟测试（CDP 驱动真实浏览器）
+│   ├── smoke.mjs             # 端到端冒烟测试（CDP 驱动真实浏览器）
+│   └── build-standalone.mjs  # 打包「双击即玩」的单文件 HTML
+├── 山间小院.html              # 单文件版产物（gitignore，由上面的脚本生成）
 └── public/
 ```
 
@@ -289,3 +324,8 @@ T = a + b · log2(D / W + 1)
 
 推荐部署方式：**Git 集成**（推送到 GitHub 后由 Vercel 自动构建），
 无需在本地安装 CLI。
+
+**离线兜底**：如果交付现场网络不可靠，直接用 `npm run build:standalone`
+产出的 `山间小院.html`（约 1.18 MB）—— 存进 U 盘即可在任何装了浏览器的机器上
+双击演示，完全不依赖网络，也就绕开了 `*.vercel.app` 在大陆不可直连的问题。
+建议演示时两者都带：Vercel 链接体现「公网可访问」，单文件版保证「现场一定能打开」。

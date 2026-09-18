@@ -18,3 +18,6 @@ Thumbs.db
 
 # 端到端测试的过程截图（正常情况下写在系统临时目录，此处兜底）
 .e2e-*.png
+
+# 单文件版产物（由 npm run build:standalone 生成，可从源码重建）
+山间小院.html
