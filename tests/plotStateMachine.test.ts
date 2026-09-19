@@ -134,18 +134,18 @@ describe('plotLifecycle —— 由可序列化状态推算地块状态', () => {
   });
 
   it('作物成熟 → 可收获', () => {
-    // C01 黄瓜需 6 个有效生长日
-    const plot: PlotState = { tilled: true, cropId: 'C01', plantedDay: 1, wateredDays: range(1, 6) };
-    expect(plotLifecycle(plot, 6)).toBe('harvestable');
+    // C01 黄瓜需 6 个有效生长日；夏至（适播节气）第 6 天播种，第 6–11 天浇满
+    const plot: PlotState = { tilled: true, cropId: 'C01', plantedDay: 6, wateredDays: range(6, 11) };
+    expect(plotLifecycle(plot, 11)).toBe('harvestable');
   });
 
   it('连续断水 → 已枯萎', () => {
-    const plot: PlotState = { tilled: true, cropId: 'C01', plantedDay: 1, wateredDays: [1] };
-    expect(plotLifecycle(plot, 4)).toBe('wilted');
+    const plot: PlotState = { tilled: true, cropId: 'C01', plantedDay: 6, wateredDays: [6] };
+    expect(plotLifecycle(plot, 9)).toBe('wilted');
   });
 
   it('作物编号无法识别时按空地处理，不抛错', () => {
-    const plot: PlotState = { tilled: true, cropId: 'C99', plantedDay: 1, wateredDays: [] };
+    const plot: PlotState = { tilled: true, cropId: 'C99', plantedDay: 6, wateredDays: [] };
     expect(plotLifecycle(plot, 6)).toBe('tilled');
   });
 
@@ -159,10 +159,10 @@ describe('plotLifecycle —— 由可序列化状态推算地块状态', () => {
       createEmptyPlot(),
       { tilled: true, cropId: null, plantedDay: null, wateredDays: [] },
       { tilled: true, cropId: 'C01', plantedDay: 6, wateredDays: [] },
-      { tilled: true, cropId: 'C01', plantedDay: 1, wateredDays: range(1, 6) },
-      { tilled: true, cropId: 'C01', plantedDay: 1, wateredDays: [1] },
+      { tilled: true, cropId: 'C01', plantedDay: 6, wateredDays: range(6, 11) },
+      { tilled: true, cropId: 'C01', plantedDay: 6, wateredDays: [6] },
     ];
-    const days = [6, 6, 6, 6, 4];
+    const days = [6, 6, 6, 11, 9];
     const observed = cases.map((p, i) => plotLifecycle(p, days[i]));
     expect([...observed].sort()).toEqual(['growing', 'harvestable', 'tilled', 'wild', 'wilted']);
   });

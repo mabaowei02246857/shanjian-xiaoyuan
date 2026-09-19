@@ -1,8 +1,21 @@
 import type { CropConfig } from '../data/crops';
+import { seasonOf } from './timeSystem';
 import type { CropStage, SeasonId } from '../types/game';
 
 /** 连续多少天未浇水判定为枯萎 */
 export const WILT_AFTER_DRY_DAYS = 3;
+
+/**
+ * 非适宜节气播种时，整个生长周期的成长折算系数。
+ * 来源：立项文档《时间系统》——「玩家若在非适宜节气**播种**，
+ * 作物生长速度降至 60%，但不会死亡」（流程表任务 3.4）。
+ *
+ * 关键语义：减速依据是**播种那一刻的节气**，而不是生长过程中经过的每一天。
+ * 一旦在适播节气种下，整茬都按 100% 速度；在非适播节气种下则整茬 60%。
+ * 这样「适播节气」=「最适合下种的窗口」，与作物生长周期长短无关
+ * （否则 growDays 超过节气长度 5 天的作物永远无法满速成熟）。
+ */
+export const OFF_SEASON_GROWTH_FACTOR = 0.6;
 
 /**
  * 推算作物当前所处的生长阶段 —— 本项目的核心纯函数。
@@ -11,6 +24,10 @@ export const WILT_AFTER_DRY_DAYS = 3;
  * 函数内不含随机数、不含场景引用、不含渲染逻辑，因此：
  *   1. 可在 Node 环境下直接单元测试，不需要启动浏览器；
  *   2. H2 / H3 的对照实验只需替换参数，不必改写代码。
+ *
+ * 节气适配规则（任务 3.4）：以「播种当天的节气」判定是否适播，
+ * 适播则每个有效浇水日记 1，非适播则记 OFF_SEASON_GROWTH_FACTOR。
+ * 跨节气生长不中断、不死亡，只是整体变慢。
  *
  * @param crop        作物配置
  * @param plantedDay  播种时的游戏日
@@ -28,11 +45,13 @@ export function getStage(
 
   const watered = new Set(wateredDays);
 
-  const effectiveDays = countWateredDays(watered, plantedDay, today);
+  const effectiveDays = effectiveGrowthDays(crop, watered, plantedDay, today);
 
   // 成熟优先：已成熟的作物不再因断水而枯萎，避免「离开几天回来全枯光」的挫败。
   // 对应交互设计决策 D7「零惩罚失败」与假设 H3「降低时间焦虑」。
-  if (effectiveDays >= crop.growDays) return 'mature';
+  // 加 epsilon 容差：非适播播种时有效日按 0.6 累加，浮点下「10 天×0.6」
+  // 可能是 5.9999… 而不是 6，不加容差会导致本应成熟的作物永远差一丝。
+  if (effectiveDays >= crop.growDays - 1e-9) return 'mature';
 
   // 未成熟时，连续断水达到阈值即判枯萎
   if (countTrailingDryDays(watered, plantedDay, today) >= WILT_AFTER_DRY_DAYS) {
@@ -53,7 +72,7 @@ export function getProgress(
   today: number,
 ): number {
   const watered = new Set(wateredDays);
-  const effectiveDays = countWateredDays(watered, plantedDay, today);
+  const effectiveDays = effectiveGrowthDays(crop, watered, plantedDay, today);
   return Math.min(1, effectiveDays / Math.max(1, crop.growDays));
 }
 
@@ -71,12 +90,25 @@ export function getYield(): number {
 // 内部辅助：刻意保持无副作用，便于独立验证
 // ---------------------------------------------------------------------------
 
-function countWateredDays(watered: ReadonlySet<number>, from: number, to: number): number {
-  let n = 0;
-  for (let day = from; day <= to; day += 1) {
-    if (watered.has(day)) n += 1;
+/**
+ * 累计「有效生长日」。
+ * 减速系数由**播种当天**的节气一次判定：适播则每个浇水日记 1，
+ * 非适播则记 OFF_SEASON_GROWTH_FACTOR。这是任务 3.4 的核心计算，也是纯函数。
+ */
+function effectiveGrowthDays(
+  crop: CropConfig,
+  watered: ReadonlySet<number>,
+  plantedDay: number,
+  today: number,
+): number {
+  const fit = isSeasonFit(crop, seasonOf(plantedDay).id);
+  const factor = fit ? 1 : OFF_SEASON_GROWTH_FACTOR;
+
+  let total = 0;
+  for (let day = plantedDay; day <= today; day += 1) {
+    if (watered.has(day)) total += factor;
   }
-  return n;
+  return total;
 }
 
 /** 从 today 往回数，连续未浇水的天数 */
