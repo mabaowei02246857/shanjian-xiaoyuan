@@ -29,6 +29,10 @@ export interface SaveGame {
   savedAt: number;
   day: number;
   money: number;
+  /** 时间流速（H3 自变量），缺省回退到默认 12 分钟 */
+  speed?: number;
+  /** 当日已累计的现实毫秒（自动计时进度），缺省视为 0 */
+  dayElapsedMs?: number;
   inventory: Record<string, number>;
   relations: Record<string, number>;
   farm: {
@@ -141,6 +145,8 @@ function validateSave(parsed: unknown): SaveGame | null {
     savedAt: typeof s.savedAt === 'number' ? s.savedAt : 0,
     day: s.day,
     money: s.money,
+    speed: typeof s.speed === 'number' ? s.speed : undefined,
+    dayElapsedMs: typeof s.dayElapsedMs === 'number' ? s.dayElapsedMs : undefined,
     inventory: s.inventory as Record<string, number>,
     relations: s.relations as Record<string, number>,
     farm: { cols: s.farm.cols, rows: s.farm.rows, plots: s.farm.plots },

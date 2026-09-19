@@ -278,6 +278,21 @@ describe('advanceOneDay —— 推进一日（按钮与快捷键共用这一份�
     expect(wilted).toHaveLength(1);
   });
 
+  it('时间流速与当日累计进度随存档往返（H3 自变量不因刷新丢失）', () => {
+    const w = makeWorld();
+    startNewGame(w.world);
+    w.time.setSpeed(24);
+    w.time.tick(10 * 60_000); // 当日已过 10 分钟
+    saveNow(w.world);
+
+    const other = makeWorld();
+    other.store.set(SAVE_KEY, w.store.get(SAVE_KEY)!);
+    expect(loadOrStartNew(other.world)).toBe('loaded');
+
+    expect(other.time.speed).toBe(24);
+    expect(other.time.dayElapsedMs).toBe(10 * 60_000);
+  });
+
   it('到了最后一天既不推进也不写存档，只给出提示', () => {
     const w = makeWorld();
     startNewGame(w.world);

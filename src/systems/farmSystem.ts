@@ -63,6 +63,11 @@ export class FarmSystem {
     private readonly rows: number = FARM_ROWS,
   ) {
     this.reset();
+    // 时间推进后检查枯萎（无论手动「下一天」还是自动计时推进都走这里）。
+    // 订阅 time:changed 而不是 day:end：day:end 广播时 day 尚未 +1，
+    // 读到的还是旧日期；time:changed 在 day 已更新后广播，时序正确。
+    // witherReported 集合防重，读档（setDay）触发的重复检测不会误报。
+    this.bus.on('time:changed', () => this.refreshAfterDayAdvance());
   }
 
   get width(): number {

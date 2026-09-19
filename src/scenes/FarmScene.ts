@@ -114,9 +114,13 @@ export class FarmScene extends Phaser.Scene {
     // 工具栏切换种子后，把选择结果反映到光标描边上
     this.unsubscribers.push(
       bus.on('selection:changed', () => this.updateCursor()),
-      // 换季：环境色从旧节气插值到新节气，让「时间在流动」看得见
+      // 时间推进：换季走颜色过渡，同季也要重绘地块（作物生长/枯萎状态变了）
       bus.on('time:changed', (p) => {
-        if (p.seasonIndex !== this.colorTo) this.transitionSeasonColors(p.seasonIndex);
+        if (p.seasonIndex !== this.colorTo) {
+          this.transitionSeasonColors(p.seasonIndex);
+        } else {
+          this.refreshAllPlots();
+        }
       }),
       // 摊位开合：冻结 / 恢复本场景输入
       bus.on('shop:opened', () => this.setFarmInputEnabled(false)),
@@ -143,7 +147,15 @@ export class FarmScene extends Phaser.Scene {
     });
   }
 
-  update(): void {
+  update(_time: number, delta: number): void {
+    // 自动计时驱动：把每帧的现实流逝时间喂给时间系统。
+    // 时间系统内部判定「是否该进入下一天」并广播 time:changed，
+    // 本场景随后在下方的事件订阅里收到通知、重绘地块（见 create 里的
+    // time:changed 订阅 —— 换季走颜色过渡，同季只重绘）。
+    // 注意 tick 必须放在移动处理之前、且不因 moving 提前 return 而跳过，
+    // 否则玩家按住方向键移动时，自动计时会暂停。
+    time.tick(delta);
+
     if (this.moving) return;
 
     const left = this.cursors.left.isDown || this.keyA.isDown;

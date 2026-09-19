@@ -6,6 +6,8 @@ import { economy, hotbar, inventory, restartGame, time } from '../context';
 import { ITEM_BY_ID } from '../data/items';
 import { SEASONS, TOTAL_DAYS } from '../data/seasons';
 import { INVENTORY_SLOTS } from '../systems/inventorySystem';
+import { SPEED_OPTIONS } from '../systems/timeSystem';
+import type { TimeSpeedMinutes } from '../systems/timeSystem';
 import {
   BUTTON_W,
   DAY_BUTTON_X,
@@ -50,6 +52,11 @@ export class UIScene extends Phaser.Scene {
   private messageText!: Phaser.GameObjects.Text;
   private messageTween?: Phaser.Tweens.Tween;
 
+  /** 流速按钮（H3 自变量入口） */
+  private speedText!: Phaser.GameObjects.Text;
+  /** 自动计时的当日进度条（前景，随进度伸缩） */
+  private dayProgressBar!: Phaser.GameObjects.Rectangle;
+
   private slotRects: Phaser.GameObjects.Rectangle[] = [];
   private slotSwatches: Phaser.GameObjects.Rectangle[] = [];
   private slotLabels: Phaser.GameObjects.Text[] = [];
@@ -70,11 +77,13 @@ export class UIScene extends Phaser.Scene {
     this.createTopBar();
     this.createMessage();
     this.createHotbar();
+    this.createSpeedControl();
     this.bindShortcuts();
 
     // 只订阅，不反向调用场景层 —— 层间通信全部经由事件总线
     this.unsubscribers.push(
       bus.on('time:changed', (p) => this.renderTime(p.day, p.seasonIndex)),
+      bus.on('time:speedChanged', (p) => this.renderSpeed(p.speed)),
       bus.on('money:changed', (p) => this.renderMoney(p.money)),
       bus.on('ui:message', (p) => this.showMessage(p.text, p.kind)),
       bus.on('inventory:changed', () => this.renderHotbar()),
@@ -85,6 +94,7 @@ export class UIScene extends Phaser.Scene {
 
     // UIScene 启动晚于 FarmScene 的首次广播，这里按当前状态补一次初始渲染
     this.renderTime(time.currentDay, time.currentSeasonIndex);
+    this.renderSpeed(time.speed);
     this.renderMoney(economy.money);
     this.renderHotbar();
 
@@ -97,6 +107,49 @@ export class UIScene extends Phaser.Scene {
   // -------------------------------------------------------------------------
   // 顶部信息栏
   // -------------------------------------------------------------------------
+
+  /** 每帧更新自动计时的当日进度条（只改宽高，不重建对象） */
+  update(): void {
+    const progress = time.dayProgress;
+    // 进度条宽 = 背景宽 × 进度；用 scaleX 而非 setDisplaySize 避免每帧重算锚点
+    this.dayProgressBar.setScale(progress, 1);
+  }
+
+  /** 流速按钮 + 当日进度条（H3 自变量的界面入口） */
+  private createSpeedControl(): void {
+    // 流速按钮：放在日期与「待播」之间，点击循环 6 → 12 → 24
+    const cx = 470;
+    const rect = this.add.rectangle(cx, 20, 96, 22, SLOT_BG, 0.95);
+    rect.setStrokeStyle(1, SLOT_STROKE, 0.8);
+    rect.setInteractive({ useHandCursor: true });
+    rect.on('pointerdown', () => this.cycleSpeed());
+    this.clickables.push(rect);
+
+    this.speedText = addText(this, cx, 20, '', {
+      fontFamily: FONT_FAMILY,
+      fontSize: '12px',
+      color: '#a5d6a7',
+    }).setOrigin(0.5, 0.5);
+
+    // 当日进度条：顶栏底部一条 2px 细线，填满即自动进入下一天
+    const barY = HUD_BAR_HEIGHT - 1;
+    // 底槽（进度为空时可见的暗线），创建后无需再操作，故不存引用
+    this.add.rectangle(0, barY, VIEW_WIDTH, 2, 0x000000, 0.35).setOrigin(0, 0.5);
+    this.dayProgressBar = this.add.rectangle(0, barY, VIEW_WIDTH, 2, 0x8bc34a, 0.7).setOrigin(0, 0.5);
+  }
+
+  /** 循环切换流速，并落到 UI 上 */
+  private cycleSpeed(): void {
+    const idx = SPEED_OPTIONS.indexOf(time.speed);
+    const next = SPEED_OPTIONS[(idx + 1) % SPEED_OPTIONS.length] as TimeSpeedMinutes;
+    time.setSpeed(next);
+    // setSpeed 会广播 time:speedChanged，renderSpeed 随之更新文字
+    this.showMessage(`时间流速：${next} 分钟 / 游戏日`, 'info');
+  }
+
+  private renderSpeed(speed: number): void {
+    this.speedText.setText(`${speed}分/日`);
+  }
 
   private createTopBar(): void {
     this.add.rectangle(0, 0, VIEW_WIDTH, HUD_BAR_HEIGHT, BAR_BG, 0.9).setOrigin(0, 0);

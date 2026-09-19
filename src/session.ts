@@ -9,6 +9,8 @@ import type { InventorySystem } from './systems/inventorySystem';
 import type { RelationSystem } from './systems/relationSystem';
 import type { SaveSnapshot, SaveSystem } from './systems/saveSystem';
 import type { TimeSystem } from './systems/timeSystem';
+import { DEFAULT_SPEED_MINUTES } from './systems/timeSystem';
+import type { TimeSpeedMinutes } from './systems/timeSystem';
 import { isFinalDay } from './systems/timeSystem';
 
 /**
@@ -62,6 +64,8 @@ export function takeSnapshot(world: GameWorld): SaveSnapshot {
   return {
     day: world.time.currentDay,
     money: world.economy.money,
+    speed: world.time.speed,
+    dayElapsedMs: world.time.dayElapsedMs,
     inventory: world.inventory.toJSON(),
     relations: world.relation.toJSON(),
     farm: world.farm.toJSON(),
@@ -88,6 +92,10 @@ export function loadOrStartNew(world: GameWorld): 'loaded' | 'new' {
   }
 
   world.time.setDay(data.day);
+  world.time.restoreTiming(
+    (data.speed ?? DEFAULT_SPEED_MINUTES) as TimeSpeedMinutes,
+    data.dayElapsedMs ?? 0,
+  );
   world.economy.load({ money: data.money });
   world.inventory.load(data.inventory);
   world.relation.load(data.relations);
@@ -122,8 +130,9 @@ export function advanceOneDay(world: GameWorld): { ok: boolean; day: number } {
   }
 
   const prevSeason = world.time.currentSeason;
-  world.time.advanceDay();
-  world.farm.refreshAfterDayAdvance();
+  world.time.advanceDayManually();
+  // 枯萎检测由 FarmSystem 订阅 time:changed 自动完成（见 farmSystem 构造），
+  // 手动与自动计时两条推进路径行为一致，这里不再显式调用。
   saveNow(world);
 
   const season = world.time.currentSeason;
