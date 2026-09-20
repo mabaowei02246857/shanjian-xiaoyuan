@@ -1,0 +1,346 @@
+import Phaser from 'phaser';
+
+import { TILE } from '../config';
+import type { CropStage } from '../types/game';
+
+/**
+ * 程序化美术 —— 把角色、作物、土壤质感在运行时画成纹理。
+ *
+ * 为什么用代码画，而不是引入图片素材：
+ *   1. **零授权负担** —— 任务 1.4「素材选型与授权登记」可以直接写
+ *      「全部程序化生成，未引入外部图片素材」，不必逐个登记来源；
+ *   2. **风格天然统一** —— 所有元素出自同一套调色板与同一套绘制规则，
+ *      不会出现「几个素材拼在一起」的拼贴感；
+ *   3. **能与节气色彩系统联动** —— 颜色是参数而不是画死的像素，
+ *      季节换了调一下色就行，不用重新出图；
+ *   4. **体积零增加** —— 纹理在运行时生成，不进构建产物（15 MB 预算不受影响）。
+ *
+ * 代价是细节不如手绘素材。对一个课程原型的「视觉签名」来说，
+ * 风格一致比单点细节更重要 —— 这也是《游戏设定》形象设计章的主张。
+ *
+ * 本文件属于场景层（依赖 Phaser），符合 layering.test.ts 的分层约束。
+ */
+
+// ---------------------------------------------------------------------------
+// 调色板：集中定义，便于整体调整风格
+// ---------------------------------------------------------------------------
+
+export const PALETTE = {
+  /** 草帽（斗笠） */
+  hat: 0xd8b871,
+  hatDark: 0xb5964f,
+  /** 皮肤 */
+  skin: 0xf0c9a4,
+  /** 头发 */
+  hair: 0x4a3524,
+  /** 上衣：靛蓝布衣，与土地色形成冷暖对比 */
+  shirt: 0x5a86bd,
+  shirtDark: 0x466a99,
+  /** 裤 */
+  pants: 0x6d5c40,
+  /** 鞋 */
+  boot: 0x3a2f21,
+  /** 作物茎叶（生长中的绿） */
+  leaf: 0x5f9e3a,
+  leafDark: 0x477a2a,
+  /** 成熟果实：金黄 —— 与状态冗余编码一致（成熟恒为金黄，不随节气变） */
+  fruit: 0xf2a93b,
+  fruitDark: 0xd1892a,
+  /** 枯萎 */
+  wilt: 0x8a7546,
+  wiltDark: 0x6d5c37,
+  /** 线条（轮廓） */
+  outline: 0x2f2418,
+} as const;
+
+/** 角色纹理尺寸（设计空间像素）。TILE = 48，留出边距避免和邻格贴住 */
+export const FARMER_W = 32;
+export const FARMER_H = 44;
+
+/** 角色朝向。side 用于左右，靠 flipX 复用同一张 */
+export type Facing = 'down' | 'up' | 'side';
+
+const KEY_FARMER = (f: Facing) => `sjy-farmer-${f}`;
+const KEY_CROP = (s: CropStage) => `sjy-crop-${s}`;
+const KEY_SOIL = 'sjy-soil-grain';
+
+/** 建一个不加入显示列表的 Graphics，用于离屏绘制 */
+function offscreen(scene: Phaser.Scene): Phaser.GameObjects.Graphics {
+  return scene.make.graphics({ x: 0, y: 0 }, false);
+}
+
+// ---------------------------------------------------------------------------
+// 角色
+// ---------------------------------------------------------------------------
+
+/**
+ * 生成三个朝向的角色纹理。
+ *
+ * 造型要点：斗笠 + 蓝布衣 + 卷起裤脚 —— 一眼能认出是「下地的农人」，
+ * 这比堆细节更重要（《游戏设定》的「视觉签名」主张）。
+ */
+export function makeFarmerTextures(scene: Phaser.Scene): Record<Facing, string> {
+  const facings: Facing[] = ['down', 'up', 'side'];
+  for (const f of facings) {
+    const key = KEY_FARMER(f);
+    if (scene.textures.exists(key)) continue;
+
+    const g = offscreen(scene);
+    if (f === 'down') drawFarmerFront(g);
+    else if (f === 'up') drawFarmerBack(g);
+    else drawFarmerSide(g);
+
+    g.generateTexture(key, FARMER_W, FARMER_H);
+    g.destroy();
+  }
+  return { down: KEY_FARMER('down'), up: KEY_FARMER('up'), side: KEY_FARMER('side') };
+}
+
+/** 腿脚：三个朝向共用（朝向差异只在上半身） */
+function drawLegs(g: Phaser.GameObjects.Graphics): void {
+  // 裤
+  g.fillStyle(PALETTE.pants);
+  g.fillRoundedRect(9, 30, 14, 9, 2);
+  // 鞋
+  g.fillStyle(PALETTE.boot);
+  g.fillRoundedRect(8, 37, 7, 5, 2);
+  g.fillRoundedRect(17, 37, 7, 5, 2);
+}
+
+/** 草帽：帽檐 + 帽顶。朝向只影响帽檐的偏移 */
+function drawHat(g: Phaser.GameObjects.Graphics, cx: number, tilt: number): void {
+  g.fillStyle(PALETTE.hatDark);
+  g.fillEllipse(cx + tilt, 10, 32, 10);
+  g.fillStyle(PALETTE.hat);
+  g.fillEllipse(cx + tilt, 8, 30, 9);
+  // 帽顶（斗笠的锥形）
+  g.fillStyle(PALETTE.hat);
+  g.fillTriangle(cx - 8 + tilt, 9, cx + 8 + tilt, 9, cx + tilt, 0);
+  g.fillStyle(PALETTE.hatDark);
+  g.fillRoundedRect(cx - 8 + tilt, 7, 16, 3, 1);
+}
+
+/** 面向镜头 */
+function drawFarmerFront(g: Phaser.GameObjects.Graphics): void {
+  drawLegs(g);
+
+  // 手臂（在身体两侧，先画以免被身体盖住）
+  g.fillStyle(PALETTE.shirtDark);
+  g.fillRoundedRect(4, 22, 6, 11, 3);
+  g.fillRoundedRect(22, 22, 6, 11, 3);
+  g.fillStyle(PALETTE.skin);
+  g.fillCircle(7, 33, 3);
+  g.fillCircle(25, 33, 3);
+
+  // 身体
+  g.fillStyle(PALETTE.shirt);
+  g.fillRoundedRect(8, 21, 16, 13, 3);
+  // 衣襟
+  g.fillStyle(PALETTE.shirtDark);
+  g.fillRect(15, 23, 2, 10);
+
+  // 头
+  g.fillStyle(PALETTE.skin);
+  g.fillCircle(16, 15, 8);
+
+  // 眼睛
+  g.fillStyle(PALETTE.outline);
+  g.fillCircle(13, 15, 1.4);
+  g.fillCircle(19, 15, 1.4);
+
+  drawHat(g, 16, 0);
+}
+
+/** 背对镜头 */
+function drawFarmerBack(g: Phaser.GameObjects.Graphics): void {
+  drawLegs(g);
+
+  g.fillStyle(PALETTE.shirtDark);
+  g.fillRoundedRect(4, 22, 6, 11, 3);
+  g.fillRoundedRect(22, 22, 6, 11, 3);
+  g.fillStyle(PALETTE.skin);
+  g.fillCircle(7, 33, 3);
+  g.fillCircle(25, 33, 3);
+
+  g.fillStyle(PALETTE.shirt);
+  g.fillRoundedRect(8, 21, 16, 13, 3);
+
+  // 后脑勺是头发，不画五官
+  g.fillStyle(PALETTE.hair);
+  g.fillCircle(16, 15, 8);
+
+  drawHat(g, 16, 0);
+}
+
+/** 侧面（默认朝右，朝左用 flipX） */
+function drawFarmerSide(g: Phaser.GameObjects.Graphics): void {
+  drawLegs(g);
+
+  // 身体略窄
+  g.fillStyle(PALETTE.shirt);
+  g.fillRoundedRect(10, 21, 13, 13, 3);
+
+  // 前臂
+  g.fillStyle(PALETTE.shirtDark);
+  g.fillRoundedRect(19, 23, 6, 10, 3);
+  g.fillStyle(PALETTE.skin);
+  g.fillCircle(22, 33, 3);
+
+  // 头（侧脸稍窄）
+  g.fillStyle(PALETTE.skin);
+  g.fillEllipse(17, 15, 14, 16);
+
+  // 侧脸只露一只眼，且靠前
+  g.fillStyle(PALETTE.outline);
+  g.fillCircle(21, 15, 1.4);
+
+  drawHat(g, 17, 1);
+}
+
+// ---------------------------------------------------------------------------
+// 作物
+// ---------------------------------------------------------------------------
+
+/**
+ * 生成五个生长阶段的作物纹理。
+ *
+ * 每个阶段的**轮廓高度**递增，玩家不看进度条也能判断长到哪一步 ——
+ * 这是「成熟度冗余编码」（交互设计 D 组决策）的第一步：
+ * 高度、颜色、形状三者同时编码，而不是只靠一个数字。
+ *
+ * 果实恒为金黄、枯萎恒为枯棕：不随节气变，否则玩家秋天会认不出成熟地块。
+ */
+export function makeCropTextures(scene: Phaser.Scene): Record<CropStage, string> {
+  const stages: CropStage[] = ['seed', 'sprout', 'growing', 'mature', 'wilted'];
+  for (const s of stages) {
+    const key = KEY_CROP(s);
+    if (scene.textures.exists(key)) continue;
+
+    const g = offscreen(scene);
+    drawCrop(g, s);
+    g.generateTexture(key, TILE, TILE);
+    g.destroy();
+  }
+  return {
+    seed: KEY_CROP('seed'),
+    sprout: KEY_CROP('sprout'),
+    growing: KEY_CROP('growing'),
+    mature: KEY_CROP('mature'),
+    wilted: KEY_CROP('wilted'),
+  };
+}
+
+/** 作物纹理内的地面基线 y（纹理是 TILE×TILE，作物从这条线往上长） */
+const GROUND_Y = TILE - 6;
+
+function drawCrop(g: Phaser.GameObjects.Graphics, stage: CropStage): void {
+  const cx = TILE / 2;
+
+  if (stage === 'seed') {
+    // 刚下种：只冒出一点芽尖 + 一撮翻起的土
+    g.fillStyle(PALETTE.wiltDark, 0.55);
+    g.fillEllipse(cx, GROUND_Y, 16, 6);
+    g.fillStyle(PALETTE.leaf);
+    g.fillEllipse(cx, GROUND_Y - 3, 3, 6);
+    return;
+  }
+
+  if (stage === 'sprout') {
+    // 幼芽：两片初叶，高度约 10
+    g.fillStyle(PALETTE.leafDark);
+    g.fillRect(cx - 1, GROUND_Y - 8, 2, 8);
+    g.fillStyle(PALETTE.leaf);
+    g.fillEllipse(cx - 5, GROUND_Y - 9, 8, 5);
+    g.fillEllipse(cx + 5, GROUND_Y - 9, 8, 5);
+    return;
+  }
+
+  if (stage === 'growing') {
+    // 生长中：茎拔高 + 四片叶，高度约 22
+    g.fillStyle(PALETTE.leafDark);
+    g.fillRect(cx - 1.5, GROUND_Y - 20, 3, 20);
+    g.fillStyle(PALETTE.leaf);
+    g.fillEllipse(cx - 7, GROUND_Y - 8, 11, 6);
+    g.fillEllipse(cx + 7, GROUND_Y - 8, 11, 6);
+    g.fillEllipse(cx - 6, GROUND_Y - 15, 10, 5);
+    g.fillEllipse(cx + 6, GROUND_Y - 15, 10, 5);
+    g.fillEllipse(cx, GROUND_Y - 21, 7, 8);
+    return;
+  }
+
+  if (stage === 'mature') {
+    // 成熟：茎最高 + 叶 + 金黄果实，高度约 30（明显的轮廓跃迁）
+    g.fillStyle(PALETTE.leafDark);
+    g.fillRect(cx - 2, GROUND_Y - 24, 4, 24);
+    g.fillStyle(PALETTE.leaf);
+    g.fillEllipse(cx - 8, GROUND_Y - 10, 12, 6);
+    g.fillEllipse(cx + 8, GROUND_Y - 10, 12, 6);
+    g.fillEllipse(cx - 7, GROUND_Y - 18, 11, 6);
+    g.fillEllipse(cx + 7, GROUND_Y - 18, 11, 6);
+    // 果实
+    g.fillStyle(PALETTE.fruitDark);
+    g.fillCircle(cx, GROUND_Y - 28, 6.5);
+    g.fillStyle(PALETTE.fruit);
+    g.fillCircle(cx - 1, GROUND_Y - 29, 5);
+    return;
+  }
+
+  // wilted：枯棕、矮且下垂 —— 与成熟形成鲜明的形状差异
+  g.fillStyle(PALETTE.wiltDark);
+  g.fillRect(cx - 1.5, GROUND_Y - 14, 3, 14);
+  g.fillStyle(PALETTE.wilt);
+  g.fillEllipse(cx - 8, GROUND_Y - 12, 11, 5);
+  g.fillEllipse(cx + 8, GROUND_Y - 10, 11, 5);
+  g.fillEllipse(cx - 4, GROUND_Y - 15, 9, 5);
+}
+
+// ---------------------------------------------------------------------------
+// 土壤质感
+// ---------------------------------------------------------------------------
+
+/**
+ * 土壤颗粒纹理：一张 48×48 的半透明斑点图，叠在地块底色之上。
+ *
+ * 为什么要单独一张而不直接改底色：底色要随节气插值变色，
+ * 而颗粒是「质感」不该跟着变色。分开之后，两者各管各的 ——
+ * 换季时只改底色（矩形 setFillStyle），颗粒纹理保持不变。
+ *
+ * 斑点位置用固定序列生成（不是 Math.random），保证每块地看起来一致；
+ * 否则 126 块地各自不同，画面会显得很花。
+ */
+export function makeSoilTexture(scene: Phaser.Scene): string {
+  if (scene.textures.exists(KEY_SOIL)) return KEY_SOIL;
+
+  const g = offscreen(scene);
+  const size = TILE - 3; // 与地块矩形同尺寸，避免溢出到相邻格子
+
+  // 线性同余伪随机：固定种子 → 每次生成的斑点布局完全相同
+  let seed = 20260920;
+  const rnd = () => {
+    seed = (seed * 1664525 + 1013904223) % 4294967296;
+    return seed / 4294967296;
+  };
+
+  for (let i = 0; i < 14; i += 1) {
+    const x = 2 + rnd() * (size - 4);
+    const y = 2 + rnd() * (size - 4);
+    const r = 0.8 + rnd() * 1.6;
+    // 一半深色颗粒、一半浅色颗粒，形成「翻过的土」的颗粒感
+    const dark = rnd() > 0.45;
+    g.fillStyle(dark ? 0x000000 : 0xffffff, dark ? 0.1 : 0.06);
+    g.fillCircle(x, y, r);
+  }
+
+  // 四角稍暗：让地块有轻微的体积感，边界更清楚
+  g.fillStyle(0x000000, 0.05);
+  g.fillRect(0, 0, size, 2);
+  g.fillRect(0, size - 2, size, 2);
+  g.fillRect(0, 0, 2, size);
+  g.fillRect(size - 2, 0, 2, size);
+
+  g.generateTexture(KEY_SOIL, size, size);
+  g.destroy();
+  return KEY_SOIL;
+}
+
+export { KEY_SOIL };

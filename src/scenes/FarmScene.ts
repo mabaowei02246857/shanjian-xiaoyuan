@@ -6,8 +6,10 @@ import { advanceOneDay, farm, hotbar, loadOrStartNew, saveNow, time } from '../c
 import { CROP_BY_ID } from '../data/crops';
 import type { SeasonColors } from '../data/seasons';
 import { SEASONS } from '../data/seasons';
-import { getProgress, getStage } from '../systems/cropSystem';
+import { getStage } from '../systems/cropSystem';
 import type { CropStage } from '../types/game';
+import type { Facing } from './art';
+import { makeCropTextures, makeFarmerTextures, makeSoilTexture } from './art';
 import { addText, applyRenderScale } from './renderScale';
 
 // ---------------------------------------------------------------------------
@@ -17,17 +19,16 @@ import { addText, applyRenderScale } from './renderScale';
 const GRID_W = farm.width * TILE;
 const ORIGIN_X = (VIEW_WIDTH - GRID_W) / 2;
 
-// 光标与作物状态色。**作物状态色不随节气变** —— 成熟=金黄 / 枯萎=枯棕
-// 是状态冗余编码（交互设计 D 组决策），跟季节变会让玩家认不出成熟度。
+// 光标色。角色与作物的配色统一在 art.ts 的 PALETTE 里，
+// 那里也说明了「作物状态色不随节气变」的理由。
 const COLOR_CURSOR = 0xffd54f;
 
-const STAGE_COLOR: Record<CropStage, number> = {
-  seed: 0x6b8e23,
-  sprout: 0x7cb342,
-  growing: 0x558b2f,
-  mature: 0xf9a825,
-  wilted: 0x795548,
-};
+// 渲染深度：地块底色 < 土壤颗粒 < 作物 < 光标 < 角色
+const DEPTH_SOIL = 0;
+const DEPTH_GRAIN = 1;
+const DEPTH_CROP = 2;
+const DEPTH_CURSOR = 5;
+const DEPTH_PLAYER = 10;
 
 /** 换季颜色过渡时长（ms）。太短感觉不到「换季」，太长则玩家点下一天时被动画拖住 */
 const SEASON_TRANSITION_MS = 900;
@@ -41,11 +42,18 @@ const SEASON_TRANSITION_MS = 900;
  * 这不是重构洁癖：搬走之后，「五种状态的非法迁移被明确拒绝」才有地方可测。
  */
 export class FarmScene extends Phaser.Scene {
+  /** 地块底色（随节气变色） */
   private soilRects: Phaser.GameObjects.Rectangle[][] = [];
-  private cropRects: Phaser.GameObjects.Rectangle[][] = [];
+  /** 叠在底色之上的颗粒质感（不随节气变色，见 art.ts 的说明） */
+  private soilGrains: Phaser.GameObjects.Image[][] = [];
+  private cropSprites: Phaser.GameObjects.Image[][] = [];
 
-  private player!: Phaser.GameObjects.Container;
+  private player!: Phaser.GameObjects.Image;
   private cursor!: Phaser.GameObjects.Rectangle;
+
+  /** 程序化生成的纹理键（运行时生成，不是打包进来的图片） */
+  private farmerKeys!: Record<Facing, string>;
+  private cropKeys!: Record<CropStage, string>;
 
   private col = 0;
   private row = 0;
@@ -85,6 +93,10 @@ export class FarmScene extends Phaser.Scene {
     this.colorFrom = time.currentSeasonIndex;
     this.colorTo = time.currentSeasonIndex;
     this.cameras.main.setBackgroundColor(SEASONS[time.currentSeasonIndex].colors.sky);
+
+    // 程序化生成角色与作物的纹理（幂等：已存在则直接复用，重复进场景不会重复生成）
+    this.farmerKeys = makeFarmerTextures(this);
+    this.cropKeys = makeCropTextures(this);
 
     this.drawTitle();
     this.createGrid();
@@ -170,6 +182,13 @@ export class FarmScene extends Phaser.Scene {
 
     this.col = nextCol;
     this.row = nextRow;
+
+    // 先定朝向再走：横向优先（斜向按键时不至于出现「朝上却往右走」的错位感）
+    if (left) this.face('left');
+    else if (right) this.face('right');
+    else if (up) this.face('up');
+    else if (down) this.face('down');
+
     this.movePlayer();
   }
 
@@ -192,9 +211,12 @@ export class FarmScene extends Phaser.Scene {
   }
 
   private createGrid(): void {
+    const soilKey = makeSoilTexture(this);
+
     for (let row = 0; row < farm.height; row += 1) {
       this.soilRects[row] = [];
-      this.cropRects[row] = [];
+      this.soilGrains[row] = [];
+      this.cropSprites[row] = [];
 
       for (let col = 0; col < farm.width; col += 1) {
         const x = this.cellX(col);
@@ -202,14 +224,21 @@ export class FarmScene extends Phaser.Scene {
 
         const soil = this.add.rectangle(x, y, TILE - 3, TILE - 3, this.mixedColors().soilRaw);
         soil.setStrokeStyle(1, 0x3d3222, 0.6);
+        soil.setDepth(DEPTH_SOIL);
         soil.setInteractive({ useHandCursor: true });
         soil.on('pointerdown', () => this.act(col, row));
 
-        const crop = this.add.rectangle(x, y, TILE * 0.42, 8, 0xffffff);
+        // 颗粒质感叠在底色之上，让地块不再是一块纯色板
+        const grain = this.add.image(x, y, soilKey);
+        grain.setDepth(DEPTH_GRAIN);
+
+        const crop = this.add.image(x, y, this.cropKeys.seed);
+        crop.setDepth(DEPTH_CROP);
         crop.setVisible(false);
 
         this.soilRects[row][col] = soil;
-        this.cropRects[row][col] = crop;
+        this.soilGrains[row][col] = grain;
+        this.cropSprites[row][col] = crop;
       }
     }
   }
@@ -217,16 +246,26 @@ export class FarmScene extends Phaser.Scene {
   private createCursor(): void {
     this.cursor = this.add.rectangle(0, 0, TILE - 2, TILE - 2);
     this.cursor.setStrokeStyle(2, COLOR_CURSOR, 0.9);
-    this.cursor.setDepth(5);
+    this.cursor.setDepth(DEPTH_CURSOR);
   }
 
   private createPlayer(): void {
-    const body = this.add.rectangle(0, 0, 20, 24, 0x2e7d32);
-    const head = this.add.circle(0, -18, 10, 0xf5d6a8);
-    const hat = this.add.rectangle(0, -25, 26, 5, 0x33691e);
+    this.player = this.add.image(this.cellX(this.col), this.cellY(this.row), this.farmerKeys.down);
+    this.player.setDepth(DEPTH_PLAYER);
+    // 原点放在脚底附近：角色的「位置」应当是脚踩在格子上。
+    // 若用默认的中心原点，换个朝向或改一次纹理高度，人就会看起来浮在半空。
+    this.player.setOrigin(0.5, 0.9);
+  }
 
-    this.player = this.add.container(this.cellX(this.col), this.cellY(this.row), [body, head, hat]);
-    this.player.setDepth(10);
+  /**
+   * 设置角色朝向。
+   * 左右共用一张侧脸纹理、用 flipX 翻转 —— 一张图当两张用，
+   * 也避免了左右两张手绘不一致这类问题。
+   */
+  private face(dir: 'up' | 'down' | 'left' | 'right'): void {
+    if (dir === 'up') this.player.setTexture(this.farmerKeys.up).setFlipX(false);
+    else if (dir === 'down') this.player.setTexture(this.farmerKeys.down).setFlipX(false);
+    else this.player.setTexture(this.farmerKeys.side).setFlipX(dir === 'left');
   }
 
   // -------------------------------------------------------------------------
@@ -370,6 +409,9 @@ export class FarmScene extends Phaser.Scene {
       soil.setFillStyle(colors.soilTilled);
     }
 
+    // 未翻过的地颗粒感弱一些 —— 翻过的土才该显得松散
+    this.soilGrains[row][col].setAlpha(plot.tilled ? 1 : 0.5);
+
     this.renderCrop(col, row);
   }
 
@@ -383,31 +425,27 @@ export class FarmScene extends Phaser.Scene {
 
   private renderCrop(col: number, row: number): void {
     const plot = farm.plotAt(col, row);
-    const rect = this.cropRects[row][col];
+    const sprite = this.cropSprites[row][col];
 
     if (plot.cropId === null || plot.plantedDay === null) {
-      rect.setVisible(false);
+      sprite.setVisible(false);
       return;
     }
 
     const crop = CROP_BY_ID.get(plot.cropId);
     if (!crop) {
-      rect.setVisible(false);
+      sprite.setVisible(false);
       return;
     }
 
-    const today = time.currentDay;
-    const stage = getStage(crop, plot.plantedDay, plot.wateredDays, today);
-    const progress = getProgress(crop, plot.plantedDay, plot.wateredDays, today);
+    const stage = getStage(crop, plot.plantedDay, plot.wateredDays, time.currentDay);
 
-    const height = 8 + progress * (TILE * 0.55);
-    const bottom = this.cellY(row) + TILE / 2 - 6;
-
-    rect.setVisible(true);
-    rect.setFillStyle(STAGE_COLOR[stage]);
-    rect.setDisplaySize(TILE * 0.42, height);
-    rect.setPosition(this.cellX(col), bottom - height / 2);
-    rect.setAlpha(stage === 'wilted' ? 0.45 : 1);
+    // 形状（而非只有颜色）随阶段变化：高度与轮廓逐级递增，
+    // 玩家不看进度条也能判断长到哪一步 —— 成熟度冗余编码的第一步
+    sprite.setVisible(true);
+    sprite.setTexture(this.cropKeys[stage]);
+    sprite.setPosition(this.cellX(col), this.cellY(row));
+    sprite.setAlpha(stage === 'wilted' ? 0.8 : 1);
   }
 
   private movePlayer(): void {
