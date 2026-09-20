@@ -9,7 +9,7 @@ import { SEASONS } from '../data/seasons';
 import { getStage } from '../systems/cropSystem';
 import type { CropStage } from '../types/game';
 import type { Facing } from './art';
-import { makeCropTextures, makeFarmerTextures, makeSoilTexture } from './art';
+import { makeCropTextures, makeFarmerTextures, makeSceneryTextures, makeSoilTexture } from './art';
 import { addText, applyRenderScale } from './renderScale';
 
 // ---------------------------------------------------------------------------
@@ -23,12 +23,29 @@ const ORIGIN_X = (VIEW_WIDTH - GRID_W) / 2;
 // 那里也说明了「作物状态色不随节气变」的理由。
 const COLOR_CURSOR = 0xffd54f;
 
-// 渲染深度：地块底色 < 土壤颗粒 < 作物 < 光标 < 角色
+// 渲染深度：装饰 < 地块底色 < 土壤颗粒 < 作物 < 光标 < 角色
+const DEPTH_SCENERY = -1;
 const DEPTH_SOIL = 0;
 const DEPTH_GRAIN = 1;
 const DEPTH_CROP = 2;
 const DEPTH_CURSOR = 5;
 const DEPTH_PLAYER = 10;
+
+/**
+ * 树木随节气变化的染色值（tint 是乘法，所以白色 = 原色）。
+ * 夏天保持本来的绿，入秋后逐档转黄 —— 与整体的节气色温同向变化，
+ * 否则「一片金色的田野中央立着一棵翠绿的树」会很出戏。
+ */
+const TREE_TINTS = [
+  0xffffff, // 芒种
+  0xf6ffe6, // 夏至
+  0xf8f8d8, // 小暑
+  0xf4ecb4, // 大暑
+  0xf2e08e, // 立秋
+  0xf0d478, // 处暑
+  0xeecb70, // 白露
+  0xefc257, // 秋分
+];
 
 /** 换季颜色过渡时长（ms）。太短感觉不到「换季」，太长则玩家点下一天时被动画拖住 */
 const SEASON_TRANSITION_MS = 900;
@@ -54,6 +71,8 @@ export class FarmScene extends Phaser.Scene {
   /** 程序化生成的纹理键（运行时生成，不是打包进来的图片） */
   private farmerKeys!: Record<Facing, string>;
   private cropKeys!: Record<CropStage, string>;
+  /** 左侧那棵树：换季时会染黄，所以需要留引用 */
+  private sceneryTree!: Phaser.GameObjects.Image;
 
   private col = 0;
   private row = 0;
@@ -99,6 +118,7 @@ export class FarmScene extends Phaser.Scene {
     this.cropKeys = makeCropTextures(this);
 
     this.drawTitle();
+    this.createScenery();
     this.createGrid();
     this.createCursor();
     this.createPlayer();
@@ -149,6 +169,7 @@ export class FarmScene extends Phaser.Scene {
         this.colorTo = time.currentSeasonIndex;
         this.colorMix = 1;
         this.cameras.main.setBackgroundColor(SEASONS[time.currentSeasonIndex].colors.sky);
+        this.applyTreeTint();
         this.refreshAllPlots();
       }),
     );
@@ -208,6 +229,31 @@ export class FarmScene extends Phaser.Scene {
       fontSize: '13px',
       color: '#9ccc9c',
     }).setDepth(1);
+  }
+
+  /**
+   * 环境装饰：左侧一棵树、右侧一间农舍。
+   *
+   * 只放在网格两侧的留白里 —— 网格中每一格都要能点击（锄地/播种），
+   * 装饰若压上去就会挡住操作。两侧空档本来就是留白，正好承载它们，
+   * 画面也从此不再是一张「悬在空背景里的网格」。
+   */
+  private createScenery(): void {
+    const keys = makeSceneryTextures(this);
+    const bottom = GRID_ORIGIN_Y + farm.height * TILE;
+
+    this.sceneryTree = this.add
+      .image(58, bottom, keys.tree)
+      .setOrigin(0.5, 1)
+      .setDepth(DEPTH_SCENERY);
+    this.add.image(868, bottom, keys.house).setOrigin(0.5, 1).setDepth(DEPTH_SCENERY);
+
+    this.applyTreeTint();
+  }
+
+  /** 树的染色跟着节气走（见 TREE_TINTS 的说明） */
+  private applyTreeTint(): void {
+    if (this.sceneryTree) this.sceneryTree.setTint(TREE_TINTS[time.currentSeasonIndex]);
   }
 
   private createGrid(): void {
@@ -379,6 +425,9 @@ export class FarmScene extends Phaser.Scene {
     this.colorFrom = this.colorTo;
     this.colorTo = targetIndex;
     this.colorMix = 0;
+    // 树的染色直接切到新节气：tint 与底色走两条插值反而会显得不同步，
+    // 而它色相变化本就比大面积的背景慢，直接切换看不出来
+    this.applyTreeTint();
 
     // tween 一个哑对象而不是场景实例：Phaser 对任意数字属性都能插值，
     // 但让 tween 直接改写 this 上的字段属于隐式耦合，哑对象一眼能看懂归属

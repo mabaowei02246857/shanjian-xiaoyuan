@@ -295,6 +295,116 @@ function drawCrop(g: Phaser.GameObjects.Graphics, stage: CropStage): void {
 }
 
 // ---------------------------------------------------------------------------
+// 场景装饰
+// ---------------------------------------------------------------------------
+
+const KEY_TREE = 'sjy-tree';
+const KEY_HOUSE = 'sjy-house';
+
+/** 装饰纹理尺寸 */
+export const TREE_W = 72;
+export const TREE_H = 96;
+export const HOUSE_W = 112;
+export const HOUSE_H = 100;
+
+/**
+ * 生成网格之外的环境装饰：一棵树、一间农舍。
+ *
+ * 为什么需要：画面此前是「一张悬在空背景里的网格」，农舍与树一放上，
+ * 空间立刻有了「这是一处山间院落」的归属感 —— 成本很低但观感提升明显。
+ *
+ * 为什么贴在两侧而不是压在网格上：网格里每一格都要能点击（锄地/播种），
+ * 装饰若盖上去会挡住操作。两侧的空档本来就是留白，正好用来承载它们。
+ */
+export function makeSceneryTextures(scene: Phaser.Scene): { tree: string; house: string } {
+  if (!scene.textures.exists(KEY_TREE)) {
+    const g = offscreen(scene);
+    drawTree(g);
+    g.generateTexture(KEY_TREE, TREE_W, TREE_H);
+    g.destroy();
+  }
+
+  if (!scene.textures.exists(KEY_HOUSE)) {
+    const g = offscreen(scene);
+    drawHouse(g);
+    g.generateTexture(KEY_HOUSE, HOUSE_W, HOUSE_H);
+    g.destroy();
+  }
+
+  return { tree: KEY_TREE, house: KEY_HOUSE };
+}
+
+function drawTree(g: Phaser.GameObjects.Graphics): void {
+  // 树干
+  g.fillStyle(0x6b4f32);
+  g.fillRect(32, 58, 9, 36);
+  g.fillStyle(0x543d26);
+  g.fillRect(32, 58, 3, 36);
+
+  // 树冠：三层叠加，底层最深、顶层最亮，做出体积
+  g.fillStyle(0x2f5d2a);
+  g.fillCircle(36, 44, 26);
+  g.fillCircle(20, 52, 17);
+  g.fillCircle(52, 52, 17);
+
+  g.fillStyle(0x3f7a33);
+  g.fillCircle(34, 38, 19);
+  g.fillCircle(48, 46, 13);
+
+  g.fillStyle(0x59a03f);
+  g.fillCircle(30, 30, 11);
+  g.fillCircle(43, 36, 8);
+
+  // 高光：给顶部一点受光感
+  g.fillStyle(0x74bb52, 0.75);
+  g.fillCircle(27, 25, 6);
+}
+
+function drawHouse(g: Phaser.GameObjects.Graphics): void {
+  // 墙
+  g.fillStyle(0xd9c9a3);
+  g.fillRect(16, 46, 80, 46);
+  g.fillStyle(0xc3b189);
+  g.fillRect(16, 46, 80, 5);
+
+  // 屋顶（山墙式：两条斜边 + 挑檐）
+  g.fillStyle(0x7a4a33);
+  g.fillTriangle(8, 50, 104, 50, 56, 12);
+  g.fillStyle(0x8d5a3e);
+  g.fillTriangle(14, 47, 98, 47, 56, 18);
+  // 屋脊
+  g.fillStyle(0x5d3726);
+  g.fillRoundedRect(6, 47, 100, 5, 2);
+
+  // 烟囱
+  g.fillStyle(0x8a6a55);
+  g.fillRect(78, 20, 12, 20);
+  g.fillStyle(0x6f5442);
+  g.fillRect(78, 20, 12, 4);
+
+  // 门
+  g.fillStyle(0x5b3d26);
+  g.fillRoundedRect(48, 62, 18, 30, 2);
+  g.fillStyle(0x7d5738);
+  g.fillRoundedRect(50, 64, 14, 26, 2);
+  // 门把手
+  g.fillStyle(0xd8b871);
+  g.fillCircle(59, 78, 1.6);
+
+  // 两扇窗：暖黄，像屋里点着灯
+  for (const wx of [26, 74]) {
+    g.fillStyle(0x5b3d26);
+    g.fillRoundedRect(wx - 2, 54, 18, 16, 2);
+    g.fillStyle(0xf0d78a);
+    g.fillRoundedRect(wx, 56, 14, 12, 1);
+    // 窗棂
+    g.fillStyle(0x8a6a45);
+    g.fillRect(wx + 6, 56, 2, 12);
+    g.fillRect(wx, 61, 14, 2);
+  }
+}
+
+// ---------------------------------------------------------------------------
 // 土壤质感
 // ---------------------------------------------------------------------------
 
