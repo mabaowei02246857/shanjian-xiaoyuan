@@ -6,6 +6,7 @@ import { farm } from './context';
 import { BOTTOM_BAR_LAYOUT } from './scenes/bottomBarLayout';
 import { DialogueScene } from './scenes/DialogueScene';
 import { FarmScene } from './scenes/FarmScene';
+import { SfxScene } from './scenes/SfxScene';
 import { ShopScene } from './scenes/ShopScene';
 import { UIScene } from './scenes/UIScene';
 
@@ -30,7 +31,7 @@ const config: Phaser.Types.Core.GameConfig = {
     mode: Phaser.Scale.FIT,
     autoCenter: Phaser.Scale.CENTER_BOTH,
   },
-  scene: [FarmScene, UIScene, ShopScene, DialogueScene],
+  scene: [FarmScene, UIScene, SfxScene, ShopScene, DialogueScene],
 };
 
 new Phaser.Game(config);

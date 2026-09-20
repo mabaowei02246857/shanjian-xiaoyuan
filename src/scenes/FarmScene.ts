@@ -150,6 +150,8 @@ export class FarmScene extends Phaser.Scene {
 
     // UIScene 与主场景并行运行，使 HUD 不随摄像机滚动（立项文档 5.2）
     this.scene.launch('UIScene');
+    // 音效场景并行运行，只订阅事件、不参与渲染
+    this.scene.launch('SfxScene');
 
     this.updateCursor();
     this.refreshAllPlots();
