@@ -537,6 +537,38 @@ https://shanjianxiaoyuan-shanjianxiaoyuan-d3e08kk9334e093.webapps.tcloudbase.com
 > 最直接的证据是去线上取一个文件 —— 桶空 = 从没构建过，
 > 而不是「构建失败」。
 
+### 部署自动化：GitHub Actions（2026-09-20 启用）
+
+后续实测确认：「Git 平台部署」**不会因 push 自动触发**，每次都要手动去
+控制台点「部署」—— 这条路只适合一次性发布，不适合持续迭代。
+
+因此改用官方《与 Git 平台 CI/CD 集成》的标准做法：`.github/workflows/deploy.yml`
+在 GitHub 云端跑完类型检查与全部单测后，调用 CloudBase CLI 把 `dist`
+推到静态托管根目录 —— **push 到 main 即自动发布，约 2 分钟后线上更新**。
+
+一次性配置（做过一次就再也不用管）：
+
+1. 创建腾讯云 API 密钥：
+   <https://console.cloud.tencent.com/cam/capi> →「新建密钥」→ 得到
+   **SecretId** 与 **SecretKey**（妥善保管，只填进 GitHub，不要发给任何人）；
+2. 仓库页 → Settings → Secrets and variables → Actions → New repository secret，
+   依次添加三条：
+
+   | Name | 值 |
+   | --- | --- |
+   | `TCB_SECRET_ID` | 上一步的 SecretId |
+   | `TCB_SECRET_KEY` | 上一步的 SecretKey |
+   | `TCB_ENV_ID` | `shanjianxiaoyuan-d3e08kk9334e093` |
+
+3. 之后每次 `git push origin main` 即自动发布。
+
+两点说明：
+
+- **Actions 会先跑 typecheck 与全部单测，不过就不部署** ——
+  线上永远不会出现「构建成功但测试是红的」的版本；
+- 私有仓库的 Actions 有每月 2000 分钟免费额度，本仓库单次构建约 2–3 分钟，
+  对课程项目的迭代频率来说完全够用。
+
 #### 一处需要更正的判断：部署路径与子目录
 
 配置里的「部署路径」当时填的是 `/shanjianxiaoyuan`（子目录），
