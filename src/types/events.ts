@@ -126,6 +126,15 @@ export interface GameEventMap {
   'dialogue:closed': { npcId: string };
 
   /**
+   * 丰收宴结算：秋分（第 40 日）推进时触发，弹出终局界面。
+   * 与推进逻辑分离 —— session 判定「到了终局」并广播，
+   * 界面层（UIScene）收到后 launch FestivalScene。
+   */
+  'festival:begin': Record<string, never>;
+  /** 玩家在结算界面点了「重开」，交由编排层清档重开 */
+  'festival:restart': Record<string, never>;
+
+  /**
    * 玩家通过界面入口请求推进一日（底部工具栏的「下一天」按钮）。
    *
    * 为什么要在意这条：按钮在 UIScene、而推进逻辑需要农田整体重绘（在 FarmScene）。

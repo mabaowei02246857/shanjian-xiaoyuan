@@ -151,7 +151,9 @@ export function advanceOneDay(world: GameWorld): { ok: boolean; day: number } {
   }
 
   if (isFinalDay(world.time.currentDay)) {
-    world.bus.emit('ui:message', { text: '秋分到了 —— 丰收宴见', kind: 'success' });
+    // 到秋分：弹出丰收宴结算。用独立事件而不是直接在这里开界面，
+    // 让「到了终局」这个判定留在编排层（可单测），开界面是界面层的事。
+    world.bus.emit('festival:begin', {});
   }
 
   return { ok: true, day: world.time.currentDay };

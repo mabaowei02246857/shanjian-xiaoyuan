@@ -1,0 +1,115 @@
+import Phaser from 'phaser';
+
+import { bus } from '../bus';
+import { FONT_FAMILY, VIEW_HEIGHT, VIEW_WIDTH } from '../config';
+import { economy, inventory, relation } from '../context';
+import { NPCS } from '../data/npcs';
+import { judgeFestival } from '../systems/festivalSystem';
+import { addText, applyRenderScale } from './renderScale';
+
+/**
+ * 丰收宴结算 —— 秋分（第 40 日）后弹出的终局界面。
+ *
+ * 这是「成就感」的落点：把三项条件逐条摊开，达成打勾、未达成给出缺口，
+ * 全过则宣布「丰收宴办成了」，否则给出「来年再续」的收尾。
+ * 玩家 40 个游戏日的经营，在这里得到一个明确的、可回看的答复。
+ *
+ * 判定逻辑全部来自系统层 `judgeFestival`（纯函数），本场景只负责把它画出来。
+ */
+
+const PANEL = { w: 560, h: 380 };
+
+export class FestivalScene extends Phaser.Scene {
+  constructor() {
+    super('FestivalScene');
+  }
+
+  create(): void {
+    applyRenderScale(this);
+
+    // 遮罩吞掉点击，结算时游戏应处于「读结局」状态
+    const mask = this.add.rectangle(0, 0, VIEW_WIDTH, VIEW_HEIGHT, 0x000000, 0.72).setOrigin(0, 0);
+    mask.setInteractive();
+
+    const cx = VIEW_WIDTH / 2;
+    const cy = VIEW_HEIGHT / 2 - 10;
+
+    const panel = this.add
+      .rectangle(cx, cy, PANEL.w, PANEL.h, 0x1a2417, 0.99)
+      .setOrigin(0.5);
+    panel.setStrokeStyle(2, 0x8a6a45, 0.9);
+
+    const result = judgeFestival(inventory, relation, economy, NPCS.map((n) => n.id));
+
+    // 标题
+    addText(this, cx, cy - PANEL.h / 2 + 40, '秋分 · 丰收宴', {
+      fontFamily: FONT_FAMILY,
+      fontSize: '26px',
+      color: '#ffd54f',
+    }).setOrigin(0.5);
+
+    const verdict = result.won ? '丰收宴，办成了。' : '今年，还差一点。';
+    const verdictColor = result.won ? '#8bc34a' : '#e0a3a3';
+    addText(this, cx, cy - PANEL.h / 2 + 78, verdict, {
+      fontFamily: FONT_FAMILY,
+      fontSize: '18px',
+      color: verdictColor,
+    }).setOrigin(0.5);
+
+    // 三项条件逐条
+    let y = cy - PANEL.h / 2 + 120;
+    for (const req of result.requirements) {
+      const mark = req.met ? '✓' : '✗';
+      const markColor = req.met ? '#8bc34a' : '#e0a3a3';
+
+      addText(this, cx - PANEL.w / 2 + 40, y, mark, {
+        fontFamily: FONT_FAMILY,
+        fontSize: '18px',
+        color: markColor,
+      });
+
+      addText(this, cx - PANEL.w / 2 + 64, y, req.label, {
+        fontFamily: FONT_FAMILY,
+        fontSize: '15px',
+        color: '#e8f5e9',
+      });
+
+      addText(this, cx + PANEL.w / 2 - 36, y, req.progress, {
+        fontFamily: FONT_FAMILY,
+        fontSize: '14px',
+        color: req.met ? '#a5d6a7' : '#9ccc9c',
+      }).setOrigin(1, 0);
+
+      y += 34;
+    }
+
+    // 结局文案
+    const ending = result.won
+      ? '你攒下的庄稼、交下的朋友、修好的水车，\n都成了这场宴席的一部分。\n院子的灯亮了整夜。'
+      : '庄稼还欠几分收成，邻里还差几句交心，\n水车也还没修好。\n不过没关系 —— 明年，芒种还会再来。';
+    addText(this, cx, cy + 40, ending, {
+      fontFamily: FONT_FAMILY,
+      fontSize: '15px',
+      color: '#dfeedd',
+      align: 'center',
+      lineSpacing: 8,
+    }).setOrigin(0.5, 0);
+
+    // 按钮：再来一局
+    const btnW = 180;
+    const btnH = 40;
+    const btnY = cy + PANEL.h / 2 - 40;
+    const btn = this.add.rectangle(cx, btnY, btnW, btnH, 0x2f5d2a, 0.98);
+    btn.setStrokeStyle(1, 0x59a03f, 0.9);
+    btn.setInteractive({ useHandCursor: true });
+    btn.on('pointerdown', () => {
+      bus.emit('festival:restart', {});
+    });
+
+    addText(this, cx, btnY, result.won ? '再办一场（重开）' : '明年再来（重开）', {
+      fontFamily: FONT_FAMILY,
+      fontSize: '15px',
+      color: '#ffffff',
+    }).setOrigin(0.5);
+  }
+}

@@ -249,13 +249,13 @@ export class FarmScene extends Phaser.Scene {
   private drawTitle(): void {
     addText(this, ORIGIN_X, TITLE_Y, '山间小院', {
       fontFamily: FONT_FAMILY,
-      fontSize: '20px',
+      fontSize: '15px',
       color: '#e8f5e9',
     }).setDepth(1);
 
-    addText(this, ORIGIN_X + 96, TITLE_Y + 6, '方向键 / WASD 移动 · 点击地块操作 · Space 操作当前格 · E 找货郎', {
+    addText(this, ORIGIN_X + 96, TITLE_Y + 34, '方向键 / WASD 移动 · 点击地块操作 · Space 操作当前格 · E 找货郎', {
       fontFamily: FONT_FAMILY,
-      fontSize: '13px',
+      fontSize: '11px',
       color: '#9ccc9c',
     }).setDepth(1);
   }
@@ -437,9 +437,40 @@ export class FarmScene extends Phaser.Scene {
 
     this.refreshPlot(col, row);
 
+    // 收获的即时反馈：一个「+1」飘字向上浮起。
+    // 收获是最有成就感的瞬间，光改数值不够，得让眼睛看到「东西到手了」。
+    if (result.ok && result.action === 'harvest') {
+      this.floatHarvest(col, row);
+    }
+
     // 文案由系统层返回、场景层发送 —— 系统层不决定用什么口吻对玩家说话
     if (result.message) bus.emit('ui:message', result.message);
     if (result.ok) saveNow();
+  }
+
+  /**
+   * 收获飘字：在收获的地块上方浮起一个「+1」。
+   * 文本上浮 500ms 并淡出，不打断操作 —— 玩家可以连续收获而无需等待。
+   */
+  private floatHarvest(col: number, row: number): void {
+    const x = this.cellX(col);
+    const y = this.cellY(row) - TILE * 0.4;
+
+    const text = addText(this, x, y, '+1', {
+      fontFamily: FONT_FAMILY,
+      fontSize: '18px',
+      color: '#ffd54f',
+      fontStyle: 'bold',
+    }).setOrigin(0.5).setDepth(DEPTH_CURSOR + 1);
+
+    this.tweens.add({
+      targets: text,
+      y: y - 28,
+      alpha: 0,
+      duration: 550,
+      ease: 'Cubic.easeOut',
+      onComplete: () => text.destroy(),
+    });
   }
 
   /**

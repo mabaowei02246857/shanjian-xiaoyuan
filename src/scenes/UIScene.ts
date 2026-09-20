@@ -1,10 +1,12 @@
 import Phaser from 'phaser';
 
 import { bus } from '../bus';
-import { FONT_FAMILY, HOTBAR_SLOT, HUD_BAR_HEIGHT, MESSAGE_Y, VIEW_WIDTH } from '../config';
-import { economy, hotbar, inventory, restartGame, time } from '../context';
+import { FONT_FAMILY, HOTBAR_SLOT, HUD_BAR_HEIGHT, MESSAGE_Y, TITLE_Y, VIEW_WIDTH } from '../config';
+import { economy, hotbar, inventory, relation, restartGame, time } from '../context';
 import { ITEM_BY_ID } from '../data/items';
+import { NPCS } from '../data/npcs';
 import { SEASONS, TOTAL_DAYS } from '../data/seasons';
+import { judgeFestival } from '../systems/festivalSystem';
 import { INVENTORY_SLOTS } from '../systems/inventorySystem';
 import { SPEED_OPTIONS } from '../systems/timeSystem';
 import type { TimeSpeedMinutes } from '../systems/timeSystem';
@@ -56,6 +58,8 @@ export class UIScene extends Phaser.Scene {
   private speedText!: Phaser.GameObjects.Text;
   /** 自动计时的当日进度条（前景，随进度伸缩） */
   private dayProgressBar!: Phaser.GameObjects.Rectangle;
+  /** 顶栏下的常驻目标提示（丰收宴三项条件进度） */
+  private goalText!: Phaser.GameObjects.Text;
 
   private slotRects: Phaser.GameObjects.Rectangle[] = [];
   private slotSwatches: Phaser.GameObjects.Rectangle[] = [];
@@ -75,6 +79,7 @@ export class UIScene extends Phaser.Scene {
     this.scene.bringToTop();
 
     this.createTopBar();
+    this.createGoalBar();
     this.createMessage();
     this.createHotbar();
     this.createSpeedControl();
@@ -88,11 +93,22 @@ export class UIScene extends Phaser.Scene {
       bus.on('ui:message', (p) => this.showMessage(p.text, p.kind)),
       bus.on('inventory:changed', () => this.renderHotbar()),
       bus.on('selection:changed', () => this.renderHotbar()),
+      // 目标提示依赖背包/货币/关系，三者任一变都要重算
+      bus.on('inventory:changed', () => this.renderGoal()),
+      bus.on('money:changed', () => this.renderGoal()),
+      bus.on('relation:stageChanged', () => this.renderGoal()),
+      bus.on('game:restarted', () => this.renderGoal()),
       bus.on('shop:opened', () => this.setBottomInteractive(false)),
       bus.on('shop:closed', () => this.setBottomInteractive(true)),
       // 点击场景里的邻居 → 开对话框。对话框是界面层的东西，
       // 与摊位一样收在本场景里启停，场景层只负责告诉我们「点了谁」
       bus.on('npc:interact', (p) => this.openDialogue(p.npcId)),
+      // 秋分终局：开结算；结算里点「重开」则清档重开
+      bus.on('festival:begin', () => this.openFestival()),
+      bus.on('festival:restart', () => {
+        this.scene.stop('FestivalScene');
+        restartGame();
+      }),
     );
 
     // UIScene 启动晚于 FarmScene 的首次广播，这里按当前状态补一次初始渲染
@@ -100,6 +116,11 @@ export class UIScene extends Phaser.Scene {
     this.renderSpeed(time.speed);
     this.renderMoney(economy.money);
     this.renderHotbar();
+
+    // 读档/刷新时若已站在秋分（第 40 日），直接把丰收宴结算补出来。
+    // 否则玩家若在推进到第 40 天的那一刻不在屏幕前（自动计时会自己走完），
+    // 结算就永远错过了 —— 而第 40 天再点「下一天」只会被 isFinalDay 拦住。
+    if (time.currentDay >= TOTAL_DAYS) this.openFestival();
 
     this.events.once(Phaser.Scenes.Events.SHUTDOWN, () => {
       for (const off of this.unsubscribers) off();
@@ -180,6 +201,31 @@ export class UIScene extends Phaser.Scene {
       fontSize: '16px',
       color: '#ffd54f',
     }).setOrigin(1, 0);
+  }
+
+  /**
+   * 顶栏下的常驻目标提示：丰收宴三项条件的一行进度。
+   *
+   * 这是「成就感」的锚点 —— 玩家随时知道「我离办成丰收宴还差什么」，
+   * 而不是闷头种地、不知道自己在为什么忙。文案刻意精炼成一行，
+   * 具体缺口在秋分结算里才完整展开。
+   */
+  private createGoalBar(): void {
+    this.goalText = addText(this, VIEW_WIDTH / 2, TITLE_Y + 20, '', {
+      fontFamily: FONT_FAMILY,
+      fontSize: '12px',
+      color: '#cfe3cd',
+    }).setOrigin(0.5, 0);
+    this.renderGoal();
+  }
+
+  /** 由当前状态重算目标提示，订阅各相关事件后会自动刷新 */
+  private renderGoal(): void {
+    const r = judgeFestival(inventory, relation, economy, NPCS.map((n) => n.id));
+    const done = r.requirements.filter((x) => x.met).length;
+    // 只显示最关键的进度，一行放下；「已达成」缩成 ✓ 减少噪声
+    const parts = r.requirements.map((x) => (x.met ? '✓' : x.progress));
+    this.goalText.setText(`丰收宴 ${done}/3  ·  ${parts.join('  ·  ')}`);
   }
 
   // -------------------------------------------------------------------------
@@ -297,6 +343,11 @@ export class UIScene extends Phaser.Scene {
   private openDialogue(npcId: string): void {
     if (this.scene.isActive('DialogueScene')) return;
     this.scene.launch('DialogueScene', { npcId });
+  }
+
+  private openFestival(): void {
+    if (this.scene.isActive('FestivalScene')) return;
+    this.scene.launch('FestivalScene');
   }
 
   private onSlotClicked(index: number): void {
