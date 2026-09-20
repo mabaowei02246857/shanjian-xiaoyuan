@@ -1,0 +1,71 @@
+# 构建并部署到腾讯云 CloudBase 静态网站托管
+#
+# 用法：把代码 push 到 main 分支 → GitHub 在云端构建 → 自动部署上线。
+# 这就是官方文档「与 Git 平台 CI/CD 集成」推荐的做法：
+#   https://docs.cloudbase.net/hosting/cli-devops
+#
+# —— 为什么是 Actions 而不是「控制台绑定仓库」——
+# CloudBase 静态网站托管**不提供**「绑个仓库就自动部署」的图形化开关，
+# 官方的方式就是让 Git 平台的流水线调用 CloudBase CLI 完成部署。
+# 所以这个文件就是「Git 仓库部署」本身，GitHub 里没有 Webhook 属正常现象。
+#
+# —— 需要在仓库里预先配置三个 Secret（Settings → Secrets and variables → Actions）——
+#   TCB_SECRET_ID    腾讯云 API 密钥 SecretId   ← https://console.cloud.tencent.com/cam/capi
+#   TCB_SECRET_KEY   腾讯云 API 密钥 SecretKey  ← 同上
+#   TCB_ENV_ID       云开发环境 ID              ← CloudBase 控制台环境概览可见
+# 密钥只以变量形式注入，不落盘、不进代码。
+
+name: 构建并部署到 CloudBase
+
+on:
+  push:
+    branches: [main]
+  # 允许在 Actions 页面手动点一下就跑，便于首次验证与回滚部署
+  workflow_dispatch:
+
+# 同一分支的部署串行执行：避免两次 push 的构建交叉、后发先至
+concurrency:
+  group: deploy-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  build-and-deploy:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: 检出代码
+        uses: actions/checkout@v4
+
+      - name: 安装 Node.js 24
+        uses: actions/setup-node@v4
+        with:
+          # 本项目 engines.node = 24.x，Vite 8 要求 ≥20.19 —— 不能用官方示例里的 18
+          node-version: '24'
+          cache: 'npm'
+
+      - name: 安装依赖（严格按 lockfile）
+        run: npm ci
+
+      - name: 类型检查
+        run: npm run typecheck
+
+      - name: 单元测试（192 项，不通过则不放行部署）
+        run: npm test
+
+      - name: 构建产物
+        run: npm run build
+
+      - name: 安装 CloudBase CLI
+        run: npm install -g @cloudbase/cli
+
+      - name: 登录 CloudBase（凭据来自 Secrets，非交互式）
+        run: tcb login --apiKeyId ${{ secrets.TCB_SECRET_ID }} --apiKey ${{ secrets.TCB_SECRET_KEY }}
+
+      - name: 部署到静态网站托管根目录
+        run: tcb hosting deploy ./dist / -e ${{ secrets.TCB_ENV_ID }}
+
+      - name: 输出结果
+        if: success()
+        run: |
+          echo "🎉 部署完成。构建来源 commit：${{ github.sha }}"
+          echo "分支：${{ github.ref_name }}"
