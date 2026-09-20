@@ -109,6 +109,23 @@ export interface GameEventMap {
   /** 界面提示：操作反馈与场景化引导共用（对应交互设计决策 D1） */
   'ui:message': { text: string; kind: 'info' | 'success' | 'warn' };
   /**
+   * 玩家与邻居互动（点击场景里站着的 NPC）。
+   *
+   * 与 ui:dayAdvanceRequested 同样的分工：点击发生在场景层（要知道点到了谁），
+   * 而对话框属于界面层，于是走总线把「和谁说话」这件事传过去，
+   * 两层谁也不用认识谁。
+   */
+  'npc:interact': { npcId: string };
+
+  /**
+   * 邻居对话框开合。
+   * 与 shop:opened / shop:closed 同样的作用：界面层打开模态框时，
+   * 下层场景必须冻结输入，否则对话框底下的地块仍会响应点击。
+   */
+  'dialogue:opened': { npcId: string; stage: number };
+  'dialogue:closed': { npcId: string };
+
+  /**
    * 玩家通过界面入口请求推进一日（底部工具栏的「下一天」按钮）。
    *
    * 为什么要在意这条：按钮在 UIScene、而推进逻辑需要农田整体重绘（在 FarmScene）。

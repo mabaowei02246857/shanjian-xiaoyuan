@@ -90,6 +90,9 @@ export class UIScene extends Phaser.Scene {
       bus.on('selection:changed', () => this.renderHotbar()),
       bus.on('shop:opened', () => this.setBottomInteractive(false)),
       bus.on('shop:closed', () => this.setBottomInteractive(true)),
+      // 点击场景里的邻居 → 开对话框。对话框是界面层的东西，
+      // 与摊位一样收在本场景里启停，场景层只负责告诉我们「点了谁」
+      bus.on('npc:interact', (p) => this.openDialogue(p.npcId)),
     );
 
     // UIScene 启动晚于 FarmScene 的首次广播，这里按当前状态补一次初始渲染
@@ -284,6 +287,16 @@ export class UIScene extends Phaser.Scene {
   private toggleShop(): void {
     if (this.scene.isActive('ShopScene')) this.scene.stop('ShopScene');
     else this.scene.launch('ShopScene');
+  }
+
+  /**
+   * 打开邻居对话框。
+   * 已在对话中就直接忽略 —— 否则连点两次会叠出两层对话框，
+   * 关闭时只关掉一层、另一层留在屏幕上，看起来像卡住了。
+   */
+  private openDialogue(npcId: string): void {
+    if (this.scene.isActive('DialogueScene')) return;
+    this.scene.launch('DialogueScene', { npcId });
   }
 
   private onSlotClicked(index: number): void {

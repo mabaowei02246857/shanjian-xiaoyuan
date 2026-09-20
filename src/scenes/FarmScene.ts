@@ -9,7 +9,13 @@ import { SEASONS } from '../data/seasons';
 import { getStage } from '../systems/cropSystem';
 import type { CropStage } from '../types/game';
 import type { Facing } from './art';
-import { makeCropTextures, makeFarmerTextures, makeSceneryTextures, makeSoilTexture } from './art';
+import {
+  makeCropTextures,
+  makeFarmerTextures,
+  makeNpcTextures,
+  makeSceneryTextures,
+  makeSoilTexture,
+} from './art';
 import { addText, applyRenderScale } from './renderScale';
 
 // ---------------------------------------------------------------------------
@@ -23,13 +29,27 @@ const ORIGIN_X = (VIEW_WIDTH - GRID_W) / 2;
 // 那里也说明了「作物状态色不随节气变」的理由。
 const COLOR_CURSOR = 0xffd54f;
 
-// 渲染深度：装饰 < 地块底色 < 土壤颗粒 < 作物 < 光标 < 角色
+// 渲染深度：装饰 < 地块底色 < 土壤颗粒 < 作物 < 光标 < 邻居 < 角色
 const DEPTH_SCENERY = -1;
 const DEPTH_SOIL = 0;
 const DEPTH_GRAIN = 1;
 const DEPTH_CROP = 2;
 const DEPTH_CURSOR = 5;
+const DEPTH_NPC = 8;
 const DEPTH_PLAYER = 10;
+
+/**
+ * 三位邻居在农田里的站位。
+ *
+ * 都放在最后一行 —— 视觉上他们像站在田埂上看你干活，
+ * 而不是插在田中间挡住能种的地。占用三个格子是可接受的代价：
+ * 玩家点这三个格子是与他们说话，而不是锄地。
+ */
+const NPC_SPOTS: ReadonlyArray<{ npcId: string; col: number; row: number }> = [
+  { npcId: 'N01', col: 1, row: 8 }, // 陈伯
+  { npcId: 'N03', col: 7, row: 8 }, // 小满
+  { npcId: 'N02', col: 12, row: 8 }, // 阿云
+];
 
 /**
  * 树木随节气变化的染色值（tint 是乘法，所以白色 = 原色）。
@@ -71,6 +91,9 @@ export class FarmScene extends Phaser.Scene {
   /** 程序化生成的纹理键（运行时生成，不是打包进来的图片） */
   private farmerKeys!: Record<Facing, string>;
   private cropKeys!: Record<CropStage, string>;
+  private npcKeys!: Record<string, string>;
+  /** 站位查找表："col,row" → npcId。点击时先查它，命中就是聊天而不是农活 */
+  private readonly npcAt = new Map<string, string>();
   /** 左侧那棵树：换季时会染黄，所以需要留引用 */
   private sceneryTree!: Phaser.GameObjects.Image;
 
@@ -120,6 +143,7 @@ export class FarmScene extends Phaser.Scene {
     this.drawTitle();
     this.createScenery();
     this.createGrid();
+    this.createNpcs();
     this.createCursor();
     this.createPlayer();
     this.bindInput();
@@ -157,6 +181,9 @@ export class FarmScene extends Phaser.Scene {
       // 摊位开合：冻结 / 恢复本场景输入
       bus.on('shop:opened', () => this.setFarmInputEnabled(false)),
       bus.on('shop:closed', () => this.setFarmInputEnabled(true)),
+      // 对话开合：同理。否则对话框底下的地块仍会响应点击
+      bus.on('dialogue:opened', () => this.setFarmInputEnabled(false)),
+      bus.on('dialogue:closed', () => this.setFarmInputEnabled(true)),
       // 清档重开：整块地图回到初始状态，需要整体重绘
       bus.on('game:restarted', () => {
         this.col = Math.floor(farm.width / 2);
@@ -256,6 +283,47 @@ export class FarmScene extends Phaser.Scene {
     if (this.sceneryTree) this.sceneryTree.setTint(TREE_TINTS[time.currentSeasonIndex]);
   }
 
+  /**
+   * 把三位邻居放进场景。
+   *
+   * 此前他们只存在于数据表与关系系统里 —— 玩家玩一整天也见不到一个人，
+   * 这是「像 demo 而不像游戏」的主要原因之一。
+   */
+  private createNpcs(): void {
+    this.npcKeys = makeNpcTextures(this);
+
+    for (const spot of NPC_SPOTS) {
+      const x = this.cellX(spot.col);
+      const y = this.cellY(spot.row);
+
+      // 脚下的影子：让 NPC「站」在地上而不是浮在格子上方
+      this.add.ellipse(x, y + 16, 22, 8, 0x000000, 0.16).setDepth(DEPTH_NPC - 0.5);
+
+      this.add
+        .image(x, y, this.npcKeys[spot.npcId])
+        .setOrigin(0.5, 0.9)
+        .setDepth(DEPTH_NPC);
+
+      this.npcAt.set(`${spot.col},${spot.row}`, spot.npcId);
+    }
+  }
+
+  /**
+   * 点击一个格子的分流：站着邻居就聊天，否则按地块状态执行农事动作。
+   *
+   * 分流放在这里而不是给 NPC 单独挂 interactive —— 因为 NPC 精灵压在
+   * 地块矩形之上，两个都可点会让「点到谁」取决于深度与命中顺序，
+   * 那种行为很难预测。按格子坐标查表是确定的。
+   */
+  private onCellClicked(col: number, row: number): void {
+    const npcId = this.npcAt.get(`${col},${row}`);
+    if (npcId) {
+      bus.emit('npc:interact', { npcId });
+      return;
+    }
+    this.act(col, row);
+  }
+
   private createGrid(): void {
     const soilKey = makeSoilTexture(this);
 
@@ -272,7 +340,7 @@ export class FarmScene extends Phaser.Scene {
         soil.setStrokeStyle(1, 0x3d3222, 0.6);
         soil.setDepth(DEPTH_SOIL);
         soil.setInteractive({ useHandCursor: true });
-        soil.on('pointerdown', () => this.act(col, row));
+        soil.on('pointerdown', () => this.onCellClicked(col, row));
 
         // 颗粒质感叠在底色之上，让地块不再是一块纯色板
         const grain = this.add.image(x, y, soilKey);

@@ -4,6 +4,7 @@ import './style.css';
 import { GRID_ORIGIN_Y, RENDER_SCALE, TILE, VIEW_HEIGHT, VIEW_WIDTH } from './config';
 import { farm } from './context';
 import { BOTTOM_BAR_LAYOUT } from './scenes/bottomBarLayout';
+import { DialogueScene } from './scenes/DialogueScene';
 import { FarmScene } from './scenes/FarmScene';
 import { ShopScene } from './scenes/ShopScene';
 import { UIScene } from './scenes/UIScene';
@@ -13,7 +14,7 @@ import { UIScene } from './scenes/UIScene';
  *
  * 场景注册顺序即渲染顺序 —— UIScene 在 FarmScene 之后注册，
  * 因此始终绘制在主场景之上；两者并行运行，互不切换。
- * ShopScene 最后注册，按需由 UIScene 启停，盖在 HUD 之上。
+ * ShopScene 与 DialogueScene 最后注册，按需由 UIScene 启停，盖在 HUD 之上。
  *
  * 画布尺寸 = 设计尺寸 × RENDER_SCALE。世界坐标仍是 960×640 那一套，
  * 各场景用相机 setZoom(RENDER_SCALE) 把世界铺满更大的后备缓冲，
@@ -29,7 +30,7 @@ const config: Phaser.Types.Core.GameConfig = {
     mode: Phaser.Scale.FIT,
     autoCenter: Phaser.Scale.CENTER_BOTH,
   },
-  scene: [FarmScene, UIScene, ShopScene],
+  scene: [FarmScene, UIScene, ShopScene, DialogueScene],
 };
 
 new Phaser.Game(config);
