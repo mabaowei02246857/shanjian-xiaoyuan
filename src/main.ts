@@ -2,7 +2,7 @@ import Phaser from 'phaser';
 
 import './style.css';
 import { GRID_ORIGIN_Y, RENDER_SCALE, TILE, VIEW_HEIGHT, VIEW_WIDTH } from './config';
-import { economy, farm, time } from './context';
+import { bus, economy, farm, time } from './context';
 import { BOTTOM_BAR_LAYOUT } from './scenes/bottomBarLayout';
 import { DialogueScene } from './scenes/DialogueScene';
 import { FarmScene } from './scenes/FarmScene';
@@ -64,5 +64,6 @@ new Phaser.Game(config);
     plot: (col: number, row: number) => ({ ...farm.plotAt(col, row) }),
     day: () => time.currentDay,
     money: () => economy.money,
+    teleport: (col: number, row: number) => bus.emit('debug:teleport', { col, row }),
   },
 };

@@ -412,6 +412,12 @@ async function main() {
   console.log('\n[1] 单块地的玩法动作链');
 
   const P = [0, 0]; // 选一块远离玩家出生点的地，避免角色遮挡判定区域
+
+  // 操作距离限制上线后，必须先把角色传送到目标格旁边才能点击操作。
+  // （正式玩家用方向键走过去；传送是 debug 探针提供的测试基建。）
+  await evaluate(client, `window.__SJY__.debug.teleport(1, 1)`);
+  await sleep(500);
+
   const soilRaw = await hashPlot(client, t, ...P);
 
   await clickCanvas(client, t, cellX(P[0]), cellY(P[1]));

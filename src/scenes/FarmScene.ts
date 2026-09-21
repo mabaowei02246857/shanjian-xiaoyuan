@@ -9,7 +9,7 @@ import { SEASONS } from '../data/seasons';
 import { getStage } from '../systems/cropSystem';
 import { DEBRIS_REWARD } from '../systems/farmSystem';
 import type { CropStage } from '../types/game';
-import type { Facing } from './art';
+import type { Facing, ToolKind } from './art';
 import {
   makeCropTextures,
   makeFarmerTextures,
@@ -18,6 +18,7 @@ import {
   makeRockTexture,
   makeSceneryTextures,
   makeSoilTexture,
+  makeToolTextures,
   makeWeedTexture,
 } from './art';
 import { addText, applyRenderScale } from './renderScale';
@@ -97,7 +98,9 @@ export class FarmScene extends Phaser.Scene {
 
   /** 程序化生成的纹理键（运行时生成，不是打包进来的图片） */
   private farmerKeys!: Record<Facing, string>;
-  private cropKeys!: Record<CropStage, string>;
+  /** 每种作物的各阶段纹理：cropId → stage → key */
+  private cropKeys!: Record<string, Record<CropStage, string>>;
+  private toolKeys!: Record<ToolKind, string>;
   private npcKeys!: Record<string, string>;
   /** 站位查找表："col,row" → npcId。点击时先查它，命中就是聊天而不是农活 */
   private readonly npcAt = new Map<string, string>();
@@ -146,6 +149,7 @@ export class FarmScene extends Phaser.Scene {
     // 程序化生成角色与作物的纹理（幂等：已存在则直接复用，重复进场景不会重复生成）
     this.farmerKeys = makeFarmerTextures(this);
     this.cropKeys = makeCropTextures(this);
+    this.toolKeys = makeToolTextures(this);
 
     this.drawTitle();
     this.createScenery();
@@ -336,6 +340,18 @@ export class FarmScene extends Phaser.Scene {
   }
 
   /**
+   * 操作距离：目标格必须在角色身边（含自身）。
+   *
+   * 修复试玩反馈的 bug：「不论人在哪都可以任意点击种植」—— 此前点击
+   * 直接生效，角色位置形同虚设，游戏变成了「点点点」而不是「走到、再做」。
+   * 星露谷的同类约束是「工具只作用于面前一格」，这里放宽到九宫格，
+   * 配合一键式操作（不用先转身）保持低门槛。
+   */
+  private isWithinReach(col: number, row: number): boolean {
+    return Math.abs(col - this.col) <= 1 && Math.abs(row - this.row) <= 1;
+  }
+
+  /**
    * 点击一个格子的分流：站着邻居就聊天，否则按地块状态执行农事动作。
    *
    * 分流放在这里而不是给 NPC 单独挂 interactive —— 因为 NPC 精灵压在
@@ -343,6 +359,13 @@ export class FarmScene extends Phaser.Scene {
    * 那种行为很难预测。按格子坐标查表是确定的。
    */
   private onCellClicked(col: number, row: number): void {
+    // 距离检查对所有交互生效（聊天/清杂物/农活）——
+    // 「人到不了就做不了」是这一类游戏空间感的基础
+    if (!this.isWithinReach(col, row)) {
+      bus.emit('ui:message', { text: '太远了，走过去再操作', kind: 'warn' });
+      return;
+    }
+
     const npcId = this.npcAt.get(`${col},${row}`);
     if (npcId) {
       bus.emit('npc:interact', { npcId });
@@ -419,7 +442,8 @@ export class FarmScene extends Phaser.Scene {
         grain.setDepth(DEPTH_GRAIN);
         grain.setVisible(false);
 
-        const crop = this.add.image(x, y, this.cropKeys.seed);
+        // 初始纹理只是占位：种子阶段各作物共用形状，取任一作物均可（创建时不可见）
+        const crop = this.add.image(x, y, this.cropKeys.C01.seed);
         crop.setDepth(DEPTH_CROP);
         crop.setVisible(false);
 
@@ -509,7 +533,16 @@ export class FarmScene extends Phaser.Scene {
     });
 
     // 「下一天」按钮由 UIScene 发出请求，经事件总线回到本场景执行
-    this.unsubscribers.push(bus.on('ui:dayAdvanceRequested', () => this.advanceDay()));
+    this.unsubscribers.push(
+      bus.on('ui:dayAdvanceRequested', () => this.advanceDay()),
+      // 测试专用传送（见 events.ts 的说明）：距离限制上线后，
+      // 端到端测试必须先把角色移到目标格旁才能点击操作
+      bus.on('debug:teleport', (p) => {
+        this.col = Phaser.Math.Clamp(p.col, 0, farm.width - 1);
+        this.row = Phaser.Math.Clamp(p.row, 0, farm.height - 1);
+        this.movePlayer();
+      }),
+    );
   }
 
   /**
@@ -537,9 +570,40 @@ export class FarmScene extends Phaser.Scene {
       this.floatText(col, row, '+1', '#ffd54f');
     }
 
+    // 工具闪现：操作时角色旁亮出对应的农具 ——
+    // 回应「没有工具」的反馈，但不改一键式操作的低门槛设计
+    if (result.ok) {
+      const tool: Partial<Record<typeof result.action, ToolKind>> = {
+        till: 'hoe',
+        sow: 'pouch',
+        water: 'can',
+        harvest: 'basket',
+      };
+      const kind = tool[result.action];
+      if (kind) this.showTool(kind);
+    }
+
     // 文案由系统层返回、场景层发送 —— 系统层不决定用什么口吻对玩家说话
     if (result.message) bus.emit('ui:message', result.message);
     if (result.ok) saveNow();
+  }
+
+  /** 工具闪现：在角色旁亮出农具，380ms 缩放淡出 */
+  private showTool(kind: ToolKind): void {
+    const icon = this.add
+      .image(this.player.x + 16, this.player.y - 30, this.toolKeys[kind])
+      .setDepth(DEPTH_PLAYER + 1)
+      .setScale(0.6);
+
+    this.tweens.add({
+      targets: icon,
+      y: icon.y - 10,
+      alpha: 0,
+      scale: 1,
+      duration: 380,
+      ease: 'Cubic.easeOut',
+      onComplete: () => icon.destroy(),
+    });
   }
 
   /**
@@ -688,10 +752,9 @@ export class FarmScene extends Phaser.Scene {
 
     const stage = getStage(crop, plot.plantedDay, plot.wateredDays, time.currentDay);
 
-    // 形状（而非只有颜色）随阶段变化：高度与轮廓逐级递增，
-    // 玩家不看进度条也能判断长到哪一步 —— 成熟度冗余编码的第一步
+    // 形状与果实色随作物、轮廓随阶段变化：一眼认出「这块种的是什么、长到哪了」
     sprite.setVisible(true);
-    sprite.setTexture(this.cropKeys[stage]);
+    sprite.setTexture(this.cropKeys[plot.cropId][stage]);
     sprite.setPosition(this.cellX(col), this.cellY(row));
     sprite.setAlpha(stage === 'wilted' ? 0.8 : 1);
   }

@@ -111,6 +111,15 @@ export interface GameEventMap {
 
   /** 清除杂物（杂草/石块）成功 */
   'debris:cleared': { x: number; y: number; kind: 'weed' | 'rock' };
+
+  /**
+   * 把角色传送到指定格子 —— **仅供端到端测试使用**。
+   *
+   * 加了「操作距离限制」后，测试必须先把角色移到目标格旁边才能点击操作；
+   * 逐格模拟按键既慢又脆，传送是测试基建的合理扩展（布局钩子 debug 组的成员）。
+   * 玩家正常游玩永远不会触发这个事件。
+   */
+  'debug:teleport': { col: number; row: number };
   /**
    * 玩家与邻居互动（点击场景里站着的 NPC）。
    *

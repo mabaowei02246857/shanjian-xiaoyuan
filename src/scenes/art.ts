@@ -1,6 +1,7 @@
 import Phaser from 'phaser';
 
 import { TILE } from '../config';
+import { CROPS } from '../data/crops';
 import type { CropStage } from '../types/game';
 
 /**
@@ -61,7 +62,6 @@ export const FARMER_H = 44;
 export type Facing = 'down' | 'up' | 'side';
 
 const KEY_FARMER = (f: Facing) => `sjy-farmer-${f}`;
-const KEY_CROP = (s: CropStage) => `sjy-crop-${s}`;
 const KEY_SOIL = 'sjy-soil-grain';
 
 /** 建一个不加入显示列表的 Graphics，用于离屏绘制 */
@@ -202,96 +202,222 @@ function drawFarmerSide(g: Phaser.GameObjects.Graphics): void {
 // ---------------------------------------------------------------------------
 
 /**
- * 生成五个生长阶段的作物纹理。
+ * 生成「每种作物 × 五个生长阶段」的专属纹理（12 × 5 = 60 张）。
  *
- * 每个阶段的**轮廓高度**递增，玩家不看进度条也能判断长到哪一步 ——
- * 这是「成熟度冗余编码」（交互设计 D 组决策）的第一步：
- * 高度、颜色、形状三者同时编码，而不是只靠一个数字。
+ * 为什么按作物区分：试玩反馈「植物图片单一」—— 此前 12 种作物共用一套形状，
+ * 成熟果实也全是金黄，玩家种什么都一个样。现在分四类形状骨架
+ * （藤蔓/灌木/高杆/根茎）× 各自的果实色，一眼能认出「这块种的是番茄」。
  *
- * 果实恒为金黄、枯萎恒为枯棕：不随节气变，否则玩家秋天会认不出成熟地块。
+ * 不变的约定：成熟=果实色鲜亮、枯萎=枯棕下垂 —— 状态冗余编码仍跨作物一致，
+ * 玩家在任何季节都认得出「这块熟了 / 这块死了」。
  */
-export function makeCropTextures(scene: Phaser.Scene): Record<CropStage, string> {
-  const stages: CropStage[] = ['seed', 'sprout', 'growing', 'mature', 'wilted'];
-  for (const s of stages) {
-    const key = KEY_CROP(s);
-    if (scene.textures.exists(key)) continue;
-
-    const g = offscreen(scene);
-    drawCrop(g, s);
-    g.generateTexture(key, TILE, TILE);
-    g.destroy();
+export function makeCropTextures(scene: Phaser.Scene): Record<string, Record<CropStage, string>> {
+  const table: Record<string, Record<CropStage, string>> = {};
+  for (const crop of CROPS) {
+    const stages: CropStage[] = ['seed', 'sprout', 'growing', 'mature', 'wilted'];
+    const perStage = {} as Record<CropStage, string>;
+    for (const stage of stages) {
+      const key = `sjy-crop-${crop.id}-${stage}`;
+      if (!scene.textures.exists(key)) {
+        const g = offscreen(scene);
+        drawCrop(g, stage, crop.shape, crop.fruitColor);
+        g.generateTexture(key, TILE, TILE);
+        g.destroy();
+      }
+      perStage[stage] = key;
+    }
+    table[crop.id] = perStage;
   }
-  return {
-    seed: KEY_CROP('seed'),
-    sprout: KEY_CROP('sprout'),
-    growing: KEY_CROP('growing'),
-    mature: KEY_CROP('mature'),
-    wilted: KEY_CROP('wilted'),
-  };
+  return table;
 }
 
 /** 作物纹理内的地面基线 y（纹理是 TILE×TILE，作物从这条线往上长） */
 const GROUND_Y = TILE - 6;
 
-function drawCrop(g: Phaser.GameObjects.Graphics, stage: CropStage): void {
+/** 幼芽与种子阶段：各作物共用形状（刚发芽的苗都长得差不多，符合真实） */
+function drawSeedling(g: Phaser.GameObjects.Graphics, stage: CropStage): void {
   const cx = TILE / 2;
-
   if (stage === 'seed') {
-    // 刚下种：只冒出一点芽尖 + 一撮翻起的土
     g.fillStyle(PALETTE.wiltDark, 0.55);
     g.fillEllipse(cx, GROUND_Y, 16, 6);
     g.fillStyle(PALETTE.leaf);
     g.fillEllipse(cx, GROUND_Y - 3, 3, 6);
     return;
   }
+  // sprout
+  g.fillStyle(PALETTE.leafDark);
+  g.fillRect(cx - 1, GROUND_Y - 8, 2, 8);
+  g.fillStyle(PALETTE.leaf);
+  g.fillEllipse(cx - 5, GROUND_Y - 9, 8, 5);
+  g.fillEllipse(cx + 5, GROUND_Y - 9, 8, 5);
+}
 
-  if (stage === 'sprout') {
-    // 幼芽：两片初叶，高度约 10
-    g.fillStyle(PALETTE.leafDark);
-    g.fillRect(cx - 1, GROUND_Y - 8, 2, 8);
-    g.fillStyle(PALETTE.leaf);
-    g.fillEllipse(cx - 5, GROUND_Y - 9, 8, 5);
-    g.fillEllipse(cx + 5, GROUND_Y - 9, 8, 5);
-    return;
-  }
-
-  if (stage === 'growing') {
-    // 生长中：茎拔高 + 四片叶，高度约 22
-    g.fillStyle(PALETTE.leafDark);
-    g.fillRect(cx - 1.5, GROUND_Y - 20, 3, 20);
-    g.fillStyle(PALETTE.leaf);
-    g.fillEllipse(cx - 7, GROUND_Y - 8, 11, 6);
-    g.fillEllipse(cx + 7, GROUND_Y - 8, 11, 6);
-    g.fillEllipse(cx - 6, GROUND_Y - 15, 10, 5);
-    g.fillEllipse(cx + 6, GROUND_Y - 15, 10, 5);
-    g.fillEllipse(cx, GROUND_Y - 21, 7, 8);
-    return;
-  }
-
-  if (stage === 'mature') {
-    // 成熟：茎最高 + 叶 + 金黄果实，高度约 30（明显的轮廓跃迁）
-    g.fillStyle(PALETTE.leafDark);
-    g.fillRect(cx - 2, GROUND_Y - 24, 4, 24);
-    g.fillStyle(PALETTE.leaf);
-    g.fillEllipse(cx - 8, GROUND_Y - 10, 12, 6);
-    g.fillEllipse(cx + 8, GROUND_Y - 10, 12, 6);
-    g.fillEllipse(cx - 7, GROUND_Y - 18, 11, 6);
-    g.fillEllipse(cx + 7, GROUND_Y - 18, 11, 6);
-    // 果实
-    g.fillStyle(PALETTE.fruitDark);
-    g.fillCircle(cx, GROUND_Y - 28, 6.5);
-    g.fillStyle(PALETTE.fruit);
-    g.fillCircle(cx - 1, GROUND_Y - 29, 5);
-    return;
-  }
-
-  // wilted：枯棕、矮且下垂 —— 与成熟形成鲜明的形状差异
+function drawWilted(g: Phaser.GameObjects.Graphics): void {
+  const cx = TILE / 2;
   g.fillStyle(PALETTE.wiltDark);
   g.fillRect(cx - 1.5, GROUND_Y - 14, 3, 14);
   g.fillStyle(PALETTE.wilt);
   g.fillEllipse(cx - 8, GROUND_Y - 12, 11, 5);
   g.fillEllipse(cx + 8, GROUND_Y - 10, 11, 5);
   g.fillEllipse(cx - 4, GROUND_Y - 15, 9, 5);
+}
+
+/** 藤蔓类（黄瓜/丝瓜）：细藤爬架，成熟时垂挂细长果 */
+function drawVine(
+  g: Phaser.GameObjects.Graphics,
+  stage: CropStage,
+  fruit: number,
+  fruitDark: number,
+): void {
+  const cx = TILE / 2;
+  if (stage === 'growing') {
+    g.lineStyle(2.5, PALETTE.leafDark, 1);
+    g.beginPath();
+    g.moveTo(cx, GROUND_Y);
+    g.lineTo(cx + 3, GROUND_Y - 14);
+    g.lineTo(cx - 3, GROUND_Y - 24);
+    g.strokePath();
+    g.fillStyle(PALETTE.leaf);
+    g.fillEllipse(cx - 8, GROUND_Y - 12, 10, 6);
+    g.fillEllipse(cx + 8, GROUND_Y - 18, 10, 6);
+    return;
+  }
+  // mature：藤更高 + 两个垂挂长果
+  g.lineStyle(3, PALETTE.leafDark, 1);
+  g.beginPath();
+  g.moveTo(cx, GROUND_Y);
+  g.lineTo(cx + 4, GROUND_Y - 18);
+  g.lineTo(cx - 4, GROUND_Y - 30);
+  g.strokePath();
+  g.fillStyle(PALETTE.leaf);
+  g.fillEllipse(cx - 9, GROUND_Y - 16, 11, 6);
+  g.fillEllipse(cx + 9, GROUND_Y - 22, 11, 6);
+  g.fillStyle(fruitDark);
+  g.fillRoundedRect(cx - 9, GROUND_Y - 26, 6, 14, 3);
+  g.fillRoundedRect(cx + 4, GROUND_Y - 32, 6, 14, 3);
+  g.fillStyle(fruit);
+  g.fillRoundedRect(cx - 8, GROUND_Y - 25, 4, 11, 2);
+  g.fillRoundedRect(cx + 5, GROUND_Y - 31, 4, 11, 2);
+}
+
+/** 灌木类（番茄/黄豆/茄子/辣椒）：丛生矮株，成熟时挂圆果 */
+function drawBush(
+  g: Phaser.GameObjects.Graphics,
+  stage: CropStage,
+  fruit: number,
+  fruitDark: number,
+): void {
+  const cx = TILE / 2;
+  if (stage === 'growing') {
+    g.fillStyle(PALETTE.leafDark);
+    g.fillRect(cx - 1.5, GROUND_Y - 16, 3, 16);
+    g.fillStyle(PALETTE.leaf);
+    g.fillEllipse(cx - 8, GROUND_Y - 10, 11, 6);
+    g.fillEllipse(cx + 8, GROUND_Y - 10, 11, 6);
+    g.fillEllipse(cx, GROUND_Y - 18, 9, 7);
+    return;
+  }
+  // mature：三丛叶 + 三颗圆果
+  g.fillStyle(PALETTE.leafDark);
+  g.fillRect(cx - 2, GROUND_Y - 20, 4, 20);
+  g.fillStyle(PALETTE.leaf);
+  g.fillEllipse(cx - 9, GROUND_Y - 12, 12, 7);
+  g.fillEllipse(cx + 9, GROUND_Y - 12, 12, 7);
+  g.fillEllipse(cx, GROUND_Y - 22, 11, 8);
+  g.fillStyle(fruitDark);
+  g.fillCircle(cx - 7, GROUND_Y - 18, 5);
+  g.fillCircle(cx + 7, GROUND_Y - 18, 5);
+  g.fillCircle(cx, GROUND_Y - 27, 5.5);
+  g.fillStyle(fruit);
+  g.fillCircle(cx - 7.5, GROUND_Y - 18.5, 3.8);
+  g.fillCircle(cx + 6.5, GROUND_Y - 18.5, 3.8);
+  g.fillCircle(cx - 0.5, GROUND_Y - 27.5, 4.2);
+}
+
+/** 高杆类（玉米）：一根立杆直上，成熟时顶穗 */
+function drawTall(
+  g: Phaser.GameObjects.Graphics,
+  stage: CropStage,
+  fruit: number,
+  fruitDark: number,
+): void {
+  const cx = TILE / 2;
+  if (stage === 'growing') {
+    g.fillStyle(PALETTE.leafDark);
+    g.fillRect(cx - 2, GROUND_Y - 22, 4, 22);
+    g.fillStyle(PALETTE.leaf);
+    g.fillEllipse(cx - 9, GROUND_Y - 14, 13, 5);
+    g.fillEllipse(cx + 9, GROUND_Y - 18, 13, 5);
+    g.fillEllipse(cx - 7, GROUND_Y - 6, 11, 5);
+    return;
+  }
+  // mature：杆到顶 + 长叶披垂 + 顶穗
+  g.fillStyle(PALETTE.leafDark);
+  g.fillRect(cx - 2.5, GROUND_Y - 30, 5, 30);
+  g.fillStyle(PALETTE.leaf);
+  g.fillEllipse(cx - 11, GROUND_Y - 20, 15, 5);
+  g.fillEllipse(cx + 11, GROUND_Y - 24, 15, 5);
+  g.fillEllipse(cx - 9, GROUND_Y - 8, 13, 5);
+  g.fillEllipse(cx + 9, GROUND_Y - 10, 13, 5);
+  // 穗
+  g.fillStyle(fruitDark);
+  g.fillEllipse(cx, GROUND_Y - 34, 9, 12);
+  g.fillStyle(fruit);
+  g.fillEllipse(cx - 1, GROUND_Y - 33, 6, 9);
+}
+
+/** 根茎类（南瓜/花生/甘薯/萝卜/白菜）：贴地大叶，成熟时叶心冒出果实 */
+function drawRoot(
+  g: Phaser.GameObjects.Graphics,
+  stage: CropStage,
+  fruit: number,
+  fruitDark: number,
+): void {
+  const cx = TILE / 2;
+  if (stage === 'growing') {
+    g.fillStyle(PALETTE.leaf);
+    g.fillEllipse(cx - 8, GROUND_Y - 6, 13, 8);
+    g.fillEllipse(cx + 8, GROUND_Y - 6, 13, 8);
+    g.fillEllipse(cx, GROUND_Y - 10, 12, 8);
+    return;
+  }
+  // mature：叶更大 + 叶心冒出的大果实（贴地）
+  g.fillStyle(PALETTE.leaf);
+  g.fillEllipse(cx - 12, GROUND_Y - 7, 16, 9);
+  g.fillEllipse(cx + 12, GROUND_Y - 7, 16, 9);
+  g.fillEllipse(cx, GROUND_Y - 14, 14, 9);
+  g.fillStyle(fruitDark);
+  g.fillCircle(cx, GROUND_Y - 9, 9);
+  g.fillStyle(fruit);
+  g.fillCircle(cx - 1.5, GROUND_Y - 10, 7);
+}
+
+/**
+ * 分发到各形状模板。
+ * seed/sprout/wilted 三态各作物共用（发芽的苗都差不多，枯了也都一样），
+ * growing/mature 才按骨架区分 —— 这正是「越长大越看得出来是什么」的真实感。
+ */
+function drawCrop(
+  g: Phaser.GameObjects.Graphics,
+  stage: CropStage,
+  shape: 'vine' | 'bush' | 'tall' | 'root',
+  fruitColor: number,
+): void {
+  if (stage === 'seed' || stage === 'sprout') {
+    drawSeedling(g, stage);
+    return;
+  }
+  if (stage === 'wilted') {
+    drawWilted(g);
+    return;
+  }
+
+  // 果实暗部 = 主色压暗（直接在绘制时做，不给调色板添 12×2 个字段）
+  const dark = ((fruitColor >> 1) & 0x7f7f7f) | 0x202020;
+  if (shape === 'vine') drawVine(g, stage, fruitColor, dark);
+  else if (shape === 'bush') drawBush(g, stage, fruitColor, dark);
+  else if (shape === 'tall') drawTall(g, stage, fruitColor, dark);
+  else drawRoot(g, stage, fruitColor, dark);
 }
 
 // ---------------------------------------------------------------------------
@@ -700,4 +826,97 @@ export function makeRockTexture(scene: Phaser.Scene): string {
 }
 
 export { KEY_GRASS, KEY_WEED, KEY_ROCK };
+
+// ---------------------------------------------------------------------------
+// 工具图标
+// ---------------------------------------------------------------------------
+
+const KEY_TOOL = (t: string) => `sjy-tool-${t}`;
+
+export type ToolKind = 'hoe' | 'can' | 'basket' | 'pouch';
+
+/**
+ * 四件农具的小图标（20×20）。
+ *
+ * 试玩反馈「没有工具，各种不同作用的工具」—— 完整的工具栏（手动选工具
+ * 再操作）会推翻「一键式操作」的低门槛设计（H1 的基础），先做轻量版：
+ * 操作的瞬间在角色旁闪现对应工具，给出「我在用锄头锄地」的具象感，
+ * 而不增加任何操作步数。要不要升级为手动选工具，看试玩效果再定。
+ */
+export function makeToolTextures(scene: Phaser.Scene): Record<ToolKind, string> {
+  const kinds: ToolKind[] = ['hoe', 'can', 'basket', 'pouch'];
+  const table = {} as Record<ToolKind, string>;
+  for (const kind of kinds) {
+    const key = KEY_TOOL(kind);
+    if (!scene.textures.exists(key)) {
+      const g = offscreen(scene);
+      if (kind === 'hoe') drawHoe(g);
+      else if (kind === 'can') drawCan(g);
+      else if (kind === 'basket') drawBasket(g);
+      else drawPouch(g);
+      g.generateTexture(key, 22, 22);
+      g.destroy();
+    }
+    table[kind] = key;
+  }
+  return table;
+}
+
+function drawHoe(g: Phaser.GameObjects.Graphics): void {
+  // 斜柄
+  g.lineStyle(3, 0x8a6a45, 1);
+  g.beginPath();
+  g.moveTo(4, 19);
+  g.lineTo(16, 5);
+  g.strokePath();
+  // 刃
+  g.fillStyle(0x9aa0a6);
+  g.fillRoundedRect(12, 2, 9, 5, 2);
+  g.fillStyle(0x7a8086);
+  g.fillRoundedRect(12, 2, 9, 2, 1);
+}
+
+function drawCan(g: Phaser.GameObjects.Graphics): void {
+  // 壶身
+  g.fillStyle(0x5a86bd);
+  g.fillRoundedRect(5, 8, 12, 11, 2);
+  // 壶嘴
+  g.fillStyle(0x466a99);
+  g.fillTriangle(15, 10, 21, 6, 15, 14);
+  // 提手
+  g.lineStyle(2, 0x466a99, 1);
+  g.beginPath();
+  g.arc(11, 8, 5, Math.PI, 0);
+  g.strokePath();
+  // 水滴装饰
+  g.fillStyle(0x8ecae6, 0.9);
+  g.fillCircle(19, 12, 1.5);
+}
+
+function drawBasket(g: Phaser.GameObjects.Graphics): void {
+  // 篮身（梯形）
+  g.fillStyle(0xb5893f);
+  g.fillTriangle(2, 20, 20, 20, 16, 9);
+  g.fillTriangle(6, 9, 16, 9, 11, 20);
+  // 编织纹理
+  g.lineStyle(1, 0x8a6a2f, 1);
+  g.lineBetween(5, 14, 17, 14);
+  g.lineBetween(7, 17, 15, 17);
+  // 提手
+  g.lineStyle(2, 0x8a6a2f, 1);
+  g.beginPath();
+  g.arc(11, 9, 5, Math.PI, 0);
+  g.strokePath();
+}
+
+function drawPouch(g: Phaser.GameObjects.Graphics): void {
+  // 袋身
+  g.fillStyle(0xc9a54a);
+  g.fillRoundedRect(5, 8, 12, 12, 3);
+  // 扎口
+  g.fillStyle(0x8a6a2f);
+  g.fillRoundedRect(7, 6, 8, 4, 1);
+  g.fillStyle(0xe0c878);
+  g.fillCircle(11, 14, 3);
+}
 
