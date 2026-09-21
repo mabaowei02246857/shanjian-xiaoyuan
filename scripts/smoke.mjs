@@ -502,37 +502,41 @@ async function main() {
   check('连续 3 日断水 → 作物枯萎（外观变化）', qPlanted !== qWilted, `${qPlanted} → ${qWilted}`);
 
   // ---- 场景 6：刷新页面后进度保留（任务 2.9 完成标准）----
+  // 断言用只读状态探针（__SJY__.debug）而非像素指纹：
+  // 像素会受渲染细节（自动计时的进度条微动、节气 tint 过渡、反锯齿）影响
+  // 而整块雪崩，「状态没变」这个断言的本质是状态本身。
   console.log('\n[6] 存档：刷新页面后进度不丢失（任务 2.9）');
-  const dayHashBeforeReload = await hashHud(client, t, 'day');
-  const plotHashBeforeReload = await hashPlot(client, t, ...P);
-  const moneyHashBeforeReload = await hashHud(client, t, 'money');
+  const dayBeforeReload = await evaluate(client, `window.__SJY__.debug.day()`);
+  const plotBeforeReload = JSON.stringify(await evaluate(client, `window.__SJY__.debug.plot(0, 0)`));
+  const moneyBeforeReload = await evaluate(client, `window.__SJY__.debug.money()`);
 
   await client.send('Page.reload', { ignoreCache: true });
   await sleep(2800);
   await sleep(700);
   const t2 = await viewportTransform(client);
 
-  const dayHashAfterReload = await hashHud(client, t2, 'day');
-  const plotHashAfterReload = await hashPlot(client, t2, ...P);
-  const moneyHashAfterReload = await hashHud(client, t2, 'money');
+  const dayAfterReload = await evaluate(client, `window.__SJY__.debug.day()`);
+  const plotAfterReload = JSON.stringify(await evaluate(client, `window.__SJY__.debug.plot(0, 0)`));
+  const moneyAfterReload = await evaluate(client, `window.__SJY__.debug.money()`);
 
-  check('刷新后游戏日保持不变', dayHashBeforeReload === dayHashAfterReload, `${dayHashBeforeReload} → ${dayHashAfterReload}`);
+  check('刷新后游戏日保持不变', dayBeforeReload === dayAfterReload, `${dayBeforeReload} → ${dayAfterReload}`);
   check(
     '刷新后地块状态保持不变（已整地的那块地还在）',
-    plotHashBeforeReload === plotHashAfterReload,
-    `${plotHashBeforeReload} → ${plotHashAfterReload}`,
+    plotBeforeReload === plotAfterReload,
+    `${plotBeforeReload} → ${plotAfterReload}`,
   );
-  check('刷新后金钱保持不变', moneyHashBeforeReload === moneyHashAfterReload, `${moneyHashBeforeReload} → ${moneyHashAfterReload}`);
+  check('刷新后金钱保持不变', moneyBeforeReload === moneyAfterReload, `${moneyBeforeReload} → ${moneyAfterReload}`);
 
   // ---- 场景 7：清档重开 ----
   console.log('\n[7] 清档重开');
-  const beforeRestart = await hashHud(client, t2, 'day');
+  const dayBeforeRestart = await evaluate(client, `window.__SJY__.debug.day()`);
   await clickCanvas(client, t2, L.bottomBar.restartButtonX, L.bottomBar.buttonCenterY);
   await sleep(400);
-  const afterRestart = await hashHud(client, t2, 'day');
-  const plotAfterRestart = await hashPlot(client, t2, ...P);
-  check('点「清档重开」→ 回到第 1 日', beforeRestart !== afterRestart, `${beforeRestart} → ${afterRestart}`);
-  check('重开后地块回到荒地', plotAfterRestart === soilRaw, `${plotAfterRestart} vs 初始荒地 ${soilRaw}`);
+  const dayAfterRestart = await evaluate(client, `window.__SJY__.debug.day()`);
+  const plotAfterRestart = JSON.stringify(await evaluate(client, `window.__SJY__.debug.plot(0, 0)`));
+  const emptyPlot = JSON.stringify({ tilled: false, cropId: null, plantedDay: null, wateredDays: [] });
+  check('点「清档重开」→ 回到第 1 日', dayBeforeRestart !== dayAfterRestart, `${dayBeforeRestart} → ${dayAfterRestart}`);
+  check('重开后地块回到荒地', plotAfterRestart === emptyPlot, `${plotAfterRestart}`);
 
   // ---- 场景 8：运行时健康检查 ----
   console.log('\n[8] 运行时健康检查');

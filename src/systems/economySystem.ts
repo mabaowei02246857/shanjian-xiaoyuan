@@ -103,6 +103,17 @@ export class EconomySystem {
     return { ok: true, item: check.item, qty, total: check.total, money: this.balance };
   }
 
+  /**
+   * 直接收入一笔钱（清除杂物等非交易性收入）。
+   * 与 sell 的区别：不经过背包、不校验物品 —— 杂物清除的奖励没有对应的物品实体，
+   * 是「捡到即得」的即时小反馈。
+   */
+  gain(amount: number): void {
+    if (!Number.isFinite(amount) || amount <= 0) return;
+    this.balance += amount;
+    this.emitChanged(amount);
+  }
+
   /** 开局给一笔启动资金（重开一局时使用） */
   reset(initialMoney: number = INITIAL_MONEY): void {
     this.balance = initialMoney;

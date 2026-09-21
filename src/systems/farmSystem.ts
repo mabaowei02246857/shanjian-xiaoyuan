@@ -27,6 +27,12 @@ export const FARM_ROWS = 9;
 
 export type MessageKind = 'info' | 'success' | 'warn';
 
+/** 杂物类型：点击清除后给少量金钱，是「低门槛即时反馈」的来源 */
+export type DebrisKind = 'weed' | 'rock';
+
+/** 清除杂物给的金钱。杂草 1 文、石块 3 文 —— 石块更稀、更值钱 */
+export const DEBRIS_REWARD: Record<DebrisKind, number> = { weed: 1, rock: 3 };
+
 export interface FarmActionResult {
   ok: boolean;
   action: PlotAction;
@@ -54,6 +60,8 @@ export class FarmSystem {
   private grid: PlotState[][] = [];
   /** 已上报过枯萎的地块，避免同一茬重复发事件 */
   private readonly witherReported = new Set<string>();
+  /** 杂物：key = "col,row"，value = 杂草/石块。独立于地块状态机 */
+  private debris = new Map<string, DebrisKind>();
 
   constructor(
     private readonly bus: EventBus,
@@ -206,17 +214,70 @@ export class FarmSystem {
       Array.from({ length: this.cols }, () => createEmptyPlot()),
     );
     this.witherReported.clear();
+    this.spawnDebris();
+  }
+
+  // -------------------------------------------------------------------------
+  // 杂物（杂草 / 石块）：低门槛即时反馈的来源
+  // -------------------------------------------------------------------------
+
+  /**
+   * 生成开局杂物。
+   *
+   * 用固定种子（线性同余）而非 Math.random —— 这样每次重开、读档后
+   * 杂草石块的位置**可复现**，测试能断言「开局必然有杂物」，
+   * 也不会出现「同一份存档每次读档杂物位置乱跳」的怪象。
+   *
+   * 避开两处：
+   *   - 最后一行：三位邻居站在那，杂物会长到他们脚边，看着不自然；
+   *   - 左上角 3×3：院子的「入口」方向，开局保持整洁，玩家一进来
+   *     就有几块能直接下手的空地，而不是被杂草石块挡在门口。
+   */
+  private spawnDebris(): void {
+    this.debris.clear();
+    let seed = 20260921;
+    const rnd = () => {
+      seed = (seed * 1664525 + 1013904223) % 4294967296;
+      return seed / 4294967296;
+    };
+
+    // 约 30% 的格子有杂物，石块约占其中 1/4
+    for (let row = 0; row < this.rows - 1; row += 1) {
+      for (let col = 0; col < this.cols; col += 1) {
+        if (row < 3 && col < 3) continue; // 入口 3×3 保持干净
+        if (rnd() > 0.3) continue;
+        this.debris.set(`${col},${row}`, rnd() < 0.25 ? 'rock' : 'weed');
+      }
+    }
+  }
+
+  /** 某格是否有杂物 */
+  debrisAt(col: number, row: number): DebrisKind | null {
+    return this.debris.get(`${col},${row}`) ?? null;
+  }
+
+  /**
+   * 清除一格杂物，返回获得的金钱。
+   * 无杂物返回 0。钱通过经济系统入账（调用方负责），这里只算「该给多少」。
+   */
+  clearDebris(col: number, row: number): DebrisKind | null {
+    const key = `${col},${row}`;
+    const kind = this.debris.get(key);
+    if (!kind) return null;
+    this.debris.delete(key);
+    this.bus.emit('debris:cleared', { x: col, y: row, kind });
+    return kind;
   }
 
   /** 序列化：展平为一维，尺寸随存档一并保存，便于校验 */
-  toJSON(): { cols: number; rows: number; plots: PlotState[] } {
+  toJSON(): { cols: number; rows: number; plots: PlotState[]; debris: Array<[string, DebrisKind]> } {
     const plots: PlotState[] = [];
     for (let row = 0; row < this.rows; row += 1) {
       for (let col = 0; col < this.cols; col += 1) {
         plots.push(this.grid[row][col]);
       }
     }
-    return { cols: this.cols, rows: this.rows, plots };
+    return { cols: this.cols, rows: this.rows, plots, debris: [...this.debris.entries()] };
   }
 
   /**
@@ -224,7 +285,9 @@ export class FarmSystem {
    * 尺寸不匹配或条目非法时**整体退回新局**，而不是部分恢复 ——
    * 半截存档比没有存档更难排查。
    */
-  load(data: { cols?: number; rows?: number; plots?: PlotState[] } | undefined): boolean {
+  load(
+    data: { cols?: number; rows?: number; plots?: PlotState[]; debris?: Array<[string, DebrisKind]> } | undefined,
+  ): boolean {
     if (!data || data.cols !== this.cols || data.rows !== this.rows) {
       this.reset();
       return false;
@@ -241,6 +304,17 @@ export class FarmSystem {
         const raw = plots[row * this.cols + col];
         this.grid[row][col] = normalizePlot(raw);
       }
+    }
+
+    // 恢复杂物。旧存档没有 debris 字段（迁移），则补一次生成，
+    // 保证读旧档也不会出现「地里光秃秃没有杂物」的退化。
+    this.debris.clear();
+    if (Array.isArray(data.debris)) {
+      for (const [k, kind] of data.debris) {
+        if (kind === 'weed' || kind === 'rock') this.debris.set(k, kind);
+      }
+    } else {
+      this.spawnDebris();
     }
     return true;
   }

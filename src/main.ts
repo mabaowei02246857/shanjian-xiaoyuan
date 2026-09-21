@@ -2,7 +2,7 @@ import Phaser from 'phaser';
 
 import './style.css';
 import { GRID_ORIGIN_Y, RENDER_SCALE, TILE, VIEW_HEIGHT, VIEW_WIDTH } from './config';
-import { farm } from './context';
+import { economy, farm, time } from './context';
 import { BOTTOM_BAR_LAYOUT } from './scenes/bottomBarLayout';
 import { DialogueScene } from './scenes/DialogueScene';
 import { FarmScene } from './scenes/FarmScene';
@@ -57,4 +57,12 @@ new Phaser.Game(config);
   renderScale: RENDER_SCALE,
   // 底部栏（含三个操作按钮的中心坐标）
   bottomBar: BOTTOM_BAR_LAYOUT,
+  // 只读状态探针：供端到端测试断言「游戏状态」而非像素指纹。
+  // 像素指纹会受渲染细节（进度条微动、节气 tint、反锯齿）影响而雪崩 ——
+  // 「状态没变」这个断言的本质是状态本身，直接读它比对比截图更可靠。
+  debug: {
+    plot: (col: number, row: number) => ({ ...farm.plotAt(col, row) }),
+    day: () => time.currentDay,
+    money: () => economy.money,
+  },
 };

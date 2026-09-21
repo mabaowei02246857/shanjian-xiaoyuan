@@ -3,6 +3,7 @@ import { describe, expect, it } from 'vitest';
 import { CROPS, CROP_BY_ID } from '../src/data/crops';
 import { produceId, seedId } from '../src/data/items';
 import { WILT_AFTER_DRY_DAYS } from '../src/systems/cropSystem';
+import { DEBRIS_REWARD } from '../src/systems/farmSystem';
 import { collect, makeWorld } from './helpers';
 
 /**
@@ -316,5 +317,79 @@ describe('FarmSystem —— 序列化', () => {
       expect(c.growDays).toBeLessThan(40);
       expect(CROP_BY_ID.get(c.id)).toBeDefined();
     }
+  });
+});
+
+describe('杂物（杂草 / 石块）—— 低门槛即时反馈', () => {
+  it('开局必然生成杂物，且避开邻居那行与入口 3×3', () => {
+    const w = makeWorld();
+    let count = 0;
+    let onLastRow = false;
+    let onEntry = false;
+    for (let row = 0; row < w.farm.height; row += 1) {
+      for (let col = 0; col < w.farm.width; col += 1) {
+        const kind = w.farm.debrisAt(col, row);
+        if (kind) {
+          count += 1;
+          if (row === w.farm.height - 1) onLastRow = true;
+          if (row < 3 && col < 3) onEntry = true;
+        }
+      }
+    }
+    expect(count).toBeGreaterThan(0);
+    expect(onLastRow).toBe(false); // 邻居站最后一行，杂物避开
+    expect(onEntry).toBe(false); // 入口 3×3 保持干净
+  });
+
+  it('清除杂物：只清一次，第二次返回 null，并广播事件', () => {
+    const w = makeWorld();
+    // 找到第一个有杂物的格子
+    let col = -1;
+    let row = -1;
+    for (let r = 0; r < w.farm.height && col < 0; r += 1) {
+      for (let c = 0; c < w.farm.width; c += 1) {
+        if (w.farm.debrisAt(c, r)) {
+          col = c;
+          row = r;
+          break;
+        }
+      }
+    }
+    expect(col).toBeGreaterThanOrEqual(0);
+
+    const cleared = collect(w.bus, 'debris:cleared');
+    const kind = w.farm.clearDebris(col, row);
+    expect(kind).not.toBeNull();
+    expect(w.farm.debrisAt(col, row)).toBeNull();
+    expect(cleared).toHaveLength(1);
+
+    // 再清一次：无杂物，返回 null
+    expect(w.farm.clearDebris(col, row)).toBeNull();
+  });
+
+  it('杂物随存档往返：清除后读档不再出现', () => {
+    const w = makeWorld();
+    let col = -1;
+    let row = -1;
+    for (let r = 0; r < w.farm.height && col < 0; r += 1) {
+      for (let c = 0; c < w.farm.width; c += 1) {
+        if (w.farm.debrisAt(c, r)) {
+          col = c;
+          row = r;
+          break;
+        }
+      }
+    }
+    w.farm.clearDebris(col, row);
+
+    // 序列化再反序列化
+    const json = w.farm.toJSON();
+    const other = makeWorld();
+    other.farm.load(json);
+    expect(other.farm.debrisAt(col, row)).toBeNull();
+  });
+
+  it('DEBRIS_REWARD：石块比杂草更值钱', () => {
+    expect(DEBRIS_REWARD.rock).toBeGreaterThan(DEBRIS_REWARD.weed);
   });
 });

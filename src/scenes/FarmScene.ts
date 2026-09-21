@@ -1,20 +1,24 @@
 import Phaser from 'phaser';
 
 import { bus } from '../bus';
-import { FONT_FAMILY, GRID_ORIGIN_Y, TILE, TITLE_Y, VIEW_WIDTH } from '../config';
-import { advanceOneDay, farm, hotbar, loadOrStartNew, saveNow, time } from '../context';
+import { FONT_FAMILY, GRID_ORIGIN_Y, TILE, TITLE_Y, VIEW_HEIGHT, VIEW_WIDTH } from '../config';
+import { advanceOneDay, economy, farm, hotbar, loadOrStartNew, saveNow, time } from '../context';
 import { CROP_BY_ID } from '../data/crops';
 import type { SeasonColors } from '../data/seasons';
 import { SEASONS } from '../data/seasons';
 import { getStage } from '../systems/cropSystem';
+import { DEBRIS_REWARD } from '../systems/farmSystem';
 import type { CropStage } from '../types/game';
 import type { Facing } from './art';
 import {
   makeCropTextures,
   makeFarmerTextures,
+  makeGrassTexture,
   makeNpcTextures,
+  makeRockTexture,
   makeSceneryTextures,
   makeSoilTexture,
+  makeWeedTexture,
 } from './art';
 import { addText, applyRenderScale } from './renderScale';
 
@@ -80,10 +84,13 @@ const SEASON_TRANSITION_MS = 900;
  */
 export class FarmScene extends Phaser.Scene {
   /** 地块底色（随节气变色） */
+  /** 地块土色矩形。未锄地时整块隐藏 —— 露出底下的全屏草地 */
   private soilRects: Phaser.GameObjects.Rectangle[][] = [];
   /** 叠在底色之上的颗粒质感（不随节气变色，见 art.ts 的说明） */
   private soilGrains: Phaser.GameObjects.Image[][] = [];
   private cropSprites: Phaser.GameObjects.Image[][] = [];
+  /** 杂物精灵（杂草/石块），key = "col,row" */
+  private debrisSprites = new Map<string, Phaser.GameObjects.Image>();
 
   private player!: Phaser.GameObjects.Image;
   private cursor!: Phaser.GameObjects.Rectangle;
@@ -142,7 +149,9 @@ export class FarmScene extends Phaser.Scene {
 
     this.drawTitle();
     this.createScenery();
+    this.createGround();
     this.createGrid();
+    this.createDebris();
     this.createNpcs();
     this.createCursor();
     this.createPlayer();
@@ -267,6 +276,22 @@ export class FarmScene extends Phaser.Scene {
    * 装饰若压上去就会挡住操作。两侧空档本来就是留白，正好承载它们，
    * 画面也从此不再是一张「悬在空背景里的网格」。
    */
+  /**
+   * 地面：整屏平铺草地纹理，替代深色的纯色背景。
+   *
+   * 为什么放在最底层铺满：之前天空（sky）是深色、农田是土色，两者反差大，
+   * 显得农田像「浮在虚空里的棋盘」。草地铺满后，农田与周围连成一片，
+   * 视觉上「这是一处山间院落」的归属感更强。
+   */
+  private createGround(): void {
+    const grassKey = makeGrassTexture(this);
+    const grass = this.add
+      .tileSprite(VIEW_WIDTH / 2, VIEW_HEIGHT / 2, VIEW_WIDTH, VIEW_HEIGHT, grassKey)
+      .setDepth(DEPTH_SCENERY - 1);
+    // 草地随节气轻微染黄（tint 乘法，夏绿→秋黄），与节气色温同向
+    grass.setTint(TREE_TINTS[time.currentSeasonIndex]);
+  }
+
   private createScenery(): void {
     const keys = makeSceneryTextures(this);
     const bottom = GRID_ORIGIN_Y + farm.height * TILE;
@@ -323,7 +348,40 @@ export class FarmScene extends Phaser.Scene {
       bus.emit('npc:interact', { npcId });
       return;
     }
+
+    // 杂物优先于农活：点击有杂草/石块的格子是「清除」，而不是锄地。
+    // 这是低门槛即时反馈 —— 玩家在作物生长的空档也能「捡点东西」。
+    const debris = farm.debrisAt(col, row);
+    if (debris) {
+      this.clearDebris(col, row);
+      return;
+    }
+
     this.act(col, row);
+  }
+
+  /**
+   * 清除一格杂物：给点小钱，让「捡」这件事有即时回报。
+   * 钱由经济系统入账（这里调用 economy 的公开接口），并飘一个「+N 文」。
+   */
+  private clearDebris(col: number, row: number): void {
+    const kind = farm.clearDebris(col, row);
+    if (!kind) return;
+
+    const reward = DEBRIS_REWARD[kind];
+    economy.gain(reward);
+
+    // 移除精灵
+    const sprite = this.debrisSprites.get(`${col},${row}`);
+    if (sprite) {
+      sprite.destroy();
+      this.debrisSprites.delete(`${col},${row}`);
+    }
+
+    // 飘字：+N 文
+    this.floatText(col, row, `+${reward} 文`, '#ffd54f');
+    bus.emit('ui:message', { text: kind === 'weed' ? '拔掉了一丛杂草' : '搬走了一块石头', kind: 'info' });
+    saveNow();
   }
 
   private createGrid(): void {
@@ -338,15 +396,28 @@ export class FarmScene extends Phaser.Scene {
         const x = this.cellX(col);
         const y = this.cellY(row);
 
-        const soil = this.add.rectangle(x, y, TILE - 3, TILE - 3, this.mixedColors().soilRaw);
+        // 未锄的地：土色矩形与颗粒都隐藏，透出 createGround 铺的全屏草地 ——
+        // 整片农田看起来是一片草地，翻过的地才是草地上的「土块」。
+        // 注意土色必须是矩形 fill 而不是「颗粒纹理 + tint」：
+        // 颗粒纹理只有半透明斑点、没有底色，tint 透明区域等于没上色。
+        const soil = this.add.rectangle(x, y, TILE - 3, TILE - 3, 0xffffff);
         soil.setStrokeStyle(1, 0x3d3222, 0.6);
         soil.setDepth(DEPTH_SOIL);
-        soil.setInteractive({ useHandCursor: true });
-        soil.on('pointerdown', () => this.onCellClicked(col, row));
+        soil.setVisible(false);
 
-        // 颗粒质感叠在底色之上，让地块不再是一块纯色板
+        // 独立的透明交互层：承载点击命中。
+        // 不能挂在 soil 上 —— 未锄地时 soil 会 setVisible(false)，
+        // 而 Phaser 里隐藏的 interactive 对象不再参与命中判定，
+        // 那整块农田就点不动了。交互层始终可见（透明），与土色解耦。
+        const hit = this.add.rectangle(x, y, TILE - 2, TILE - 2, 0xffffff, 0.001);
+        hit.setDepth(DEPTH_CURSOR - 1);
+        hit.setInteractive({ useHandCursor: true });
+        hit.on('pointerdown', () => this.onCellClicked(col, row));
+
+        // 颗粒质感只在「已锄地」时显示（叠在土色之上）
         const grain = this.add.image(x, y, soilKey);
         grain.setDepth(DEPTH_GRAIN);
+        grain.setVisible(false);
 
         const crop = this.add.image(x, y, this.cropKeys.seed);
         crop.setDepth(DEPTH_CROP);
@@ -355,6 +426,29 @@ export class FarmScene extends Phaser.Scene {
         this.soilRects[row][col] = soil;
         this.soilGrains[row][col] = grain;
         this.cropSprites[row][col] = crop;
+      }
+    }
+  }
+
+  /**
+   * 把杂物（杂草/石块）画到对应格子上。
+   *
+   * 杂物独立于地块状态机 —— 它们是「点击清除给点小钱」的低门槛反馈，
+   * 让玩家在作物生长的空档有事可做、有东西可捡（星露谷式杂活的核心快感）。
+   */
+  private createDebris(): void {
+    const weedKey = makeWeedTexture(this);
+    const rockKey = makeRockTexture(this);
+
+    for (let row = 0; row < farm.height; row += 1) {
+      for (let col = 0; col < farm.width; col += 1) {
+        const kind = farm.debrisAt(col, row);
+        if (!kind) continue;
+
+        const sprite = this.add
+          .image(this.cellX(col), this.cellY(row), kind === 'weed' ? weedKey : rockKey)
+          .setDepth(DEPTH_CROP + 1); // 压在作物之上，但低于光标
+        this.debrisSprites.set(`${col},${row}`, sprite);
       }
     }
   }
@@ -440,7 +534,7 @@ export class FarmScene extends Phaser.Scene {
     // 收获的即时反馈：一个「+1」飘字向上浮起。
     // 收获是最有成就感的瞬间，光改数值不够，得让眼睛看到「东西到手了」。
     if (result.ok && result.action === 'harvest') {
-      this.floatHarvest(col, row);
+      this.floatText(col, row, '+1', '#ffd54f');
     }
 
     // 文案由系统层返回、场景层发送 —— 系统层不决定用什么口吻对玩家说话
@@ -449,27 +543,27 @@ export class FarmScene extends Phaser.Scene {
   }
 
   /**
-   * 收获飘字：在收获的地块上方浮起一个「+1」。
-   * 文本上浮 500ms 并淡出，不打断操作 —— 玩家可以连续收获而无需等待。
+   * 飘字：在格子上方浮起一段文字并淡出。
+   * 收获的「+1」、清杂物的「+N 文」都走这里 —— 不打断操作，可连续触发。
    */
-  private floatHarvest(col: number, row: number): void {
+  private floatText(col: number, row: number, text: string, color: string): void {
     const x = this.cellX(col);
     const y = this.cellY(row) - TILE * 0.4;
 
-    const text = addText(this, x, y, '+1', {
+    const label = addText(this, x, y, text, {
       fontFamily: FONT_FAMILY,
       fontSize: '18px',
-      color: '#ffd54f',
+      color,
       fontStyle: 'bold',
     }).setOrigin(0.5).setDepth(DEPTH_CURSOR + 1);
 
     this.tweens.add({
-      targets: text,
+      targets: label,
       y: y - 28,
       alpha: 0,
       duration: 550,
       ease: 'Cubic.easeOut',
-      onComplete: () => text.destroy(),
+      onComplete: () => label.destroy(),
     });
   }
 
@@ -552,15 +646,19 @@ export class FarmScene extends Phaser.Scene {
     const colors = this.mixedColors();
 
     if (!plot.tilled) {
-      soil.setFillStyle(colors.soilRaw);
-    } else if (plot.wateredDays.includes(time.currentDay)) {
-      soil.setFillStyle(colors.soilWet);
+      // 未锄：整块土色矩形隐藏，露出底下的草地
+      soil.setVisible(false);
+      this.soilGrains[row][col].setVisible(false);
     } else {
-      soil.setFillStyle(colors.soilTilled);
+      soil.setVisible(true);
+      if (plot.wateredDays.includes(time.currentDay)) {
+        soil.setFillStyle(colors.soilWet);
+      } else {
+        soil.setFillStyle(colors.soilTilled);
+      }
+      // 颗粒只在已锄地显示 —— 翻过的土才该有颗粒感
+      this.soilGrains[row][col].setVisible(true);
     }
-
-    // 未翻过的地颗粒感弱一些 —— 翻过的土才该显得松散
-    this.soilGrains[row][col].setAlpha(plot.tilled ? 1 : 0.5);
 
     this.renderCrop(col, row);
   }

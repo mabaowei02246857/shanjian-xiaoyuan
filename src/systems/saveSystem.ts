@@ -39,6 +39,8 @@ export interface SaveGame {
     cols: number;
     rows: number;
     plots: PlotState[];
+    /** 杂物（杂草/石块）位置。旧存档无此字段，缺省则读档时重新生成 */
+    debris?: Array<[string, 'weed' | 'rock']>;
   };
 }
 
@@ -149,6 +151,11 @@ function validateSave(parsed: unknown): SaveGame | null {
     dayElapsedMs: typeof s.dayElapsedMs === 'number' ? s.dayElapsedMs : undefined,
     inventory: s.inventory as Record<string, number>,
     relations: s.relations as Record<string, number>,
-    farm: { cols: s.farm.cols, rows: s.farm.rows, plots: s.farm.plots },
+    farm: {
+      cols: s.farm.cols,
+      rows: s.farm.rows,
+      plots: s.farm.plots,
+      debris: s.farm.debris,
+    },
   };
 }

@@ -108,6 +108,9 @@ export interface GameEventMap {
   'money:changed': { money: number; delta: number };
   /** 界面提示：操作反馈与场景化引导共用（对应交互设计决策 D1） */
   'ui:message': { text: string; kind: 'info' | 'success' | 'warn' };
+
+  /** 清除杂物（杂草/石块）成功 */
+  'debris:cleared': { x: number; y: number; kind: 'weed' | 'rock' };
   /**
    * 玩家与邻居互动（点击场景里站着的 NPC）。
    *

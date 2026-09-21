@@ -593,3 +593,111 @@ export function makeSoilTexture(scene: Phaser.Scene): string {
 }
 
 export { KEY_SOIL };
+
+// ---------------------------------------------------------------------------
+// 草地与杂物
+// ---------------------------------------------------------------------------
+
+const KEY_GRASS = 'sjy-grass';
+const KEY_WEED = 'sjy-weed';
+const KEY_ROCK = 'sjy-rock';
+
+/**
+ * 草地纹理：一张可平铺的草地图，替代「整片土色方块」的背景观感。
+ *
+ * 为什么用平铺纹理而不是给每格单独画：草地是「连续的底色」，
+ * 逐格画会露出格子接缝，显得更碎。平铺纹理叠上草叶斑点后，
+ * 一眼是「一片草地」，格子的边界只靠未锄/已锄的颜色差来体现。
+ */
+export function makeGrassTexture(scene: Phaser.Scene): string {
+  if (scene.textures.exists(KEY_GRASS)) return KEY_GRASS;
+
+  const g = offscreen(scene);
+  const size = 64;
+
+  // 底色：柔和的中绿，比作物绿浅、比土壤黄冷，形成「草地」的观感
+  g.fillStyle(0x4a6b38);
+  g.fillRect(0, 0, size, size);
+
+  // 草叶斑点：深浅两种绿的小短线，模拟草的质感
+  let seed = 20260921;
+  const rnd = () => {
+    seed = (seed * 1664525 + 1013904223) % 4294967296;
+    return seed / 4294967296;
+  };
+
+  for (let i = 0; i < 40; i += 1) {
+    const x = rnd() * size;
+    const y = rnd() * size;
+    const light = rnd() > 0.5;
+    g.fillStyle(light ? 0x5d8048 : 0x3e5c2f, 0.7);
+    // 小草叶：一条 2px 高的短线，方向随机一点
+    g.fillRect(x, y, 2, 3 + rnd() * 2);
+  }
+
+  g.generateTexture(KEY_GRASS, size, size);
+  g.destroy();
+  return KEY_GRASS;
+}
+
+/**
+ * 杂草纹理：一簇歪斜的野草。
+ * 画成「明显不属于农田」的样子 —— 颜色偏黄褐、姿态凌乱，
+ * 与整齐的作物形成反差，玩家一看就知道「这是该清掉的杂草」。
+ */
+export function makeWeedTexture(scene: Phaser.Scene): string {
+  if (scene.textures.exists(KEY_WEED)) return KEY_WEED;
+
+  const g = offscreen(scene);
+  const cx = TILE / 2;
+  const gy = TILE - 8;
+
+  // 三根歪斜的草茎
+  g.lineStyle(2, 0x7a8a3a, 0.9);
+  g.beginPath();
+  g.moveTo(cx - 7, gy);
+  g.lineTo(cx - 12, gy - 16);
+  g.strokePath();
+  g.beginPath();
+  g.moveTo(cx, gy);
+  g.lineTo(cx + 1, gy - 20);
+  g.strokePath();
+  g.beginPath();
+  g.moveTo(cx + 7, gy);
+  g.lineTo(cx + 13, gy - 14);
+  g.strokePath();
+
+  // 草穗
+  g.fillStyle(0x9a8a4a, 0.9);
+  g.fillEllipse(cx - 12, gy - 18, 5, 3);
+  g.fillEllipse(cx + 1, gy - 22, 5, 3);
+  g.fillEllipse(cx + 13, gy - 16, 5, 3);
+
+  g.generateTexture(KEY_WEED, TILE, TILE);
+  g.destroy();
+  return KEY_WEED;
+}
+
+/** 石块纹理：一块灰扑扑的石头，带点高光做出体积 */
+export function makeRockTexture(scene: Phaser.Scene): string {
+  if (scene.textures.exists(KEY_ROCK)) return KEY_ROCK;
+
+  const g = offscreen(scene);
+  const cx = TILE / 2;
+  const cy = TILE - 8;
+
+  g.fillStyle(0x6e6e6e);
+  g.fillEllipse(cx, cy, 20, 15);
+  g.fillStyle(0x585858);
+  g.fillEllipse(cx, cy + 1, 16, 11);
+  // 高光
+  g.fillStyle(0x8f8f8f, 0.6);
+  g.fillEllipse(cx - 4, cy - 4, 7, 4);
+
+  g.generateTexture(KEY_ROCK, TILE, TILE);
+  g.destroy();
+  return KEY_ROCK;
+}
+
+export { KEY_GRASS, KEY_WEED, KEY_ROCK };
+
