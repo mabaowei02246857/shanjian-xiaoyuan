@@ -393,3 +393,62 @@ describe('杂物（杂草 / 石块）—— 低门槛即时反馈', () => {
     expect(DEBRIS_REWARD.rock).toBeGreaterThan(DEBRIS_REWARD.weed);
   });
 });
+
+describe('工具门槛 —— 干不同的活用不同的工具', () => {
+  it('荒地 + 锄头 → 整地成功', () => {
+    const w = makeWorld();
+    const r = w.farm.act(0, 0, { tool: 'hoe' });
+    expect(r.ok).toBe(true);
+    expect(r.action).toBe('till');
+  });
+
+  it('荒地 + 水壶 → 拒绝，并提示该用锄头', () => {
+    const w = makeWorld();
+    const r = w.farm.act(0, 0, { tool: 'can' });
+    expect(r.ok).toBe(false);
+    expect(r.reason).toContain('锄头');
+    // 地块状态不变
+    expect(w.farm.plotAt(0, 0).tilled).toBe(false);
+  });
+
+  it('已整地 + 种子袋 → 播种成功；已整地 + 锄头 → 拒绝', () => {
+    const w = makeWorld();
+    w.inventory.add(SEED, 2);
+    w.farm.act(0, 0, { tool: 'hoe' });
+
+    const wrong = w.farm.act(0, 0, { tool: 'hoe', seedItemId: SEED });
+    expect(wrong.ok).toBe(false);
+    expect(wrong.reason).toContain('种子袋');
+
+    const right = w.farm.act(0, 0, { tool: 'pouch', seedItemId: SEED });
+    expect(right.ok).toBe(true);
+    expect(right.action).toBe('sow');
+  });
+
+  it('生长中 + 水壶 → 浇水成功；生长中 + 篮子 → 拒绝', () => {
+    const w = makeWorld();
+    w.inventory.add(SEED, 2);
+    w.farm.act(0, 0, { tool: 'hoe' });
+    w.farm.act(0, 0, { tool: 'pouch', seedItemId: SEED });
+
+    const wrong = w.farm.act(0, 0, { tool: 'basket' });
+    expect(wrong.ok).toBe(false);
+    expect(wrong.reason).toContain('水壶');
+
+    const right = w.farm.act(0, 0, { tool: 'can' });
+    expect(right.ok).toBe(true);
+    expect(right.action).toBe('water');
+  });
+
+  it('枯苗 + 镰刀 → 清理成功；不传工具（旧调用方式）不启用门槛', () => {
+    const w = makeWorld();
+    w.inventory.add(SEED, 2);
+    w.farm.act(0, 0); // 旧方式：无 tool 参数，视为万能工具（兼容既有用例）
+    w.farm.act(0, 0, { seedItemId: SEED });
+    for (let i = 0; i < WILT_AFTER_DRY_DAYS; i += 1) w.time.advanceDayManually();
+
+    const r = w.farm.act(0, 0, { tool: 'sickle' });
+    expect(r.ok).toBe(true);
+    expect(r.action).toBe('clear');
+  });
+});

@@ -2,6 +2,7 @@ import Phaser from 'phaser';
 
 import { TILE } from '../config';
 import { CROPS } from '../data/crops';
+import type { ToolId } from '../data/tools';
 import type { CropStage } from '../types/game';
 
 /**
@@ -833,18 +834,15 @@ export { KEY_GRASS, KEY_WEED, KEY_ROCK };
 
 const KEY_TOOL = (t: string) => `sjy-tool-${t}`;
 
-export type ToolKind = 'hoe' | 'can' | 'basket' | 'pouch';
+/** 工具种类与 data/tools.ts 的 ToolId 同源（别名保留，场景层历史代码沿用此名） */
+export type ToolKind = ToolId;
 
 /**
- * 四件农具的小图标（20×20）。
- *
- * 试玩反馈「没有工具，各种不同作用的工具」—— 完整的工具栏（手动选工具
- * 再操作）会推翻「一键式操作」的低门槛设计（H1 的基础），先做轻量版：
- * 操作的瞬间在角色旁闪现对应工具，给出「我在用锄头锄地」的具象感，
- * 而不增加任何操作步数。要不要升级为手动选工具，看试玩效果再定。
+ * 五件农具的小图标（22×22）：既用于操作瞬间的闪现，也用于 UIScene 的工具条。
+ * 工具栏上线后这里的每一张图都有了两个消费方 —— 改造型时两处会一起变。
  */
 export function makeToolTextures(scene: Phaser.Scene): Record<ToolKind, string> {
-  const kinds: ToolKind[] = ['hoe', 'can', 'basket', 'pouch'];
+  const kinds: ToolKind[] = ['hoe', 'can', 'basket', 'pouch', 'sickle'];
   const table = {} as Record<ToolKind, string>;
   for (const kind of kinds) {
     const key = KEY_TOOL(kind);
@@ -853,7 +851,8 @@ export function makeToolTextures(scene: Phaser.Scene): Record<ToolKind, string> 
       if (kind === 'hoe') drawHoe(g);
       else if (kind === 'can') drawCan(g);
       else if (kind === 'basket') drawBasket(g);
-      else drawPouch(g);
+      else if (kind === 'pouch') drawPouch(g);
+      else drawSickle(g);
       g.generateTexture(key, 22, 22);
       g.destroy();
     }
@@ -918,5 +917,25 @@ function drawPouch(g: Phaser.GameObjects.Graphics): void {
   g.fillRoundedRect(7, 6, 8, 4, 1);
   g.fillStyle(0xe0c878);
   g.fillCircle(11, 14, 3);
+}
+
+/** 镰刀：弯刃 + 短柄，割杂草与枯苗用 */
+function drawSickle(g: Phaser.GameObjects.Graphics): void {
+  // 柄
+  g.lineStyle(3, 0x8a6a45, 1);
+  g.beginPath();
+  g.moveTo(6, 19);
+  g.lineTo(11, 11);
+  g.strokePath();
+  // 弯刃（一段圆弧）
+  g.lineStyle(3, 0xb9bec4, 1);
+  g.beginPath();
+  g.arc(13, 11, 6, Math.PI * 0.9, Math.PI * 1.9);
+  g.strokePath();
+  // 刃口高光
+  g.lineStyle(1, 0xe6eaee, 1);
+  g.beginPath();
+  g.arc(13, 11, 7, Math.PI * 0.95, Math.PI * 1.75);
+  g.strokePath();
 }
 

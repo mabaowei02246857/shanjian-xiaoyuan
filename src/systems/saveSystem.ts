@@ -42,6 +42,8 @@ export interface SaveGame {
     /** 杂物（杂草/石块）位置。旧存档无此字段，缺省则读档时重新生成 */
     debris?: Array<[string, 'weed' | 'rock']>;
   };
+  /** 角色的世界格坐标。旧存档无此字段，缺省回出生点（屋内） */
+  player?: { x: number; y: number };
 }
 
 /** 一次存档所需的全部数据，由场景层从各系统汇总 */
@@ -157,5 +159,11 @@ function validateSave(parsed: unknown): SaveGame | null {
       plots: s.farm.plots,
       debris: s.farm.debris,
     },
+    player:
+      s.player &&
+      typeof s.player.x === 'number' &&
+      typeof s.player.y === 'number'
+        ? { x: s.player.x, y: s.player.y }
+        : undefined,
   };
 }

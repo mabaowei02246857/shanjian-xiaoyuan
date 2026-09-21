@@ -6,10 +6,12 @@ import { economy, hotbar, inventory, relation, restartGame, time } from '../cont
 import { ITEM_BY_ID } from '../data/items';
 import { NPCS } from '../data/npcs';
 import { SEASONS, TOTAL_DAYS } from '../data/seasons';
+import { TOOLS, type ToolId } from '../data/tools';
 import { judgeFestival } from '../systems/festivalSystem';
 import { INVENTORY_SLOTS } from '../systems/inventorySystem';
 import { SPEED_OPTIONS } from '../systems/timeSystem';
 import type { TimeSpeedMinutes } from '../systems/timeSystem';
+import { makeToolTextures } from './art';
 import {
   BUTTON_W,
   DAY_BUTTON_X,
@@ -68,6 +70,11 @@ export class UIScene extends Phaser.Scene {
   /** 需要随摊位开合整体禁用的一批可点对象 */
   private clickables: Phaser.GameObjects.Rectangle[] = [];
 
+  // ---- 工具条（左侧竖排：干不同的活用不同的工具） ----
+  private toolRects: Phaser.GameObjects.Rectangle[] = [];
+  private toolNames: Phaser.GameObjects.Text[] = [];
+  private selectedTool: ToolId = 'hoe';
+
   private unsubscribers: Array<() => void> = [];
 
   constructor() {
@@ -82,6 +89,7 @@ export class UIScene extends Phaser.Scene {
     this.createGoalBar();
     this.createMessage();
     this.createHotbar();
+    this.createToolBar();
     this.createSpeedControl();
     this.bindShortcuts();
 
@@ -93,6 +101,11 @@ export class UIScene extends Phaser.Scene {
       bus.on('ui:message', (p) => this.showMessage(p.text, p.kind)),
       bus.on('inventory:changed', () => this.renderHotbar()),
       bus.on('selection:changed', () => this.renderHotbar()),
+      // 手持农具变化：本场景发出后自己也要刷新高亮（测试探针同样走这个事件）
+      bus.on('tool:changed', (p) => {
+        this.selectedTool = p.tool;
+        this.renderToolSelection();
+      }),
       // 目标提示依赖背包/货币/关系，三者任一变都要重算
       bus.on('inventory:changed', () => this.renderGoal()),
       bus.on('money:changed', () => this.renderGoal()),
@@ -294,6 +307,69 @@ export class UIScene extends Phaser.Scene {
     );
   }
 
+  /**
+   * 工具条（左侧竖排五格）。
+   *
+   * 「干不同的活用不同的工具」—— 工具不对，系统层会拒绝动作并提示该用哪件。
+   * 排列即快捷键顺序（1–5），格子上角标数字；选中格金色描边。
+   * 放左侧竖排而不是底部横排：底部横排已被背包（8 格）与三个按钮占满，
+   * 再挤一行会破坏指向时间模型定下的格距；左侧 144px 留白正好容纳一列。
+   */
+  private createToolBar(): void {
+    const icons = makeToolTextures(this);
+
+    const stripTop = 196;
+    this.toolNames.push(
+      addText(this, 26, stripTop - 16, '工具', {
+        fontFamily: FONT_FAMILY,
+        fontSize: '11px',
+        color: '#9ccc9c',
+      }).setOrigin(0.5, 0.5),
+    );
+
+    TOOLS.forEach((tool, i) => {
+      const cy = stripTop + 20 + i * 46;
+
+      const rect = this.add.rectangle(26, cy, 40, 40, SLOT_BG, 0.92);
+      rect.setStrokeStyle(1, SLOT_STROKE, 0.9);
+      rect.setInteractive({ useHandCursor: true });
+      rect.on('pointerdown', () => this.selectTool(tool.id));
+
+      this.add.image(26, cy, icons[tool.id]).setScale(1.35);
+
+      // 快捷键角标：让「按数字键换工具」可被发现，而不是藏在说明书里
+      addText(this, 12, cy - 13, String(i + 1), {
+        fontFamily: FONT_FAMILY,
+        fontSize: '10px',
+        color: '#ffd54f',
+      }).setOrigin(0.5, 0.5);
+
+      this.toolRects[i] = rect;
+      this.clickables.push(rect);
+    });
+
+    this.renderToolSelection();
+  }
+
+  /** 选中工具：统一走这一个事件 —— 场景层与高亮都由它驱动 */
+  private selectTool(id: ToolId): void {
+    bus.emit('tool:changed', { tool: id });
+    const tool = TOOLS.find((t) => t.id === id);
+    if (tool) this.showMessage(`${tool.name} · ${tool.desc}`, 'info');
+  }
+
+  private renderToolSelection(): void {
+    TOOLS.forEach((tool, i) => {
+      const rect = this.toolRects[i];
+      const selected = tool.id === this.selectedTool;
+      rect.setStrokeStyle(
+        selected ? 2 : 1,
+        selected ? SLOT_STROKE_SELECTED : SLOT_STROKE,
+        selected ? 1 : 0.9,
+      );
+    });
+  }
+
   /** 通用按钮，返回可点矩形以便统一做交互开关 */
   private createButton(x: number, label: string, onClick: () => void): Phaser.GameObjects.Rectangle {
     const rect = this.add.rectangle(x + BUTTON_W / 2, SLOT_CENTER_Y, BUTTON_W, HOTBAR_SLOT, SLOT_BG, 0.92);
@@ -323,6 +399,16 @@ export class UIScene extends Phaser.Scene {
     const kb = this.input.keyboard;
     if (!kb) return;
     kb.on('keydown-E', () => this.toggleShop());
+
+    // 数字键 1–5 切换农具 —— 与工具条上的角标一一对应。
+    // 用通用 keydown 判 event.key，而不是 keydown-ONE 这类派生事件名：
+    // 后者对数字键在部分键盘布局下并不可靠
+    kb.on('keydown', (event: KeyboardEvent) => {
+      const idx = ['1', '2', '3', '4', '5'].indexOf(event.key);
+      if (idx < 0) return;
+      const tool = TOOLS[idx];
+      if (tool) this.selectTool(tool.id);
+    });
   }
 
   /**

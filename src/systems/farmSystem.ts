@@ -1,6 +1,7 @@
 import type { EventBus } from '../bus';
 import { CROP_BY_ID } from '../data/crops';
 import { ITEM_BY_ID, produceId } from '../data/items';
+import { TOOLS_BY_ID, toolForAction, type ToolId } from '../data/tools';
 import { createEmptyPlot } from '../types/game';
 import type { PlotAction, PlotLifecycle, PlotState } from '../types/game';
 import { getStage, getYield, isSeasonFit } from './cropSystem';
@@ -124,8 +125,15 @@ export class FarmSystem {
    * @param col 列
    * @param row 行
    * @param opts.seedItemId 播种时使用的种子物品编号；缺省表示没有可用的种子
+   * @param opts.tool 当前选中的农具。工具栏上线后界面层总是携带；
+   *   缺省（单测）视为「万能工具」跳过校验，避免既有用例逐个改签名 ——
+   *   门槛本身由带 tool 的用例单独验证
    */
-  act(col: number, row: number, opts: { seedItemId?: string | null } = {}): FarmActionResult {
+  act(
+    col: number,
+    row: number,
+    opts: { seedItemId?: string | null; tool?: ToolId } = {},
+  ): FarmActionResult {
     const day = this.time.currentDay;
 
     if (!this.isInside(col, row)) {
@@ -137,6 +145,25 @@ export class FarmSystem {
     const plot = this.grid[row][col];
     const from = plotLifecycle(plot, day);
     const action = this.actionFor(from);
+
+    // 工具门槛：「干不同的活用不同的工具」。工具不对直接拒绝 ——
+    // 提示该用哪一件，让玩家从反馈里学会工具的分工。
+    if (opts.tool !== undefined) {
+      const need = toolForAction(action);
+      if (opts.tool !== need) {
+        const needName = TOOLS_BY_ID.get(need)?.name ?? need;
+        const reason = `这一步要用${needName}`;
+        this.reject(col, row, action, from, reason, day);
+        return {
+          ok: false,
+          action,
+          from,
+          to: from,
+          reason,
+          message: { text: `用错工具了 —— 这一步该用${needName}`, kind: 'warn' },
+        };
+      }
+    }
 
     // 一切迁移都必须过状态机。「由状态推动作」理论上必然合法，
     // 但这里仍然走完整校验 —— 一旦将来有人给状态机加了限制而忘了改

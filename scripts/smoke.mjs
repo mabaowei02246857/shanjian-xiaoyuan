@@ -418,6 +418,10 @@ async function main() {
   await evaluate(client, `window.__SJY__.debug.teleport(1, 1)`);
   await sleep(500);
 
+  // 工具门槛上线后，每一步动作前要选对农具（正式玩家按数字键或点工具条）
+  const useTool = (id) => evaluate(client, `window.__SJY__.debug.tool('${id}')`);
+  await useTool('hoe');
+
   const soilRaw = await hashPlot(client, t, ...P);
 
   await clickCanvas(client, t, cellX(P[0]), cellY(P[1]));
@@ -425,16 +429,19 @@ async function main() {
   check('点击空地 → 完成整地', soilRaw !== soilTilled, `${soilRaw} → ${soilTilled}`);
 
   const slot0Before = await hashSlot(client, t, 0);
+  await useTool('pouch');
   await clickCanvas(client, t, cellX(P[0]), cellY(P[1]));
   const afterSow = await hashPlot(client, t, ...P);
   const slot0AfterSow = await hashSlot(client, t, 0);
   check('再次点击 → 完成播种（出现幼苗）', soilTilled !== afterSow, `${soilTilled} → ${afterSow}`);
   check('播种消耗了一包种子（工具栏数量变化）', slot0Before !== slot0AfterSow, `${slot0Before} → ${slot0AfterSow}`);
 
+  await useTool('can');
   await clickCanvas(client, t, cellX(P[0]), cellY(P[1]));
   const afterWater = await hashPlot(client, t, ...P);
   check('再次点击 → 完成浇水（土壤色变深）', afterSow !== afterWater, `${afterSow} → ${afterWater}`);
 
+  // 工具门槛的负向断言：拿着水壶点已浇过的地会被拒绝且状态不变
   await clickCanvas(client, t, cellX(P[0]), cellY(P[1]));
   const afterWaterAgain = await hashPlot(client, t, ...P);
   check('同一天重复浇水 → 状态不再变化（幂等）', afterWater === afterWaterAgain, `${afterWater} → ${afterWaterAgain}`);
@@ -452,6 +459,7 @@ async function main() {
   // 第 1 日已浇过 1 次；此后每日「推进一日 → 浇水」，累计凑满 9 个有效生长日
   for (let i = 1; i < GROW_DAYS; i += 1) {
     await advanceDayByButton(client, t);
+    await useTool('can');
     await clickCanvas(client, t, cellX(P[0]), cellY(P[1]));
   }
 
@@ -463,6 +471,7 @@ async function main() {
   // 跨天比较会被换季背景色的漂移污染 —— 节气色彩系统上线后这一点从
   // 「理论风险」变成了实际失败过一次的坑。
   const moneyBeforeHarvest = await hashHud(client, t, 'money');
+  await useTool('basket');
   await clickCanvas(client, t, cellX(P[0]), cellY(P[1])); // 收获
   const afterHarvest = await hashPlot(client, t, ...P);
   const moneyAfterHarvest = await hashHud(client, t, 'money');
@@ -500,7 +509,9 @@ async function main() {
   // ---- 场景 5：断水枯萎 ----
   console.log('\n[5] 断水枯萎路径');
   const Q = [1, 1];
+  await useTool('hoe');
   await clickCanvas(client, t, cellX(Q[0]), cellY(Q[1]));
+  await useTool('pouch');
   await clickCanvas(client, t, cellX(Q[0]), cellY(Q[1]));
   const qPlanted = await hashPlot(client, t, ...Q);
   for (let i = 0; i < 3; i += 1) await advanceDayByButton(client, t);

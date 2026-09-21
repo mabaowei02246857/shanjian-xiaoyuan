@@ -1,13 +1,22 @@
 import Phaser from 'phaser';
 
 import { bus } from '../bus';
-import { FONT_FAMILY, GRID_ORIGIN_Y, TILE, TITLE_Y, VIEW_HEIGHT, VIEW_WIDTH } from '../config';
+import {
+  FONT_FAMILY,
+  GRID_ORIGIN_Y,
+  TILE,
+  TITLE_Y,
+  VIEW_WIDTH,
+  WORLD_HEIGHT,
+} from '../config';
 import { advanceOneDay, economy, farm, hotbar, loadOrStartNew, saveNow, time } from '../context';
 import { CROP_BY_ID } from '../data/crops';
+import type { ToolId } from '../data/tools';
 import type { SeasonColors } from '../data/seasons';
 import { SEASONS } from '../data/seasons';
 import { getStage } from '../systems/cropSystem';
 import { DEBRIS_REWARD } from '../systems/farmSystem';
+import { PLAYER_SPAWN, playerPos } from '../session';
 import type { CropStage } from '../types/game';
 import type { Facing, ToolKind } from './art';
 import {
@@ -29,6 +38,22 @@ import { addText, applyRenderScale } from './renderScale';
 
 const GRID_W = farm.width * TILE;
 const ORIGIN_X = (VIEW_WIDTH - GRID_W) / 2;
+
+/**
+ * 大地图的分区（世界格坐标，一格 = TILE 像素）。
+ *
+ * 一张可滚动的大地图 = 院子（上半）+ 屋内（下半），相机跟随角色滚动 ——
+ * 而不是两个场景互相切换。选择大地图而不是多地图的理由：
+ * 邻居、地块、杂物全在同一个坐标系里，点击/距离/存档逻辑全部沿用，
+ * 出门的「传送」只是把角色挪两个格子，心智和实现都最简单。
+ */
+/** 农田格 → 世界格的偏移：ORIGIN_X=144 → 第 3 列，GRID_ORIGIN_Y=96 → 第 2 行 */
+const FARM_TILE_X = ORIGIN_X / TILE;
+const FARM_TILE_Y = GRID_ORIGIN_Y / TILE;
+/** 院里的门垫（农舍门前）。踩上去进屋。放第 10 行：再往下会被底部 HUD 挡住 */
+const DOOR_YARD = { x: 17, y: 10 };
+/** 屋内的门口（北墙缺口）。踩出去到院子 */
+const DOOR_ROOM = { x: 10, y: 17 };
 
 // 光标色。角色与作物的配色统一在 art.ts 的 PALETTE 里，
 // 那里也说明了「作物状态色不随节气变」的理由。
@@ -107,8 +132,13 @@ export class FarmScene extends Phaser.Scene {
   /** 左侧那棵树：换季时会染黄，所以需要留引用 */
   private sceneryTree!: Phaser.GameObjects.Image;
 
-  private col = 0;
-  private row = 0;
+  /** 角色所在的世界格（一格 = TILE 像素）。院子与屋内共用这张大地图 */
+  private tx = 0;
+  private ty = 0;
+  /** 朝向。除了驱动贴图，Space 键操作「面前一格」也要用它 */
+  private facing: 'up' | 'down' | 'left' | 'right' = 'down';
+  /** 当前手持的农具。工具栏（UIScene）切换时经事件总线同步过来 */
+  private tool: ToolId = 'hoe';
   private moving = false;
 
   private cursors!: Phaser.Types.Input.Keyboard.CursorKeys;
@@ -138,8 +168,13 @@ export class FarmScene extends Phaser.Scene {
     // 开局：有存档就接着玩，没有就新开一局并发放初始种子
     const mode = loadOrStartNew();
 
-    this.col = Math.floor(farm.width / 2);
-    this.row = Math.floor(farm.height / 2);
+    // 角色位置随存档往返；旧档/非法位置回出生点（自己屋里）
+    this.tx = playerPos.x;
+    this.ty = playerPos.y;
+    if (!this.walkable(this.tx, this.ty)) {
+      this.tx = PLAYER_SPAWN.x;
+      this.ty = PLAYER_SPAWN.y;
+    }
 
     // 节气色彩系统：背景与土壤色由当前节气决定（读档开局直接落到该节气色）
     this.colorFrom = time.currentSeasonIndex;
@@ -154,12 +189,20 @@ export class FarmScene extends Phaser.Scene {
     this.drawTitle();
     this.createScenery();
     this.createGround();
+    this.createRoom();
     this.createGrid();
     this.createDebris();
     this.createNpcs();
     this.createCursor();
     this.createPlayer();
     this.bindInput();
+
+    // 大地图：相机限定在世界范围内、跟随角色滚动。
+    // 相机跟随 + 角色在世界里的位置，让「出门」表现为镜头平滑滚过院子，
+    // 而不是一次场景切换 —— 世界感由此而来。
+    this.cameras.main.setBounds(0, 0, VIEW_WIDTH, WORLD_HEIGHT);
+    this.cameras.main.startFollow(this.player, true, 0.15, 0.15);
+    this.snapCamera();
 
     // UIScene 与主场景并行运行，使 HUD 不随摄像机滚动（立项文档 5.2）
     this.scene.launch('UIScene');
@@ -172,19 +215,24 @@ export class FarmScene extends Phaser.Scene {
     if (mode === 'loaded') {
       bus.emit('ui:message', { text: `接着第 ${time.currentDay} 日继续`, kind: 'info' });
     } else {
-      // 场景化引导：以场景内的可操作提示替代教程弹窗（交互设计决策 D1）
+      // 场景化引导：以场景内的可操作提示替代教程弹窗（交互设计决策 D1）。
+      // 初始设在房间内部 —— 第一句话就告诉玩家「往哪走、去干嘛」。
       bus.emit('hint:shown', {
         hintId: 'first-till',
         x: Math.floor(farm.width / 2),
         y: Math.floor(farm.height / 2),
         day: time.currentDay,
       });
-      bus.emit('ui:message', { text: '点击任意地块开始锄地', kind: 'info' });
+      bus.emit('ui:message', { text: '新的一天从家里开始 —— 走出房门，到院子里锄地', kind: 'info' });
     }
 
     // 工具栏切换种子后，把选择结果反映到光标描边上
     this.unsubscribers.push(
       bus.on('selection:changed', () => this.updateCursor()),
+      // 手持农具切换（UIScene 的工具条 / 数字键 / 测试探针都发这一个事件）
+      bus.on('tool:changed', (p) => {
+        this.tool = p.tool;
+      }),
       // 时间推进：换季走颜色过渡，同季也要重绘地块（作物生长/枯萎状态变了）
       bus.on('time:changed', (p) => {
         if (p.seasonIndex !== this.colorTo) {
@@ -201,9 +249,8 @@ export class FarmScene extends Phaser.Scene {
       bus.on('dialogue:closed', () => this.setFarmInputEnabled(true)),
       // 清档重开：整块地图回到初始状态，需要整体重绘
       bus.on('game:restarted', () => {
-        this.col = Math.floor(farm.width / 2);
-        this.row = Math.floor(farm.height / 2);
-        this.player.setPosition(this.cellX(this.col), this.cellY(this.row));
+        // 角色回到出生点（自己屋里）—— startNewGame 已重置 playerPos
+        this.setTile(playerPos.x, playerPos.y, 'down');
         this.updateCursor();
         // 重开回到第 1 日（芒种）：环境色直接归位，不做过渡 ——
         // 清档本来就是状态归零，再播一段「换季动画」反而误导
@@ -239,12 +286,14 @@ export class FarmScene extends Phaser.Scene {
     const down = this.cursors.down.isDown || this.keyS.isDown;
     if (!left && !right && !up && !down) return;
 
-    const nextCol = Phaser.Math.Clamp(this.col + (right ? 1 : left ? -1 : 0), 0, farm.width - 1);
-    const nextRow = Phaser.Math.Clamp(this.row + (down ? 1 : up ? -1 : 0), 0, farm.height - 1);
-    if (nextCol === this.col && nextRow === this.row) return;
+    const nextX = this.tx + (right ? 1 : left ? -1 : 0);
+    const nextY = this.ty + (down ? 1 : up ? -1 : 0);
+    if (nextX === this.tx && nextY === this.ty) return;
+    // 可走判定取代此前的「钳制在农田网格内」—— 大地图上还有屋内与门口
+    if (!this.walkable(nextX, nextY)) return;
 
-    this.col = nextCol;
-    this.row = nextRow;
+    this.tx = nextX;
+    this.ty = nextY;
 
     // 先定朝向再走：横向优先（斜向按键时不至于出现「朝上却往右走」的错位感）
     if (left) this.face('left');
@@ -266,7 +315,7 @@ export class FarmScene extends Phaser.Scene {
       color: '#e8f5e9',
     }).setDepth(1);
 
-    addText(this, ORIGIN_X + 96, TITLE_Y + 34, '方向键 / WASD 移动 · 点击地块操作 · Space 操作当前格 · E 找货郎', {
+    addText(this, ORIGIN_X + 96, TITLE_Y + 38, '方向键 / WASD 移动 · 点击地块操作 · Space 操作当前格 · E 找货郎 · 数字键换工具', {
       fontFamily: FONT_FAMILY,
       fontSize: '11px',
       color: '#9ccc9c',
@@ -286,14 +335,84 @@ export class FarmScene extends Phaser.Scene {
    * 为什么放在最底层铺满：之前天空（sky）是深色、农田是土色，两者反差大，
    * 显得农田像「浮在虚空里的棋盘」。草地铺满后，农田与周围连成一片，
    * 视觉上「这是一处山间院落」的归属感更强。
+   * 大地图后铺满整个世界（院子 + 屋外四周）—— 屋内的地板由 createRoom 另画。
    */
   private createGround(): void {
     const grassKey = makeGrassTexture(this);
     const grass = this.add
-      .tileSprite(VIEW_WIDTH / 2, VIEW_HEIGHT / 2, VIEW_WIDTH, VIEW_HEIGHT, grassKey)
+      .tileSprite(VIEW_WIDTH / 2, WORLD_HEIGHT / 2, VIEW_WIDTH, WORLD_HEIGHT, grassKey)
       .setDepth(DEPTH_SCENERY - 1);
     // 草地随节气轻微染黄（tint 乘法，夏绿→秋黄），与节气色温同向
     grass.setTint(TREE_TINTS[time.currentSeasonIndex]);
+  }
+
+  /**
+   * 房间内部（世界下半区）。
+   *
+   * 「初始设在房间内部，出房间换到小院」—— 一天的开始有自己的屋子，
+   * 这是农场游戏「家」的感觉的来源。房间与院子在同一张世界大地图上，
+   * 门口一格踩上去即传送（useDoor），相机跟着滚过去。
+   *
+   * 布局（世界格坐标）：屋内可走 x 5..14 / y 18..24；
+   * 北墙在第 17 行、第 10 列开门口；家什全画在可走区之外/贴边，不挡路。
+   */
+  private createRoom(): void {
+    const g = this.add.graphics().setDepth(DEPTH_SCENERY);
+
+    // 墙（包围屋内可走区）
+    g.fillStyle(0x5d4a33);
+    g.fillRect(192, 816, 576, 48); // 北墙（第 17 行）
+    g.fillRect(192, 864, 48, 384); // 西墙
+    g.fillRect(720, 864, 48, 384); // 东墙
+    g.fillRect(192, 1232, 576, 48); // 南墙
+
+    // 地板（木地板：底色 + 拼缝）
+    g.fillStyle(0x8a6a45);
+    g.fillRect(240, 864, 480, 368);
+    g.lineStyle(1, 0x74593a, 1);
+    for (let y = 912; y < 1232; y += 48) {
+      g.lineBetween(240, y, 720, y);
+    }
+    for (let x = 288; x < 720; x += 96) {
+      g.lineBetween(x, 864, x, 1232);
+    }
+
+    // 门口：北墙在第 10 列开缺口，铺一块亮色门垫（与世界坐标 DOOR_ROOM 对应）
+    g.fillStyle(0x8a6a45);
+    g.fillRect(480, 816, 48, 48);
+    g.fillStyle(0xc9a54a, 0.9);
+    g.fillRect(486, 822, 36, 36);
+
+    // 家什：一张床（左）、一张桌（右）、一块地毯（中）
+    g.fillStyle(0x7a4a33);
+    g.fillRect(252, 880, 96, 144);
+    g.fillStyle(0xd9c9a3);
+    g.fillRect(258, 886, 84, 132);
+    g.fillStyle(0xf0e6d0);
+    g.fillRect(258, 886, 84, 34);
+    g.fillStyle(0x6f5442);
+    g.fillRect(588, 952, 116, 64);
+    g.fillStyle(0x8a6a45);
+    g.fillRect(594, 958, 104, 52);
+    g.fillStyle(0xa45252, 0.45);
+    g.fillEllipse(480, 1090, 210, 110);
+
+    addText(this, 504, 900, '出门 → 院子', {
+      fontFamily: FONT_FAMILY,
+      fontSize: '11px',
+      color: '#e8dcc0',
+    }).setOrigin(0.5, 0).setDepth(DEPTH_SCENERY + 1);
+
+    // 院里的门垫：农舍门前（世界第 17 列、第 10 行，与 DOOR_YARD 对应）
+    g.fillStyle(0x7a5a38, 0.9);
+    g.fillRect(818, 482, 44, 44);
+    g.fillStyle(0xc9a54a, 0.85);
+    g.fillRect(824, 488, 32, 32);
+    addText(this, 840, 456, '家', {
+      fontFamily: FONT_FAMILY,
+      fontSize: '12px',
+      color: '#5b3d26',
+    }).setOrigin(0.5, 0).setDepth(DEPTH_SCENERY + 1);
   }
 
   private createScenery(): void {
@@ -346,9 +465,11 @@ export class FarmScene extends Phaser.Scene {
    * 直接生效，角色位置形同虚设，游戏变成了「点点点」而不是「走到、再做」。
    * 星露谷的同类约束是「工具只作用于面前一格」，这里放宽到九宫格，
    * 配合一键式操作（不用先转身）保持低门槛。
+   *
+   * 大地图后角色与世界格坐标工作，农田格要先平移到世界格再比距离。
    */
   private isWithinReach(col: number, row: number): boolean {
-    return Math.abs(col - this.col) <= 1 && Math.abs(row - this.row) <= 1;
+    return Math.abs(col + FARM_TILE_X - this.tx) <= 1 && Math.abs(row + FARM_TILE_Y - this.ty) <= 1;
   }
 
   /**
@@ -386,12 +507,25 @@ export class FarmScene extends Phaser.Scene {
   /**
    * 清除一格杂物：给点小钱，让「捡」这件事有即时回报。
    * 钱由经济系统入账（这里调用 economy 的公开接口），并飘一个「+N 文」。
+   *
+   * 工具门槛：拔杂草用镰刀、搬石头用锄头 —— 「干不同的活用不同的工具」
+   * 同样适用于杂活；工具不对时提示该拿哪一件。
    */
   private clearDebris(col: number, row: number): void {
-    const kind = farm.clearDebris(col, row);
+    const kind = farm.debrisAt(col, row);
     if (!kind) return;
 
-    const reward = DEBRIS_REWARD[kind];
+    const need: ToolId = kind === 'weed' ? 'sickle' : 'hoe';
+    if (this.tool !== need) {
+      const hint = need === 'sickle' ? '拔杂草要用镰刀' : '搬石头要用锄头';
+      bus.emit('ui:message', { text: `${hint}（工具条切换，或按数字键）`, kind: 'warn' });
+      return;
+    }
+
+    const cleared = farm.clearDebris(col, row);
+    if (!cleared) return;
+
+    const reward = DEBRIS_REWARD[cleared];
     economy.gain(reward);
 
     // 移除精灵
@@ -403,7 +537,11 @@ export class FarmScene extends Phaser.Scene {
 
     // 飘字：+N 文
     this.floatText(col, row, `+${reward} 文`, '#ffd54f');
-    bus.emit('ui:message', { text: kind === 'weed' ? '拔掉了一丛杂草' : '搬走了一块石头', kind: 'info' });
+    this.showTool(need);
+    bus.emit('ui:message', {
+      text: cleared === 'weed' ? '割掉了一丛杂草' : '搬走了一块石头',
+      kind: 'info',
+    });
     saveNow();
   }
 
@@ -484,7 +622,7 @@ export class FarmScene extends Phaser.Scene {
   }
 
   private createPlayer(): void {
-    this.player = this.add.image(this.cellX(this.col), this.cellY(this.row), this.farmerKeys.down);
+    this.player = this.add.image(this.tileCenterX(this.tx), this.tileCenterY(this.ty), this.farmerKeys.down);
     this.player.setDepth(DEPTH_PLAYER);
     // 原点放在脚底附近：角色的「位置」应当是脚踩在格子上。
     // 若用默认的中心原点，换个朝向或改一次纹理高度，人就会看起来浮在半空。
@@ -497,6 +635,7 @@ export class FarmScene extends Phaser.Scene {
    * 也避免了左右两张手绘不一致这类问题。
    */
   private face(dir: 'up' | 'down' | 'left' | 'right'): void {
+    this.facing = dir;
     if (dir === 'up') this.player.setTexture(this.farmerKeys.up).setFlipX(false);
     else if (dir === 'down') this.player.setTexture(this.farmerKeys.down).setFlipX(false);
     else this.player.setTexture(this.farmerKeys.side).setFlipX(dir === 'left');
@@ -516,7 +655,12 @@ export class FarmScene extends Phaser.Scene {
     this.keyS = kb.addKey(Phaser.Input.Keyboard.KeyCodes.S);
     this.keyD = kb.addKey(Phaser.Input.Keyboard.KeyCodes.D);
 
-    kb.on('keydown-SPACE', () => this.act(this.col, this.row));
+    // Space 操作「脚下的格」；站在田埂/屋里时则操作面前一格。
+    // 这是键盘玩家的完整操作路径：移动 + Space + 工具条，全程不用碰鼠标。
+    kb.on('keydown-SPACE', () => {
+      const cell = this.farmCellUnderPlayer() ?? this.farmCellFacing();
+      if (cell) this.act(cell.col, cell.row);
+    });
     // 说明：这里刻意**不再绑定**远处按键。
     // 「下一天」改由底部工具栏按钮触发（鼠标即可走完全流程），
     // 请求经事件总线回到本场景执行；
@@ -536,11 +680,12 @@ export class FarmScene extends Phaser.Scene {
     this.unsubscribers.push(
       bus.on('ui:dayAdvanceRequested', () => this.advanceDay()),
       // 测试专用传送（见 events.ts 的说明）：距离限制上线后，
-      // 端到端测试必须先把角色移到目标格旁才能点击操作
+      // 端到端测试必须先把角色移到目标格旁才能点击操作。
+      // 传送同时把相机对准角色，保证测试的点击换算（scroll=0 的院子顶部）稳定
       bus.on('debug:teleport', (p) => {
-        this.col = Phaser.Math.Clamp(p.col, 0, farm.width - 1);
-        this.row = Phaser.Math.Clamp(p.row, 0, farm.height - 1);
-        this.movePlayer();
+        const col = Phaser.Math.Clamp(p.col, 0, farm.width - 1);
+        const row = Phaser.Math.Clamp(p.row, 0, farm.height - 1);
+        this.setTile(FARM_TILE_X + col, FARM_TILE_Y + row, 'down');
       }),
     );
   }
@@ -560,7 +705,11 @@ export class FarmScene extends Phaser.Scene {
   // -------------------------------------------------------------------------
 
   private act(col: number, row: number): void {
-    const result = farm.act(col, row, { seedItemId: hotbar.selectedSeedItemId });
+    // 工具门槛在系统层判定：工具不对会拿到 ok=false 与一句「该用什么」的提示
+    const result = farm.act(col, row, {
+      seedItemId: hotbar.selectedSeedItemId,
+      tool: this.tool,
+    });
 
     this.refreshPlot(col, row);
 
@@ -763,18 +912,106 @@ export class FarmScene extends Phaser.Scene {
     this.moving = true;
     this.tweens.add({
       targets: this.player,
-      x: this.cellX(this.col),
-      y: this.cellY(this.row),
+      x: this.tileCenterX(this.tx),
+      y: this.tileCenterY(this.ty),
       duration: 110,
       onComplete: () => {
         this.moving = false;
+        // 位置随存档往返：每走一步就记下来（真正的落盘发生在随后的 saveNow 里）
+        playerPos.x = this.tx;
+        playerPos.y = this.ty;
+        // 走到门口：进屋 / 出院。传送放在「到达」之后，
+        // 走上门垫的那一步先播完，再被送到另一头
+        const onYardDoor = this.tx === DOOR_YARD.x && this.ty === DOOR_YARD.y;
+        const onRoomDoor = this.tx === DOOR_ROOM.x && this.ty === DOOR_ROOM.y;
+        if (onYardDoor) this.enterRoom();
+        else if (onRoomDoor) this.exitRoom();
       },
     });
     this.updateCursor();
   }
 
+  /**
+   * 两扇门：院里的门垫 ↔ 屋内的门口。
+   *
+   * 到达点刻意**不是**门格本身 —— 否则落地即在门上，转身判定会让
+   * 「出门立即又被传送回家」。到达点在门的旁边，想回去再走一步。
+   */
+  private enterRoom(): void {
+    this.setTile(DOOR_ROOM.x, DOOR_ROOM.y + 1, 'up');
+    bus.emit('ui:message', { text: '回到屋里。再走上门槛就出去', kind: 'info' });
+    saveNow();
+  }
+
+  private exitRoom(): void {
+    this.setTile(DOOR_YARD.x, DOOR_YARD.y - 1, 'down');
+    bus.emit('ui:message', { text: '来到院子里。地块就在眼前', kind: 'info' });
+    saveNow();
+  }
+  // -------------------------------------------------------------------------
+  // 大地图：可走判定、传送与坐标换算
+  // -------------------------------------------------------------------------
+
+  /** 院子（含农田四周一圈）与屋内可走；两扇门单独放行 */
+  private walkable(x: number, y: number): boolean {
+    if (x === DOOR_YARD.x && y === DOOR_YARD.y) return true;
+    if (x === DOOR_ROOM.x && y === DOOR_ROOM.y) return true;
+    const inYard = x >= 2 && x <= 17 && y >= 2 && y <= 12;
+    const inRoom = x >= 5 && x <= 14 && y >= 18 && y <= 24;
+    return inYard || inRoom;
+  }
+
+  /** 直接把角色放到某个世界格（传送 / 重开 / 读档后落位），并对准相机 */
+  private setTile(x: number, y: number, dir: 'up' | 'down' | 'left' | 'right'): void {
+    this.tx = x;
+    this.ty = y;
+    this.facing = dir;
+    this.face(dir);
+    this.player.setPosition(this.tileCenterX(x), this.tileCenterY(y));
+    playerPos.x = x;
+    playerPos.y = y;
+    this.moving = false;
+    this.snapCamera();
+    this.updateCursor();
+  }
+
+  /** 相机立即对准角色（跟随的 lerp 平时负责平滑，这里用于传送后的确定性落位） */
+  private snapCamera(): void {
+    this.cameras.main.centerOn(this.player.x, this.player.y);
+  }
+
+  /** 世界格中心的世界像素坐标 */
+  private tileCenterX(x: number): number {
+    return (x + 0.5) * TILE;
+  }
+
+  private tileCenterY(y: number): number {
+    return (y + 0.5) * TILE;
+  }
+
+  /** 角色脚下的农田格；站在田埂/屋里时为 null */
+  private farmCellUnderPlayer(): { col: number; row: number } | null {
+    const col = this.tx - FARM_TILE_X;
+    const row = this.ty - FARM_TILE_Y;
+    return farm.isInside(col, row) ? { col, row } : null;
+  }
+
+  /** 角色面前（按朝向）的农田格 */
+  private farmCellFacing(): { col: number; row: number } | null {
+    const dx = this.facing === 'left' ? -1 : this.facing === 'right' ? 1 : 0;
+    const dy = this.facing === 'up' ? -1 : this.facing === 'down' ? 1 : 0;
+    const col = this.tx + dx - FARM_TILE_X;
+    const row = this.ty + dy - FARM_TILE_Y;
+    return farm.isInside(col, row) ? { col, row } : null;
+  }
+
   private updateCursor(): void {
-    this.cursor.setPosition(this.cellX(this.col), this.cellY(this.row));
+    // 光标跟着角色走：在农田里就是脚下格，在田埂上就是面前格，
+    // 在屋里则收进角色脚下（它只是个视觉提示，屋里没有可操作的格子）
+    const cell = this.farmCellUnderPlayer() ?? this.farmCellFacing();
+    const x = cell ? this.cellX(cell.col) : this.player.x;
+    const y = cell ? this.cellY(cell.row) : this.player.y;
+    this.cursor.setPosition(x, y);
     // 未选到种子时把光标描边转成警示色，让「没有种子」这件事在场景里可见
     const noSeed = hotbar.selectedSeedItemId === null;
     this.cursor.setStrokeStyle(2, noSeed ? 0xff8a65 : COLOR_CURSOR, noSeed ? 0.65 : 0.9);

@@ -42,6 +42,26 @@ export interface GameWorld {
 export const STARTER_SEED_COUNT = 6;
 
 /**
+ * 角色出生点：自己屋里（大地图下方的房间区域，世界格坐标）。
+ * 大地图上线后「初始设在房间内部，出房间换到小院」—— 立项里
+ * 「一天从家里开始」的节奏感由出生点直接体现。
+ */
+export const PLAYER_SPAWN = { x: 10, y: 20 } as const;
+
+/**
+ * 角色当前的世界格坐标（格子 = TILE 像素）。
+ * 由场景层在移动/传送时写入、快照读取 —— 位置必须随存档往返，
+ * 否则刷新后角色回到屋里，而地里状态还在半路，体验是断裂的。
+ */
+export const playerPos: { x: number; y: number } = { x: PLAYER_SPAWN.x, y: PLAYER_SPAWN.y };
+
+/** 开局（或重开）时把角色放回出生点 */
+function resetPlayerPos(): void {
+  playerPos.x = PLAYER_SPAWN.x;
+  playerPos.y = PLAYER_SPAWN.y;
+}
+
+/**
  * 开始新的一局。
  * 按当前节气发放一批适播种子 —— 否则玩家开局无种可播，
  * 只能先去货郎那儿买，第一分钟就被卡在界面之外。
@@ -53,6 +73,7 @@ export function startNewGame(world: GameWorld): void {
   world.relation.reset();
   world.hotbar.reset();
   world.farm.reset();
+  resetPlayerPos();
 
   const starter = CROPS.find((c) => c.sowSeason === world.time.currentSeason.id);
   if (starter) world.inventory.add(seedId(starter.id), STARTER_SEED_COUNT);
@@ -69,6 +90,7 @@ export function takeSnapshot(world: GameWorld): SaveSnapshot {
     inventory: world.inventory.toJSON(),
     relations: world.relation.toJSON(),
     farm: world.farm.toJSON(),
+    player: { x: playerPos.x, y: playerPos.y },
   };
 }
 
@@ -110,6 +132,18 @@ export function loadOrStartNew(world: GameWorld): 'loaded' | 'new' {
   }
 
   world.hotbar.ensureValid(world.inventory);
+
+  // 恢复角色位置。旧存档没有 player 字段（迁移）或数值非法 → 回出生点
+  if (
+    data.player &&
+    Number.isFinite(data.player.x) &&
+    Number.isFinite(data.player.y)
+  ) {
+    playerPos.x = data.player.x;
+    playerPos.y = data.player.y;
+  } else {
+    resetPlayerPos();
+  }
   return 'loaded';
 }
 

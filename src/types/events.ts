@@ -1,4 +1,5 @@
 import type { PlotAction, PlotLifecycle, SeasonId } from './game';
+import type { ToolId } from '../data/tools';
 
 /** 背包格子（载荷里只带最小信息，界面按 itemId 查物品表） */
 export interface InventorySlotPayload {
@@ -74,6 +75,11 @@ export interface GameEventMap {
   'inventory:changed': { slots: InventorySlotPayload[] };
   /** 工具栏选中的种子改变 */
   'selection:changed': { seedItemId: string | null };
+  /**
+   * 选中的农具改变（工具栏点击 / 数字键 / 测试探针共用这一个事件）。
+   * UIScene 负责发出并据此刷新高亮，FarmScene 订阅以知道「手里的活该不该干」。
+   */
+  'tool:changed': { tool: ToolId };
 
   /** 货郎摊位开合 */
   'shop:opened': { day: number };

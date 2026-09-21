@@ -3,6 +3,7 @@ import Phaser from 'phaser';
 import './style.css';
 import { GRID_ORIGIN_Y, RENDER_SCALE, TILE, VIEW_HEIGHT, VIEW_WIDTH } from './config';
 import { bus, economy, farm, time } from './context';
+import type { ToolId } from './data/tools';
 import { BOTTOM_BAR_LAYOUT } from './scenes/bottomBarLayout';
 import { DialogueScene } from './scenes/DialogueScene';
 import { FarmScene } from './scenes/FarmScene';
@@ -65,5 +66,7 @@ new Phaser.Game(config);
     day: () => time.currentDay,
     money: () => economy.money,
     teleport: (col: number, row: number) => bus.emit('debug:teleport', { col, row }),
+    // 切换手持农具：工具门槛上线后，测试必须先选对工具才能锄地/播种/浇水/收获
+    tool: (id: string) => bus.emit('tool:changed', { tool: id as ToolId }),
   },
 };
