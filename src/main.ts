@@ -81,6 +81,22 @@ const game = new Phaser.Game(config);
     },
     // 钓鱼线的只读计数
     bait: () => inventory.countOf(BAIT_ID),
+    // 场景里所有可见文字的包围盒（世界坐标），供测试检测「文字重叠」
+    texts: () => {
+      const out: Array<{ scene: string; t: string; x: number; y: number; w: number; h: number }> = [];
+      for (const key of ['UIScene', 'FarmScene']) {
+        const sc = game.scene.getScene(key) as unknown as {
+          children: { list: Array<{ type: string; visible: boolean; text?: string; getBounds: () => Phaser.Geom.Rectangle }> };
+        };
+        for (const c of sc.children.list) {
+          if (c.type === 'Text' && c.visible && c.text && c.text.trim()) {
+            const b = c.getBounds();
+            out.push({ scene: key, t: c.text.slice(0, 24), x: b.x, y: b.y, w: b.width, h: b.height });
+          }
+        }
+      }
+      return out;
+    },
     fish: () => inventory.countOf(FISH_ID),
     // 直接触发一次邻居交谈（绕过点击命中），用于二分定位对话链路问题
     interact: (npcId: string) => bus.emit('npc:interact', { npcId }),

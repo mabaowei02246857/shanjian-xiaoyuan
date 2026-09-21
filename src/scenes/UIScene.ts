@@ -197,9 +197,9 @@ export class UIScene extends Phaser.Scene {
       color: '#e8f5e9',
     });
 
-    this.dayText = addText(this, 300, 16, '', {
+    this.dayText = addText(this, 196, 17, '', {
       fontFamily: FONT_FAMILY,
-      fontSize: '15px',
+      fontSize: '13px',
       color: '#9ccc9c',
     });
 
@@ -225,18 +225,12 @@ export class UIScene extends Phaser.Scene {
    */
   private createGoalBar(): void {
     // 目标提示与操作说明都在农田外框下方（顶部横带留给「家」的场景绘制）
-    this.goalText = addText(this, 320, 538, '', {
+    this.goalText = addText(this, 150, 536, '', {
       fontFamily: FONT_FAMILY,
       fontSize: '12px',
       color: '#cfe3cd',
     }).setOrigin(0, 0);
     this.renderGoal();
-
-    addText(this, 320, 558, 'WASD 移动 · 点击地块 · Space 操作 · E 找货郎 · 数字键换工具', {
-      fontFamily: FONT_FAMILY,
-      fontSize: '11px',
-      color: '#8fae88',
-    }).setOrigin(0, 0);
   }
 
   /** 由当前状态重算目标提示，订阅各相关事件后会自动刷新 */
@@ -463,7 +457,10 @@ export class UIScene extends Phaser.Scene {
   private renderTime(day: number, seasonIndex: number): void {
     const season = SEASONS[seasonIndex];
     this.seasonText.setText(`${season.name} · ${season.palette}`);
-    this.dayText.setText(`第 ${day} / ${TOTAL_DAYS} 日 · ${season.dateRange}`);
+    // 只取节气起始日：完整区间（「6 月 5 日 — 20 日」）在顶栏会压到流速按钮，
+    // 区间末日在节气说明里不再重要 —— 玩家关心的是「今天第几日、在哪个节气」
+    const from = season.dateRange.split('—')[0].trim();
+    this.dayText.setText(`第 ${day} / ${TOTAL_DAYS} 日 · ${from}`);
   }
 
   private renderMoney(money: number): void {

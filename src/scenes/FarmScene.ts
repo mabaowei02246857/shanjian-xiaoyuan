@@ -265,7 +265,7 @@ export class FarmScene extends Phaser.Scene {
         y: Math.floor(farm.height / 2),
         day: time.currentDay,
       });
-      bus.emit('ui:message', { text: '新的一天从家里开始 —— 走出房门，到院子里锄地', kind: 'info' });
+      bus.emit('ui:message', { text: '新的一天从家里开始 —— 走出房门到院子（WASD 移动 · 数字键换工具）', kind: 'info' });
     }
 
     // 工具栏切换种子后，把选择结果反映到光标描边上

@@ -62,7 +62,7 @@ export const GRID_ORIGIN_Y = 96;
 export const TITLE_Y = 46;
 
 /** 提示条顶端 y（在网格与工具栏之间的空档） */
-export const MESSAGE_Y = 534;
+export const MESSAGE_Y = 560;
 
 /** 工具栏顶端 y */
 export const HOTBAR_Y = 574;
