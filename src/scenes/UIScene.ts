@@ -1,7 +1,7 @@
 import Phaser from 'phaser';
 
 import { bus } from '../bus';
-import { FONT_FAMILY, HOTBAR_SLOT, HUD_BAR_HEIGHT, MESSAGE_Y, TITLE_Y, VIEW_WIDTH } from '../config';
+import { FONT_FAMILY, HOTBAR_SLOT, HUD_BAR_HEIGHT, MESSAGE_Y, VIEW_WIDTH } from '../config';
 import { economy, flags, hotbar, inventory, relation, restartGame, time } from '../context';
 import { ITEM_BY_ID } from '../data/items';
 import { NPCS } from '../data/npcs';
@@ -224,12 +224,19 @@ export class UIScene extends Phaser.Scene {
    * 具体缺口在秋分结算里才完整展开。
    */
   private createGoalBar(): void {
-    this.goalText = addText(this, VIEW_WIDTH / 2, TITLE_Y + 20, '', {
+    // 目标提示与操作说明都在农田外框下方（顶部横带留给「家」的场景绘制）
+    this.goalText = addText(this, 320, 538, '', {
       fontFamily: FONT_FAMILY,
       fontSize: '12px',
       color: '#cfe3cd',
-    }).setOrigin(0.5, 0);
+    }).setOrigin(0, 0);
     this.renderGoal();
+
+    addText(this, 320, 558, 'WASD 移动 · 点击地块 · Space 操作 · E 找货郎 · 数字键换工具', {
+      fontFamily: FONT_FAMILY,
+      fontSize: '11px',
+      color: '#8fae88',
+    }).setOrigin(0, 0);
   }
 
   /** 由当前状态重算目标提示，订阅各相关事件后会自动刷新 */

@@ -56,8 +56,8 @@ const ORIGIN_X = (VIEW_WIDTH - GRID_W) / 2;
 /** 农田格 → 世界格的偏移：ORIGIN_X=144 → 第 3 列，GRID_ORIGIN_Y=96 → 第 2 行 */
 const FARM_TILE_X = ORIGIN_X / TILE;
 const FARM_TILE_Y = GRID_ORIGIN_Y / TILE;
-/** 院里的门垫（农舍门前）。踩上去进屋。放第 10 行：再往下会被底部 HUD 挡住 */
-const DOOR_YARD = { x: 17, y: 10 };
+/** 屋门前门垫（院子顶部中央、我的农舍正下方）。踩上去进屋 */
+const DOOR_YARD = { x: 10, y: 1 };
 /** 屋内的门口（北墙缺口）。踩出去到院子 */
 const DOOR_ROOM = { x: 10, y: 17 };
 
@@ -76,7 +76,7 @@ const DOORS: ReadonlyArray<{
 }> = [
   // 农舍门垫 ↔ 屋内
   { at: DOOR_YARD, to: { x: DOOR_ROOM.x, y: DOOR_ROOM.y + 1 }, face: 'up', msg: '回到屋里。再走上门槛就出去' },
-  { at: DOOR_ROOM, to: { x: DOOR_YARD.x, y: DOOR_YARD.y - 1 }, face: 'down', msg: '来到院子里。地块就在眼前' },
+  { at: DOOR_ROOM, to: { x: DOOR_YARD.x, y: DOOR_YARD.y + 1 }, face: 'down', msg: '来到院子里。地块就在眼前' },
   // 院西南角村口牌 ↔ 邻居村
   { at: { x: 2, y: 11 }, to: { x: 9, y: 31 }, face: 'down', msg: '走到村里了。邻居们都在各自门口' },
   { at: { x: 9, y: 30 }, to: { x: 3, y: 11 }, face: 'up', msg: '回到自家院子' },
@@ -97,11 +97,13 @@ const NPC_SPOTS: ReadonlyArray<{ npcId: string; x: number; y: number }> = [
   { npcId: 'N03', x: 14, y: 31 }, // 小满（情感型：卖鱼饵）
 ];
 
-/** 可走区域（世界格，含边界）。院子 / 屋内 / 村里 / 河岸 */
-const YARD_RECT = { x1: 2, y1: 2, x2: 17, y2: 12 };
+/** 可走区域（世界格，含边界）。院子放宽到贴近界面边缘；门口三格单列 */
+const YARD_RECT = { x1: 1, y1: 2, x2: 18, y2: 12 };
 const ROOM_RECT = { x1: 5, y1: 18, x2: 14, y2: 24 };
 const VILLAGE_RECT = { x1: 2, y1: 30, x2: 17, y2: 39 };
 const RIVERBANK_RECT = { x1: 2, y1: 44, x2: 17, y2: 49 };
+/** 屋门前走廊（标题与农田之间的一行，只开门附近三格） */
+const PORCH_RECT = { x1: 9, y1: 1, x2: 11, y2: 1 };
 /** 河面（不可走，但可点击钓鱼） */
 const WATER_RECT = { x1: 3, y1: 50, x2: 16, y2: 53 };
 
@@ -357,11 +359,7 @@ export class FarmScene extends Phaser.Scene {
       color: '#e8f5e9',
     }).setDepth(1);
 
-    addText(this, ORIGIN_X + 96, TITLE_Y + 38, '方向键 / WASD 移动 · 点击地块操作 · Space 操作当前格 · E 找货郎 · 数字键换工具', {
-      fontFamily: FONT_FAMILY,
-      fontSize: '11px',
-      color: '#9ccc9c',
-    }).setDepth(1);
+    // 操作说明挪到农田外框下方（目标提示旁）—— 顶部横带留给「家」
   }
 
   /**
@@ -445,15 +443,26 @@ export class FarmScene extends Phaser.Scene {
       color: '#e8dcc0',
     }).setOrigin(0.5, 0).setDepth(DEPTH_SCENERY + 1);
 
-    // 院里的门垫：农舍门前（世界第 17 列、第 10 行，与 DOOR_YARD 对应）
+    // 院里的门垫：自家屋门前（世界第 10 列、第 1 行，与 DOOR_YARD 对应——
+    // 屋子已挪到院子顶部中央，门垫就在其正下方、农田外框之上）
     g.fillStyle(0x7a5a38, 0.9);
-    g.fillRect(818, 482, 44, 44);
+    g.fillRect(486, 54, 36, 36);
     g.fillStyle(0xc9a54a, 0.85);
-    g.fillRect(824, 488, 32, 32);
-    addText(this, 840, 456, '家', {
+    g.fillRect(491, 59, 26, 26);
+    addText(this, 540, 56, '家', {
       fontFamily: FONT_FAMILY,
       fontSize: '12px',
       color: '#5b3d26',
+    }).setOrigin(0, 0).setDepth(DEPTH_SCENERY + 1);
+
+    // 村口路牌：院子西南角（世界第 2 列、第 11 行，与 DOORS 的传送点对应）——
+    // 此前只画了村/河侧的牌子，院子这侧漏了，玩家根本找不到进村的入口
+    const signKey = makeSignTexture(this);
+    this.add.image(120, 570, signKey).setOrigin(0.5, 1).setDepth(DEPTH_SCENERY);
+    addText(this, 120, 512, '村口', {
+      fontFamily: FONT_FAMILY,
+      fontSize: '11px',
+      color: '#e8dcc0',
     }).setOrigin(0.5, 0).setDepth(DEPTH_SCENERY + 1);
   }
 
@@ -604,7 +613,12 @@ export class FarmScene extends Phaser.Scene {
       .image(58, bottom, keys.tree)
       .setOrigin(0.5, 1)
       .setDepth(DEPTH_SCENERY);
-    this.add.image(868, bottom, keys.house).setOrigin(0.5, 1).setDepth(DEPTH_SCENERY);
+    // 我的家：院子顶部中央（用户要求），略缩小以嵌进标题与农田之间的横带
+    this.add
+      .image(VIEW_WIDTH / 2, GRID_ORIGIN_Y + 22, keys.house)
+      .setOrigin(0.5, 1)
+      .setScale(0.72)
+      .setDepth(DEPTH_SCENERY);
 
     this.applyTreeTint();
   }
@@ -774,6 +788,12 @@ export class FarmScene extends Phaser.Scene {
         this.cropSprites[row][col] = crop;
       }
     }
+
+    // 农田外框：未锄的地与草地融为一体后，「哪里能种」变得不可读 ——
+    // 一个浅木色边框把可耕区明确圈出来，草地与农田的边界一眼可辨
+    const frame = this.add.graphics().setDepth(DEPTH_SOIL - 0.5);
+    frame.lineStyle(2, 0x5b4632, 0.85);
+    frame.strokeRect(ORIGIN_X - 4, GRID_ORIGIN_Y - 4, GRID_W + 8, farm.height * TILE + 8);
   }
 
   /**
@@ -1129,12 +1149,14 @@ export class FarmScene extends Phaser.Scene {
   // 大地图：可走判定、传送与坐标换算
   // -------------------------------------------------------------------------
 
-  /** 院子（含农田四周一圈）、屋内、村里、河岸可走；门格单独放行 */
+  /** 院子（放宽到贴近界面边缘）、门口走廊、屋内、村里、河岸可走；门格单独放行 */
   private walkable(x: number, y: number): boolean {
     const inRect = (r: { x1: number; y1: number; x2: number; y2: number }) =>
       x >= r.x1 && x <= r.x2 && y >= r.y1 && y <= r.y2;
     if (DOORS.some((d) => d.at.x === x && d.at.y === y)) return true;
-    return inRect(YARD_RECT) || inRect(ROOM_RECT) || inRect(VILLAGE_RECT) || inRect(RIVERBANK_RECT);
+    return (
+      inRect(YARD_RECT) || inRect(ROOM_RECT) || inRect(VILLAGE_RECT) || inRect(RIVERBANK_RECT) || inRect(PORCH_RECT)
+    );
   }
 
   /** 直接把角色放到某个世界格（传送 / 重开 / 读档后落位），并对准相机 */
@@ -1195,12 +1217,15 @@ export class FarmScene extends Phaser.Scene {
   }
 
   private updateCursor(): void {
-    // 光标跟着角色走：在农田里就是脚下格，在田埂上就是面前格，
-    // 在屋里则收进角色脚下（它只是个视觉提示，屋里没有可操作的格子）
-    const cell = this.farmCellUnderPlayer() ?? this.farmCellFacing();
-    const x = cell ? this.cellX(cell.col) : this.player.x;
-    const y = cell ? this.cellY(cell.row) : this.player.y;
-    this.cursor.setPosition(x, y);
+    // 光标只在「玩家站在农田格上」时显示该格 —— 此前「田埂上显示面前格」的
+    // 设计让人和框看起来各在一处（试玩反馈）。非农田区域光标直接隐藏。
+    const cell = this.farmCellUnderPlayer();
+    if (!cell) {
+      this.cursor.setVisible(false);
+      return;
+    }
+    this.cursor.setVisible(true);
+    this.cursor.setPosition(this.cellX(cell.col), this.cellY(cell.row));
     // 未选到种子时把光标描边转成警示色，让「没有种子」这件事在场景里可见
     const noSeed = hotbar.selectedSeedItemId === null;
     this.cursor.setStrokeStyle(2, noSeed ? 0xff8a65 : COLOR_CURSOR, noSeed ? 0.65 : 0.9);
