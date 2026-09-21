@@ -44,6 +44,8 @@ export interface SaveGame {
   };
   /** 角色的世界格坐标。旧存档无此字段，缺省回出生点（屋内） */
   player?: { x: number; y: number };
+  /** 水车是否已修（终局条件之三的真实形态）。旧存档缺省视为未修 */
+  waterwheel?: boolean;
 }
 
 /** 一次存档所需的全部数据，由场景层从各系统汇总 */
@@ -165,5 +167,6 @@ function validateSave(parsed: unknown): SaveGame | null {
       typeof s.player.y === 'number'
         ? { x: s.player.x, y: s.player.y }
         : undefined,
+    waterwheel: s.waterwheel === true ? true : undefined,
   };
 }

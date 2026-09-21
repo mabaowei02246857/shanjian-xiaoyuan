@@ -2,8 +2,9 @@ import Phaser from 'phaser';
 
 import { bus } from '../bus';
 import { FONT_FAMILY, VIEW_HEIGHT, VIEW_WIDTH } from '../config';
-import { relation } from '../context';
+import { buyBait, flags, relation, repairWaterwheel, sellAllProduce } from '../context';
 import { lineOf } from '../data/lines';
+import { BAIT_BUY_QTY, NPC_SERVICES } from '../data/services';
 import { requireNpc } from '../data/npcs';
 import { addText, applyRenderScale } from './renderScale';
 
@@ -66,6 +67,7 @@ export class DialogueScene extends Phaser.Scene {
 
     this.createHeader(npc.name, npc.role, result.stageName);
     this.createBody(lineOf(this.npcId, result.to));
+    this.createFooter();
 
     // 只有在真的跨阶段时才提示 —— 阶段内的点数是玩家不该看见的东西
     if (result.leveledUp) {
@@ -136,6 +138,77 @@ export class DialogueScene extends Phaser.Scene {
       wordWrap: { width: PANEL.w - 96 },
       lineSpacing: 8,
     });
+  }
+
+  /**
+   * 面板底栏：邻居服务按钮（左）+ 关闭按钮（右）。
+   *
+   * 「到邻居家里，通过货币交易邻居可以帮助我做一些事」—— 服务按邻居定位分工
+   * （data/services.ts）：陈伯修水车、阿云代卖、小满卖鱼饵。行为在编排层
+   * （session），这里只发按钮、执行并把结果显示在面板内。
+   */
+  private createFooter(): void {
+    // 服务执行的结果反馈，显示在按钮上方（面板内即时可见）
+    let resultText: Phaser.GameObjects.Text | null = null;
+
+    const services = NPC_SERVICES[this.npcId] ?? [];
+    services.forEach((svc, i) => {
+      const w = 196;
+      const x = PANEL.x + 24 + i * (w + 12);
+      const y = PANEL.y + PANEL.h - 30;
+
+      // 水车修好后按钮变成「已完成」的静态标识，避免重复委托总吃闭门羹
+      const done = svc.id === 'repair-waterwheel' && flags.waterwheel;
+      const label = done
+        ? '水车已修好'
+        : svc.price > 0
+          ? `${svc.label}（${svc.price} 文）`
+          : svc.label;
+
+      const rect = this.add.rectangle(x + w / 2, y, w, 34, COLOR_ROW, 0.98);
+      rect.setStrokeStyle(1, done ? 0x6a8a4a : COLOR_STROKE, 0.9);
+      rect.setInteractive({ useHandCursor: !done });
+      rect.on('pointerdown', () => {
+        if (done) return;
+        const r = this.runService(svc.id);
+        if (resultText) resultText.setText(r);
+        bus.emit('ui:message', { text: r, kind: 'info' });
+      });
+
+      addText(this, x + w / 2, y, label, {
+        fontFamily: FONT_FAMILY,
+        fontSize: '12px',
+        color: done ? '#a5d6a7' : '#dfeedd',
+      }).setOrigin(0.5, 0.5);
+    });
+
+    resultText = addText(this, PANEL.x + 24, PANEL.y + PANEL.h - 58, '', {
+      fontFamily: FONT_FAMILY,
+      fontSize: '12px',
+      color: '#ffd54f',
+    });
+
+    this.createCloseButton();
+  }
+
+  /** 执行一项服务，返回可直接展示的结果文案 */
+  private runService(id: 'sell-all' | 'repair-waterwheel' | 'buy-bait'): string {
+    switch (id) {
+      case 'sell-all': {
+        const r = sellAllProduce();
+        return r.count > 0
+          ? `阿云帮你把 ${r.count} 件收成卖了，入账 ${r.total} 文`
+          : '背包里没有收成可卖';
+      }
+      case 'repair-waterwheel': {
+        const r = repairWaterwheel();
+        return r.ok ? '水车修好了！以后每天它自己浇地' : (r.reason ?? '没能修水车');
+      }
+      case 'buy-bait': {
+        const r = buyBait(BAIT_BUY_QTY);
+        return r.ok ? '从小满那儿买到了一包鱼饵' : (r.reason ?? '没能买到鱼饵');
+      }
+    }
   }
 
   private createCloseButton(): void {

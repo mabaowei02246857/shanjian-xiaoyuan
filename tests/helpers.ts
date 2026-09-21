@@ -1,4 +1,5 @@
 import { EventBus } from '../src/bus';
+import { flags } from '../src/session';
 import { AnalyticsSystem } from '../src/systems/analyticsSystem';
 import { EconomySystem } from '../src/systems/economySystem';
 import { FarmSystem } from '../src/systems/farmSystem';
@@ -22,6 +23,10 @@ import type { EventName, GameEventMap } from '../src/types/events';
 export function makeWorld() {
   const store = createMemoryStore();
   const bus = new EventBus();
+
+  // flags 是 session 的模块级单例（测试进程内共享），每个测试世界都要归零，
+  // 否则「上一个测试修了水车」会泄漏到下一个测试
+  flags.waterwheel = false;
 
   const time = new TimeSystem(bus);
   const inventory = new InventorySystem(bus);

@@ -118,6 +118,9 @@ export interface GameEventMap {
   /** 清除杂物（杂草/石块）成功 */
   'debris:cleared': { x: number; y: number; kind: 'weed' | 'rock' };
 
+  /** 水车修好（陈伯的服务完成）—— 河边的水车画面与每日自动浇水由此开启 */
+  'waterwheel:repaired': Record<string, never>;
+
   /**
    * 把角色传送到指定格子 —— **仅供端到端测试使用**。
    *
@@ -126,6 +129,8 @@ export interface GameEventMap {
    * 玩家正常游玩永远不会触发这个事件。
    */
   'debug:teleport': { col: number; row: number };
+  /** 传送的扩展版：直接落位到任意世界格（跳过农田格换算）。同样仅测试使用 */
+  'debug:warp': { x: number; y: number };
   /**
    * 玩家与邻居互动（点击场景里站着的 NPC）。
    *

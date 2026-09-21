@@ -7,14 +7,14 @@
  *     并把「单个节气稳定耕种 8 格的收益不足以跨过 500 文门槛」作为调参依据。
  */
 
-/** 物品类别：种子（买入）与收成（卖出） */
-export type ItemKind = 'seed' | 'produce';
+/** 物品类别：种子（买入）、收成（卖出）、鱼饵（钓鱼的消耗品，买入） */
+export type ItemKind = 'seed' | 'produce' | 'bait';
 
 export interface ItemConfig {
-  /** 物品编号，形如 seed:C01 / produce:C01 */
+  /** 物品编号，形如 seed:C01 / produce:C01 / bait:bait */
   id: string;
   kind: ItemKind;
-  /** 所属作物编号 */
+  /** 所属作物编号；非作物物品（鱼饵、鱼）用自定名 */
   cropId: string;
   /** 显示名 */
   name: string;
@@ -28,6 +28,12 @@ export const seedId = (cropId: string): string => `seed:${cropId}`;
 /** 由作物编号构造收成物品编号 */
 export const produceId = (cropId: string): string => `produce:${cropId}`;
 
+/** 鱼饵物品编号（钓鱼的消耗品，向小满购买） */
+export const BAIT_ID = 'bait:bait';
+
+/** 鱼的物品编号（钓鱼的产出，可卖给货郎） */
+export const FISH_ID = 'produce:fish';
+
 function seed(cropId: string, name: string, price: number): ItemConfig {
   return { id: seedId(cropId), kind: 'seed', cropId, name: `${name}种子`, price };
 }
@@ -37,10 +43,10 @@ function produce(cropId: string, name: string, price: number): ItemConfig {
 }
 
 /**
- * 全部物品。每条作物对应「种子」与「收成」两件物品。
+ * 作物物品。每条作物对应「种子」与「收成」两件物品。
  * 种子价定在售价的约 30%，使单茬净收益为正但不宽裕 —— 给 4.6 调参留出空间。
  */
-export const ITEMS: readonly ItemConfig[] = [
+const ITEM_LIST: readonly ItemConfig[] = [
   seed('C01', '黄瓜', 4),
   seed('C02', '番茄', 6),
   seed('C03', '黄豆', 5),
@@ -67,6 +73,17 @@ export const ITEMS: readonly ItemConfig[] = [
   produce('C11', '萝卜', 18),
   produce('C12', '白菜', 22),
 ];
+
+/** 非作物物品（鱼饵 / 鱼）。与 ITEMS 分开列，避免和「每作物一对」的惯例混淆 */
+const MISC_ITEMS: readonly ItemConfig[] = [
+  // 鱼饵：钓鱼的消耗品，向小满买（5 文）。不可卖出（收成才卖）
+  { id: BAIT_ID, kind: 'bait', cropId: 'bait', name: '鱼饵', price: 5 },
+  // 鲜鱼：钓鱼的产出，货郎按牌价收 —— 种田之外的第二条收入线
+  { id: FISH_ID, kind: 'produce', cropId: 'fish', name: '鲜鱼', price: 12 },
+];
+
+/** 全部物品（作物对 + 鱼饵/鱼）。 */
+export const ITEMS: readonly ItemConfig[] = [...ITEM_LIST, ...MISC_ITEMS];
 
 /** 按编号索引 */
 export const ITEM_BY_ID: ReadonlyMap<string, ItemConfig> = new Map(ITEMS.map((i) => [i.id, i]));

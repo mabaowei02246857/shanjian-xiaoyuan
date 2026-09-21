@@ -1,14 +1,17 @@
 import { describe, expect, it } from 'vitest';
 
 import { CROPS } from '../src/data/crops';
-import { seedId } from '../src/data/items';
+import { BAIT_ID, produceId, seedId } from '../src/data/items';
 import { INITIAL_MONEY } from '../src/config';
 import {
   STARTER_SEED_COUNT,
   advanceOneDay,
+  buyBait,
   loadOrStartNew,
+  repairWaterwheel,
   restartGame,
   saveNow,
+  sellAllProduce,
   startNewGame,
   takeSnapshot,
 } from '../src/session';
@@ -316,5 +319,86 @@ describe('advanceOneDay —— 推进一日（按钮与快捷键共用这一份�
     expect(w.time.currentDay).toBe(TOTAL_DAYS);
     expect(isFinalDay(w.time.currentDay)).toBe(true);
     expect(advanceOneDay(w.world).ok).toBe(false);
+  });
+});
+
+describe('邻居服务 —— 代卖 / 修水车 / 鱼饵', () => {
+  it('托阿云代卖：清仓全部收成入账，背包清空', () => {
+    const w = makeWorld();
+    w.inventory.add(produceId('C01'), 3);
+    w.inventory.add(produceId('C12'), 2);
+    const moneyBefore = w.economy.money;
+
+    const r = sellAllProduce(w.world);
+    expect(r.count).toBe(5);
+    // 价格按牌价：3×12 + 2×22 = 80
+    expect(r.total).toBe(80);
+    expect(w.economy.money).toBe(moneyBefore + 80);
+    expect(w.inventory.produceTotal()).toBe(0);
+  });
+
+  it('没有收成时代卖返回 0，不报错', () => {
+    const w = makeWorld();
+    const r = sellAllProduce(w.world);
+    expect(r.count).toBe(0);
+    expect(r.total).toBe(0);
+  });
+
+  it('修水车：扣 500 文、点亮旗帜并开启自动浇水；重复委托被拒', () => {
+    const w = makeWorld();
+    w.economy.load({ money: 600 });
+
+    const r = repairWaterwheel(w.world);
+    expect(r.ok).toBe(true);
+    expect(w.economy.money).toBe(100);
+    expect(w.farm.autoWater).toBe(true);
+
+    // 快照应带上水车状态
+    const snap = takeSnapshot(w.world);
+    expect(snap.waterwheel).toBe(true);
+
+    // 再修一次：拒绝
+    expect(repairWaterwheel(w.world).ok).toBe(false);
+  });
+
+  it('钱不够修水车 → 拒绝且状态不变', () => {
+    const w = makeWorld();
+    const r = repairWaterwheel(w.world);
+    expect(r.ok).toBe(false);
+    expect(w.farm.autoWater).toBe(false);
+    expect(takeSnapshot(w.world).waterwheel).toBe(false);
+  });
+
+  it('水车修好后，时间推进时自动浇灌所有已播种地块', () => {
+    const w = makeWorld();
+    w.farm.autoWater = true;
+    w.inventory.add(seedId('C03'), 2);
+    // 种两块地（每格点两次：锄地 → 播种；万能方式：不传 tool）
+    w.farm.act(0, 0, { seedItemId: seedId('C03') });
+    w.farm.act(0, 0, { seedItemId: seedId('C03') });
+    w.farm.act(1, 0, { seedItemId: seedId('C03') });
+    w.farm.act(1, 0, { seedItemId: seedId('C03') });
+    // 先手动浇第一块
+    w.farm.act(0, 0, { seedItemId: null, tool: 'can' });
+
+    const watered = collect(w.bus, 'crop:watered');
+    w.time.advanceDayManually();
+
+    // 推进后水车把没浇过的 (1,0) 补浇了；(0,0) 已浇过不重复
+    const auto = watered.filter((p) => p.day === w.time.currentDay && p.x === 1);
+    expect(auto.length).toBe(1);
+    expect(w.farm.plotAt(1, 0).wateredDays).toContain(w.time.currentDay);
+  });
+
+  it('买鱼饵：扣钱入包；钱不够或背包满则拒绝', () => {
+    const w = makeWorld();
+    w.economy.load({ money: 10 });
+    expect(buyBait(w.world).ok).toBe(true);
+    expect(w.inventory.countOf(BAIT_ID)).toBe(1);
+    expect(w.economy.money).toBe(5);
+
+    // 再买 1 包正好花光
+    expect(buyBait(w.world).ok).toBe(true);
+    expect(buyBait(w.world).ok).toBe(false);
   });
 });

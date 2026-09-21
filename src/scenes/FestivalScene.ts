@@ -2,7 +2,7 @@ import Phaser from 'phaser';
 
 import { bus } from '../bus';
 import { FONT_FAMILY, VIEW_HEIGHT, VIEW_WIDTH } from '../config';
-import { economy, inventory, relation } from '../context';
+import { flags, inventory, relation } from '../context';
 import { NPCS } from '../data/npcs';
 import { judgeFestival } from '../systems/festivalSystem';
 import { addText, applyRenderScale } from './renderScale';
@@ -39,7 +39,7 @@ export class FestivalScene extends Phaser.Scene {
       .setOrigin(0.5);
     panel.setStrokeStyle(2, 0x8a6a45, 0.9);
 
-    const result = judgeFestival(inventory, relation, economy, NPCS.map((n) => n.id));
+    const result = judgeFestival(inventory, relation, flags.waterwheel, NPCS.map((n) => n.id));
 
     // 标题
     addText(this, cx, cy - PANEL.h / 2 + 40, '秋分 · 丰收宴', {

@@ -10,12 +10,16 @@ import { createDefaultStore } from './systems/storage';
 import { TimeSystem } from './systems/timeSystem';
 import {
   advanceOneDay as sessionAdvanceOneDay,
+  buyBait as sessionBuyBait,
   loadOrStartNew as sessionLoadOrStartNew,
+  repairWaterwheel as sessionRepairWaterwheel,
   restartGame as sessionRestartGame,
   saveNow as sessionSaveNow,
+  sellAllProduce as sessionSellAllProduce,
   startNewGame as sessionStartNewGame,
   takeSnapshot,
 } from './session';
+import { flags } from './session';
 import type { GameWorld } from './session';
 
 /**
@@ -60,7 +64,7 @@ bus.on('inventory:changed', () => hotbar.ensureValid(inventory));
 /** 全局唯一的系统集合 */
 const world: GameWorld = { bus, time, inventory, economy, relation, hotbar, farm, save, analytics };
 
-export { analytics, bus, economy, farm, hotbar, inventory, relation, save, store, time, world };
+export { analytics, bus, economy, farm, flags, hotbar, inventory, relation, save, store, time, world };
 
 /** 开始新的一局（发放初始种子） */
 export const startNewGame = (): void => sessionStartNewGame(world);
@@ -76,6 +80,15 @@ export const advanceOneDay = (): { ok: boolean; day: number } => sessionAdvanceO
 
 /** 清档并重开 */
 export const restartGame = (): void => sessionRestartGame(world);
+
+/** 邻居服务：托阿云代卖全部收成 */
+export const sellAllProduce = () => sessionSellAllProduce(world);
+
+/** 邻居服务：请陈伯修水车（终局条件之三） */
+export const repairWaterwheel = () => sessionRepairWaterwheel(world);
+
+/** 邻居服务：向小满买鱼饵 */
+export const buyBait = (qty = 1) => sessionBuyBait(world, qty);
 
 /** 当前状态的可存档快照（供调试面板与导出使用） */
 export const snapshot = () => takeSnapshot(world);

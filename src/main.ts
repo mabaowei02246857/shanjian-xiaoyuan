@@ -2,7 +2,8 @@ import Phaser from 'phaser';
 
 import './style.css';
 import { GRID_ORIGIN_Y, RENDER_SCALE, TILE, VIEW_HEIGHT, VIEW_WIDTH } from './config';
-import { bus, economy, farm, time } from './context';
+import { bus, economy, farm, inventory, time } from './context';
+import { BAIT_ID, FISH_ID } from './data/items';
 import type { ToolId } from './data/tools';
 import { BOTTOM_BAR_LAYOUT } from './scenes/bottomBarLayout';
 import { DialogueScene } from './scenes/DialogueScene';
@@ -36,7 +37,7 @@ const config: Phaser.Types.Core.GameConfig = {
   scene: [FarmScene, UIScene, SfxScene, ShopScene, DialogueScene, FestivalScene],
 };
 
-new Phaser.Game(config);
+const game = new Phaser.Game(config);
 
 /**
  * 供自动化测试读取的布局钩子（scripts/smoke.mjs 使用）。
@@ -68,5 +69,20 @@ new Phaser.Game(config);
     teleport: (col: number, row: number) => bus.emit('debug:teleport', { col, row }),
     // 切换手持农具：工具门槛上线后，测试必须先选对工具才能锄地/播种/浇水/收获
     tool: (id: string) => bus.emit('tool:changed', { tool: id as ToolId }),
+    // 大地图：任意世界格直传（村/河等农田格之外的区域测试用）
+    warp: (x: number, y: number) => bus.emit('debug:warp', { x, y }),
+    // 相机可视区（渲染时钳制过的实际矩形）—— 世界坐标点击换算以它为准
+    camera: () => {
+      const scene = game.scene.getScene('FarmScene') as unknown as {
+        cameras: { main: Phaser.Cameras.Scene2D.Camera & { worldView: Phaser.Geom.Rectangle } };
+      };
+      const view = scene.cameras.main.worldView;
+      return { x: view.x, y: view.y, w: view.width, h: view.height };
+    },
+    // 钓鱼线的只读计数
+    bait: () => inventory.countOf(BAIT_ID),
+    fish: () => inventory.countOf(FISH_ID),
+    // 直接触发一次邻居交谈（绕过点击命中），用于二分定位对话链路问题
+    interact: (npcId: string) => bus.emit('npc:interact', { npcId }),
   },
 };

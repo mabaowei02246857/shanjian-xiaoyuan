@@ -9,11 +9,13 @@ import {
   VIEW_WIDTH,
   WORLD_HEIGHT,
 } from '../config';
-import { advanceOneDay, economy, farm, hotbar, loadOrStartNew, saveNow, time } from '../context';
+import { advanceOneDay, economy, farm, hotbar, inventory, loadOrStartNew, saveNow, time } from '../context';
 import { CROP_BY_ID } from '../data/crops';
-import type { ToolId } from '../data/tools';
+import { BAIT_ID, FISH_ID } from '../data/items';
+import { FISHING_TOOL, type ToolId } from '../data/tools';
 import type { SeasonColors } from '../data/seasons';
 import { SEASONS } from '../data/seasons';
+import { flags } from '../session';
 import { getStage } from '../systems/cropSystem';
 import { DEBRIS_REWARD } from '../systems/farmSystem';
 import { PLAYER_SPAWN, playerPos } from '../session';
@@ -23,11 +25,15 @@ import {
   makeCropTextures,
   makeFarmerTextures,
   makeGrassTexture,
+  makeHouseVariant,
   makeNpcTextures,
   makeRockTexture,
   makeSceneryTextures,
+  makeSignTexture,
   makeSoilTexture,
   makeToolTextures,
+  makeWaterTexture,
+  makeWaterwheelTexture,
   makeWeedTexture,
 } from './art';
 import { addText, applyRenderScale } from './renderScale';
@@ -55,6 +61,50 @@ const DOOR_YARD = { x: 17, y: 10 };
 /** 屋内的门口（北墙缺口）。踩出去到院子 */
 const DOOR_ROOM = { x: 10, y: 17 };
 
+/**
+ * 大地图的门与路牌（踩上即传送）。
+ *
+ * 邻居村上线后地图从两区变四区，传送点改用一张表驱动 ——
+ * 每条目是「踩在哪 → 送到哪、面朝哪、说什么」。到点多刻意**不在**门格上，
+ * 否则落地即在门上，转身就会立刻被送回（出门即回的判定环）。
+ */
+const DOORS: ReadonlyArray<{
+  at: { x: number; y: number };
+  to: { x: number; y: number };
+  face: 'up' | 'down' | 'left' | 'right';
+  msg: string;
+}> = [
+  // 农舍门垫 ↔ 屋内
+  { at: DOOR_YARD, to: { x: DOOR_ROOM.x, y: DOOR_ROOM.y + 1 }, face: 'up', msg: '回到屋里。再走上门槛就出去' },
+  { at: DOOR_ROOM, to: { x: DOOR_YARD.x, y: DOOR_YARD.y - 1 }, face: 'down', msg: '来到院子里。地块就在眼前' },
+  // 院西南角村口牌 ↔ 邻居村
+  { at: { x: 2, y: 11 }, to: { x: 9, y: 31 }, face: 'down', msg: '走到村里了。邻居们都在各自门口' },
+  { at: { x: 9, y: 30 }, to: { x: 3, y: 11 }, face: 'up', msg: '回到自家院子' },
+  // 村东侧小路 ↔ 河边
+  { at: { x: 17, y: 39 }, to: { x: 9, y: 45 }, face: 'down', msg: '来到河边。带上鱼竿和鱼饵' },
+  { at: { x: 2, y: 45 }, to: { x: 16, y: 39 }, face: 'left', msg: '回到村里' },
+];
+
+/**
+ * 三位邻居在村里的站位：各自的家门口（世界格）。
+ *
+ * 邻居从「我的农田里」搬进了他们自己的村子 —— 玩家要**专程走访**才能聊上话，
+ * 「关系」从顺手点一下变成了有来往成本的社交；服务交易也顺势落在他们家门口。
+ */
+const NPC_SPOTS: ReadonlyArray<{ npcId: string; x: number; y: number }> = [
+  { npcId: 'N01', x: 4, y: 31 }, // 陈伯（功能型：修水车）
+  { npcId: 'N02', x: 10, y: 31 }, // 阿云（经济型：代卖收成）
+  { npcId: 'N03', x: 14, y: 31 }, // 小满（情感型：卖鱼饵）
+];
+
+/** 可走区域（世界格，含边界）。院子 / 屋内 / 村里 / 河岸 */
+const YARD_RECT = { x1: 2, y1: 2, x2: 17, y2: 12 };
+const ROOM_RECT = { x1: 5, y1: 18, x2: 14, y2: 24 };
+const VILLAGE_RECT = { x1: 2, y1: 30, x2: 17, y2: 39 };
+const RIVERBANK_RECT = { x1: 2, y1: 44, x2: 17, y2: 49 };
+/** 河面（不可走，但可点击钓鱼） */
+const WATER_RECT = { x1: 3, y1: 50, x2: 16, y2: 53 };
+
 // 光标色。角色与作物的配色统一在 art.ts 的 PALETTE 里，
 // 那里也说明了「作物状态色不随节气变」的理由。
 const COLOR_CURSOR = 0xffd54f;
@@ -67,19 +117,6 @@ const DEPTH_CROP = 2;
 const DEPTH_CURSOR = 5;
 const DEPTH_NPC = 8;
 const DEPTH_PLAYER = 10;
-
-/**
- * 三位邻居在农田里的站位。
- *
- * 都放在最后一行 —— 视觉上他们像站在田埂上看你干活，
- * 而不是插在田中间挡住能种的地。占用三个格子是可接受的代价：
- * 玩家点这三个格子是与他们说话，而不是锄地。
- */
-const NPC_SPOTS: ReadonlyArray<{ npcId: string; col: number; row: number }> = [
-  { npcId: 'N01', col: 1, row: 8 }, // 陈伯
-  { npcId: 'N03', col: 7, row: 8 }, // 小满
-  { npcId: 'N02', col: 12, row: 8 }, // 阿云
-];
 
 /**
  * 树木随节气变化的染色值（tint 是乘法，所以白色 = 原色）。
@@ -131,6 +168,8 @@ export class FarmScene extends Phaser.Scene {
   private readonly npcAt = new Map<string, string>();
   /** 左侧那棵树：换季时会染黄，所以需要留引用 */
   private sceneryTree!: Phaser.GameObjects.Image;
+  /** 河里的水车（修好后出现并转动） */
+  private waterwheelSprite?: Phaser.GameObjects.Image;
 
   /** 角色所在的世界格（一格 = TILE 像素）。院子与屋内共用这张大地图 */
   private tx = 0;
@@ -190,6 +229,8 @@ export class FarmScene extends Phaser.Scene {
     this.createScenery();
     this.createGround();
     this.createRoom();
+    this.createVillage();
+    this.createRiver();
     this.createGrid();
     this.createDebris();
     this.createNpcs();
@@ -197,11 +238,10 @@ export class FarmScene extends Phaser.Scene {
     this.createPlayer();
     this.bindInput();
 
-    // 大地图：相机限定在世界范围内、跟随角色滚动。
-    // 相机跟随 + 角色在世界里的位置，让「出门」表现为镜头平滑滚过院子，
-    // 而不是一次场景切换 —— 世界感由此而来。
+    // 大地图：相机限定在世界范围内、每帧手动跟随角色（见 followPlayer）。
+    // 不用 Phaser 的 startFollow —— 它的 lerp 中间值会越界且单位含混
+    // （camera.width 是画布宽而非视野宽），表现为「画面正常但点击整体偏移」。
     this.cameras.main.setBounds(0, 0, VIEW_WIDTH, WORLD_HEIGHT);
-    this.cameras.main.startFollow(this.player, true, 0.15, 0.15);
     this.snapCamera();
 
     // UIScene 与主场景并行运行，使 HUD 不随摄像机滚动（立项文档 5.2）
@@ -277,6 +317,8 @@ export class FarmScene extends Phaser.Scene {
     // 注意 tick 必须放在移动处理之前、且不因 moving 提前 return 而跳过，
     // 否则玩家按住方向键移动时，自动计时会暂停。
     time.tick(delta);
+    // 相机每帧跟随角色（不用 Phaser startFollow 的理由见 followPlayer 注释）
+    this.followPlayer();
 
     if (this.moving) return;
 
@@ -415,6 +457,145 @@ export class FarmScene extends Phaser.Scene {
     }).setOrigin(0.5, 0).setDepth(DEPTH_SCENERY + 1);
   }
 
+  /**
+   * 邻居村（世界第三区）：三座小屋 + 一条贯穿南北的土路。
+   *
+   * 邻居聚居在一个村而不是散在玩家的田里 —— 「专程走访」让社交有了来往成本，
+   * 服务交易（修水车/代卖/鱼饵）也自然落在各家门口。
+   * 小屋只画在可走区上方（行 28..30），玩家不会走到屋子里穿帮；
+   * 门垫是装饰，真正的交互是点击门口的邻居。
+   */
+  private createVillage(): void {
+    const g = this.add.graphics().setDepth(DEPTH_SCENERY);
+    const signKey = makeSignTexture(this);
+
+    // 贯穿南北的土路（连接村口与河边的视觉线索）
+    g.fillStyle(0xa58a5e, 0.55);
+    g.fillRect(432, 1344, 48, 672);
+
+    // 三座小屋：同一结构、不同主色 —— 靠颜色认出「这是谁家」
+    this.add.image(216, 1452, makeHouseVariant(this, 'n01', 0x8d5a3e, 0x6d4230, 0xd9c9a3)).setOrigin(0.5, 1).setDepth(DEPTH_SCENERY);
+    this.add.image(504, 1452, makeHouseVariant(this, 'n02', 0x4e6b58, 0x3a5244, 0xcfd8c2)).setOrigin(0.5, 1).setDepth(DEPTH_SCENERY);
+    this.add.image(744, 1452, makeHouseVariant(this, 'n03', 0xa45252, 0x833f3f, 0xe3d2b8)).setOrigin(0.5, 1).setDepth(DEPTH_SCENERY);
+
+    // 各家门口的迎客垫（装饰；交互本体是门口的邻居）
+    for (const spot of NPC_SPOTS) {
+      g.fillStyle(0xc9a54a, 0.7);
+      g.fillRect(spot.x * TILE + 8, (spot.y - 1) * TILE + 10, TILE - 16, TILE - 20);
+    }
+
+    // 村口（北）与河路（东）的路牌
+    this.add.image(456, 1488, signKey).setOrigin(0.5, 1).setDepth(DEPTH_SCENERY);
+    this.add.image(836, 1920, signKey).setOrigin(0.5, 1).setDepth(DEPTH_SCENERY);
+    addText(this, 456, 1446, '回院子', {
+      fontFamily: FONT_FAMILY,
+      fontSize: '10px',
+      color: '#5b3d26',
+    }).setOrigin(0.5, 0).setDepth(DEPTH_SCENERY + 1);
+    addText(this, 836, 1878, '河边', {
+      fontFamily: FONT_FAMILY,
+      fontSize: '10px',
+      color: '#5b3d26',
+    }).setOrigin(0.5, 0).setDepth(DEPTH_SCENERY + 1);
+  }
+
+  /**
+   * 河边（世界第四区）：上部草岸可走，下部河面 —— 种田之外的第二条收入线。
+   *
+   * 水面不可走但可点击：手持鱼竿、身边有鱼饵，点水面即垂钓。
+   * 水车立在河面西端 —— 修好前不存在，修好后缓缓转动（500 文买来的实物）。
+   */
+  private createRiver(): void {
+    const waterKey = makeWaterTexture(this);
+    const signKey = makeSignTexture(this);
+
+    // 河面：只铺水域（行 50 起）—— 岸上保持草地，否则整个区域看起来都是河
+    this.add
+      .tileSprite(VIEW_WIDTH / 2, (2400 + WORLD_HEIGHT) / 2, VIEW_WIDTH, WORLD_HEIGHT - 2400, waterKey)
+      .setDepth(DEPTH_SCENERY);
+
+    // 岸线：一圈浅色沙石描出「这里可以站」
+    const g = this.add.graphics().setDepth(DEPTH_SCENERY);
+    g.fillStyle(0xb5a37e, 0.7);
+    g.fillRect(96, 2352, 768, 10);
+
+    // 水面 hit 区：每格可点（钓鱼），透明
+    for (let y = WATER_RECT.y1; y <= WATER_RECT.y2; y += 1) {
+      for (let x = WATER_RECT.x1; x <= WATER_RECT.x2; x += 1) {
+        const hit = this.add
+          .rectangle(this.tileCenterX(x), this.tileCenterY(y), TILE - 2, TILE - 2, 0xffffff, 0.001)
+          .setDepth(DEPTH_CURSOR - 1);
+        hit.setInteractive({ useHandCursor: true });
+        hit.on('pointerdown', () => this.onWaterClicked(x, y));
+      }
+    }
+
+    // 回村路牌
+    this.add.image(120, 2208, signKey).setOrigin(0.5, 1).setDepth(DEPTH_SCENERY);
+    addText(this, 120, 2166, '回村', {
+      fontFamily: FONT_FAMILY,
+      fontSize: '10px',
+      color: '#5b3d26',
+    }).setOrigin(0.5, 0).setDepth(DEPTH_SCENERY + 1);
+
+    // 水车：修好后立在水面上缓缓转动 —— 花出去的 500 文的实物
+    if (flags.waterwheel) this.placeWaterwheel();
+
+    // 已修的话（读档直接进来的情形）也要开始转
+    this.unsubscribers.push(
+      bus.on('waterwheel:repaired', () => this.placeWaterwheel()),
+    );
+  }
+
+  /** 摆出水车并让它转起来（幂等：已摆过就不再摆） */
+  private placeWaterwheel(): void {
+    if (this.waterwheelSprite) return;
+    const wheel = this.add
+      .image(132, 2408, makeWaterwheelTexture(this))
+      .setDepth(DEPTH_CROP);
+    this.waterwheelSprite = wheel;
+    this.tweens.add({
+      targets: wheel,
+      angle: 360,
+      duration: 12000,
+      repeat: -1,
+    });
+  }
+
+  /**
+   * 钓鱼：站在岸上（距离 ≤1），手持鱼竿、消耗一包鱼饵点水面。
+   * 七成钓到鲜鱼（可卖 12 文），三成空手 —— 小随机让「下一竿」有盼头。
+   */
+  private onWaterClicked(wx: number, wy: number): void {
+    if (Math.abs(wx - this.tx) > 1 || Math.abs(wy - this.ty) > 1) {
+      bus.emit('ui:message', { text: '太远了，走近水面再抛竿', kind: 'warn' });
+      return;
+    }
+    if (this.tool !== FISHING_TOOL) {
+      bus.emit('ui:message', { text: '钓鱼要用鱼竿（按 6 切换）', kind: 'warn' });
+      return;
+    }
+    if (!inventory.has(BAIT_ID)) {
+      bus.emit('ui:message', { text: '没有鱼饵了 —— 去村里找小满买', kind: 'warn' });
+      return;
+    }
+
+    const taken = inventory.remove(BAIT_ID, 1);
+    if (!taken.ok) return;
+
+    this.showTool('rod');
+
+    if (Math.random() < 0.7) {
+      inventory.add(FISH_ID, 1);
+      this.floatTextAt(this.tileCenterX(wx), this.tileCenterY(wy) - 12, '钓到鲜鱼！', '#8ecae6');
+      bus.emit('ui:message', { text: '钓到一条鲜鱼，货郎按 12 文收', kind: 'success' });
+    } else {
+      this.floatTextAt(this.tileCenterX(wx), this.tileCenterY(wy) - 12, '鱼跑了…', '#b9bec4');
+      bus.emit('ui:message', { text: '鱼跑了 —— 再试一竿', kind: 'info' });
+    }
+    saveNow();
+  }
+
   private createScenery(): void {
     const keys = makeSceneryTextures(this);
     const bottom = GRID_ORIGIN_Y + farm.height * TILE;
@@ -434,17 +615,17 @@ export class FarmScene extends Phaser.Scene {
   }
 
   /**
-   * 把三位邻居放进场景。
+   * 把三位邻居放进村里的各自家门口。
    *
-   * 此前他们只存在于数据表与关系系统里 —— 玩家玩一整天也见不到一个人，
-   * 这是「像 demo 而不像游戏」的主要原因之一。
+   * 邻居搬出「我的农田」后，他们的格子不再属于农田网格 —— 点击命中
+   * 用独立的世界格 hit 区承载，距离检查也直接在世界格上做。
    */
   private createNpcs(): void {
     this.npcKeys = makeNpcTextures(this);
 
     for (const spot of NPC_SPOTS) {
-      const x = this.cellX(spot.col);
-      const y = this.cellY(spot.row);
+      const x = this.tileCenterX(spot.x);
+      const y = this.tileCenterY(spot.y);
 
       // 脚下的影子：让 NPC「站」在地上而不是浮在格子上方
       this.add.ellipse(x, y + 16, 22, 8, 0x000000, 0.16).setDepth(DEPTH_NPC - 0.5);
@@ -454,7 +635,19 @@ export class FarmScene extends Phaser.Scene {
         .setOrigin(0.5, 0.9)
         .setDepth(DEPTH_NPC);
 
-      this.npcAt.set(`${spot.col},${spot.row}`, spot.npcId);
+      // 世界格 hit 区：NPC 不在农田网格里，必须自带可点区域
+      const hit = this.add.rectangle(x, y, TILE - 2, TILE - 2, 0xffffff, 0.001);
+      hit.setDepth(DEPTH_NPC - 1);
+      hit.setInteractive({ useHandCursor: true });
+      hit.on('pointerdown', () => {
+        if (Math.abs(spot.x - this.tx) <= 1 && Math.abs(spot.y - this.ty) <= 1) {
+          bus.emit('npc:interact', { npcId: spot.npcId });
+        } else {
+          bus.emit('ui:message', { text: '太远了，走近再聊', kind: 'warn' });
+        }
+      });
+
+      this.npcAt.set(`${spot.x},${spot.y}`, spot.npcId);
     }
   }
 
@@ -473,23 +666,14 @@ export class FarmScene extends Phaser.Scene {
   }
 
   /**
-   * 点击一个格子的分流：站着邻居就聊天，否则按地块状态执行农事动作。
-   *
-   * 分流放在这里而不是给 NPC 单独挂 interactive —— 因为 NPC 精灵压在
-   * 地块矩形之上，两个都可点会让「点到谁」取决于深度与命中顺序，
-   * 那种行为很难预测。按格子坐标查表是确定的。
+   * 点击一个农田格的分流：杂物优先于农活。
+   * 邻居已搬进村里（世界格 hit 区在 createNpcs），这里只剩农田自己的事。
    */
   private onCellClicked(col: number, row: number): void {
-    // 距离检查对所有交互生效（聊天/清杂物/农活）——
+    // 距离检查对所有交互生效 ——
     // 「人到不了就做不了」是这一类游戏空间感的基础
     if (!this.isWithinReach(col, row)) {
       bus.emit('ui:message', { text: '太远了，走过去再操作', kind: 'warn' });
-      return;
-    }
-
-    const npcId = this.npcAt.get(`${col},${row}`);
-    if (npcId) {
-      bus.emit('npc:interact', { npcId });
       return;
     }
 
@@ -687,6 +871,9 @@ export class FarmScene extends Phaser.Scene {
         const row = Phaser.Math.Clamp(p.row, 0, farm.height - 1);
         this.setTile(FARM_TILE_X + col, FARM_TILE_Y + row, 'down');
       }),
+      bus.on('debug:warp', (p) => {
+        this.setTile(p.x, p.y, 'down');
+      }),
     );
   }
 
@@ -758,11 +945,14 @@ export class FarmScene extends Phaser.Scene {
   /**
    * 飘字：在格子上方浮起一段文字并淡出。
    * 收获的「+1」、清杂物的「+N 文」都走这里 —— 不打断操作，可连续触发。
+   * 农田格坐标版：换算成世界像素后交给 floatTextAt。
    */
   private floatText(col: number, row: number, text: string, color: string): void {
-    const x = this.cellX(col);
-    const y = this.cellY(row) - TILE * 0.4;
+    this.floatTextAt(this.cellX(col), this.cellY(row) - TILE * 0.4, text, color);
+  }
 
+  /** 飘字的世界像素版：钓鱼等发生在农田网格之外的反馈也用它 */
+  private floatTextAt(x: number, y: number, text: string, color: string): void {
     const label = addText(this, x, y, text, {
       fontFamily: FONT_FAMILY,
       fontSize: '18px',
@@ -920,45 +1110,31 @@ export class FarmScene extends Phaser.Scene {
         // 位置随存档往返：每走一步就记下来（真正的落盘发生在随后的 saveNow 里）
         playerPos.x = this.tx;
         playerPos.y = this.ty;
-        // 走到门口：进屋 / 出院。传送放在「到达」之后，
-        // 走上门垫的那一步先播完，再被送到另一头
-        const onYardDoor = this.tx === DOOR_YARD.x && this.ty === DOOR_YARD.y;
-        const onRoomDoor = this.tx === DOOR_ROOM.x && this.ty === DOOR_ROOM.y;
-        if (onYardDoor) this.enterRoom();
-        else if (onRoomDoor) this.exitRoom();
+        // 走到门/路牌：查传送表。传送放在「到达」之后 ——
+        // 走上门格的那一步先播完，再被送到另一头
+        const door = DOORS.find((d) => d.at.x === this.tx && d.at.y === this.ty);
+        if (door) this.useDoor(door);
       },
     });
     this.updateCursor();
   }
 
-  /**
-   * 两扇门：院里的门垫 ↔ 屋内的门口。
-   *
-   * 到达点刻意**不是**门格本身 —— 否则落地即在门上，转身判定会让
-   * 「出门立即又被传送回家」。到达点在门的旁边，想回去再走一步。
-   */
-  private enterRoom(): void {
-    this.setTile(DOOR_ROOM.x, DOOR_ROOM.y + 1, 'up');
-    bus.emit('ui:message', { text: '回到屋里。再走上门槛就出去', kind: 'info' });
-    saveNow();
-  }
-
-  private exitRoom(): void {
-    this.setTile(DOOR_YARD.x, DOOR_YARD.y - 1, 'down');
-    bus.emit('ui:message', { text: '来到院子里。地块就在眼前', kind: 'info' });
+  /** 走上门/路牌：传送到对面，顺手存档（位置也是存档的一部分） */
+  private useDoor(door: (typeof DOORS)[number]): void {
+    this.setTile(door.to.x, door.to.y, door.face);
+    bus.emit('ui:message', { text: door.msg, kind: 'info' });
     saveNow();
   }
   // -------------------------------------------------------------------------
   // 大地图：可走判定、传送与坐标换算
   // -------------------------------------------------------------------------
 
-  /** 院子（含农田四周一圈）与屋内可走；两扇门单独放行 */
+  /** 院子（含农田四周一圈）、屋内、村里、河岸可走；门格单独放行 */
   private walkable(x: number, y: number): boolean {
-    if (x === DOOR_YARD.x && y === DOOR_YARD.y) return true;
-    if (x === DOOR_ROOM.x && y === DOOR_ROOM.y) return true;
-    const inYard = x >= 2 && x <= 17 && y >= 2 && y <= 12;
-    const inRoom = x >= 5 && x <= 14 && y >= 18 && y <= 24;
-    return inYard || inRoom;
+    const inRect = (r: { x1: number; y1: number; x2: number; y2: number }) =>
+      x >= r.x1 && x <= r.x2 && y >= r.y1 && y <= r.y2;
+    if (DOORS.some((d) => d.at.x === x && d.at.y === y)) return true;
+    return inRect(YARD_RECT) || inRect(ROOM_RECT) || inRect(VILLAGE_RECT) || inRect(RIVERBANK_RECT);
   }
 
   /** 直接把角色放到某个世界格（传送 / 重开 / 读档后落位），并对准相机 */
@@ -977,6 +1153,19 @@ export class FarmScene extends Phaser.Scene {
 
   /** 相机立即对准角色（跟随的 lerp 平时负责平滑，这里用于传送后的确定性落位） */
   private snapCamera(): void {
+    this.followPlayer();
+  }
+
+  /**
+   * 相机跟随角色：每帧把镜头中心对准玩家，越界由 Phaser 按 bounds 钳制。
+   *
+   * 为什么用 centerOn 而不是手写 scroll：zoom（RENDER_SCALE）下 scroll 的
+   * 合法域被 Phaser 平移了「(画布尺寸 - 显示尺寸) / 2」（x 方向 480、y 方向 320），
+   * 手写「scroll = 玩家 - 视野/2」会把渲染视口整体推离目标位置 ——
+   * 表现为「画面看着正常（玩家总在中心附近），但点击整体偏移、农田顶部看不见」。
+   * centerOn 的内部实现（centerOnX/Y + clampX/Y）已正确处理这层换算。
+   */
+  private followPlayer(): void {
     this.cameras.main.centerOn(this.player.x, this.player.y);
   }
 

@@ -2,7 +2,7 @@ import Phaser from 'phaser';
 
 import { bus } from '../bus';
 import { FONT_FAMILY, HOTBAR_SLOT, HUD_BAR_HEIGHT, MESSAGE_Y, TITLE_Y, VIEW_WIDTH } from '../config';
-import { economy, hotbar, inventory, relation, restartGame, time } from '../context';
+import { economy, flags, hotbar, inventory, relation, restartGame, time } from '../context';
 import { ITEM_BY_ID } from '../data/items';
 import { NPCS } from '../data/npcs';
 import { SEASONS, TOTAL_DAYS } from '../data/seasons';
@@ -234,7 +234,7 @@ export class UIScene extends Phaser.Scene {
 
   /** 由当前状态重算目标提示，订阅各相关事件后会自动刷新 */
   private renderGoal(): void {
-    const r = judgeFestival(inventory, relation, economy, NPCS.map((n) => n.id));
+    const r = judgeFestival(inventory, relation, flags.waterwheel, NPCS.map((n) => n.id));
     const done = r.requirements.filter((x) => x.met).length;
     // 只显示最关键的进度，一行放下；「已达成」缩成 ✓ 减少噪声
     const parts = r.requirements.map((x) => (x.met ? '✓' : x.progress));

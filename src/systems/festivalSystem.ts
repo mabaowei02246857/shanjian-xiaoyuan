@@ -1,6 +1,6 @@
 import { CROP_BY_ID } from '../data/crops';
+import { WATERWHEEL_COST } from '../data/services';
 import { REQUIRED_FINAL_LEVEL } from '../data/npcs';
-import type { EconomySystem } from './economySystem';
 import type { InventorySystem } from './inventorySystem';
 import type { RelationSystem } from './relationSystem';
 
@@ -12,10 +12,14 @@ import type { RelationSystem } from './relationSystem';
  *   2. 三位邻居好感均达到 3 级（对应「情感循环」）；
  *   3. 修好村口的水车（对应「收集循环」，需 500 文与木材 20）。
  *
- * 第三项在实现上做了简化：本项目没有「木材」这一独立资源（物品表只有种子与收成），
- * 为它专门加一条资源线超出当前原型范围。因此「修水车」落地为「攒够 500 文」——
- * 货币本身就是「跨节气持续经营」的度量，与立项文档里「500 文门槛要求玩家
- * 跨节气经营、而非单季刷取」的设计意图一致。木材 20 暂不实现，留作 v2。
+ * 第三项的实现沿革：最初简化为「攒够 500 文」；邻居服务上线后改为真实形态 ——
+ * 去**陈伯家花 500 文修水车**（data/services.ts / session.repairWaterwheel）。
+ * 钱要从手里**花出去**变成实物，修好的水车还会每天自动浇灌田地 ——
+ * 「攒钱」从终点变成了手段，目标感比躺着数余额强得多。
+ * 木材 20 仍不实现，留作 v2。
+ *
+ * 注意：钓上来的鱼也按收成入包（可卖钱），但**不算**「交付作物」——
+ * 否则钓鱼刷鱼就能绕过种田，条件一就名存实亡了。判定只认作物（编号 C 开头）。
  *
  * 本模块不依赖 Phaser，是纯函数判定，可在 Node 下单测 —— 终局是对错的边界，
  * 必须是确定性的，绝不能有「看着像赢了却判负」的模糊地带。
@@ -30,8 +34,8 @@ export const FESTIVAL_CABBAGE_REQUIRED = 5;
 /** 终局所需的好感阶段（三人均需达到） */
 export const FESTIVAL_RELATION_REQUIRED = REQUIRED_FINAL_LEVEL;
 
-/** 修水车（简化为攒够这笔钱）所需的货币 */
-export const FESTIVAL_MONEY_REQUIRED = 500;
+/** 修水车所需的货币（常量本体在 data/services.ts，这里转出供测试与文案引用） */
+export const FESTIVAL_MONEY_REQUIRED = WATERWHEEL_COST;
 
 /** 一项终局条件的状态 */
 export interface FestivalRequirement {
@@ -58,23 +62,25 @@ export interface FestivalResult {
  * 每项条件都给出「当前 / 目标」的进度，供界面做常驻目标提示。
  */
 export function judgeFestival(
-  inventory: Pick<InventorySystem, 'produceTotal' | 'countOf'>,
+  inventory: Pick<InventorySystem, 'produces'>,
   relation: Pick<RelationSystem, 'stageOf'>,
-  economy: Pick<EconomySystem, 'money'>,
+  waterwheel: boolean,
   npcIds: readonly string[],
 ): FestivalResult {
-  // 条件一：作物 30 份（含白菜 5）
-  const totalProduce = inventory.produceTotal();
-  const cabbageId = 'produce:C12'; // 白菜是 C12
-  const cabbageCount = inventory.countOf(cabbageId);
+  // 条件一：作物 30 份（含白菜 5）。鱼是收成但不作物 —— 排除（编号 fish）
+  const cropSlots = inventory
+    .produces()
+    .filter((s) => !s.itemId.startsWith('produce:fish'));
+  const totalProduce = cropSlots.reduce((n, s) => n + s.count, 0);
+  const cabbageCount = cropSlots
+    .filter((s) => s.itemId === 'produce:C12')
+    .reduce((n, s) => n + s.count, 0);
   const cropsMet = totalProduce >= FESTIVAL_CROPS_REQUIRED && cabbageCount >= FESTIVAL_CABBAGE_REQUIRED;
 
   // 条件二：三人好感 ≥ 3 级
   const relationsMet = npcIds.every((id) => relation.stageOf(id) >= FESTIVAL_RELATION_REQUIRED);
 
-  // 条件三：攒够 500 文（修水车的简化）
-  const moneyMet = economy.money >= FESTIVAL_MONEY_REQUIRED;
-
+  // 条件三：水车已修（去陈伯家花 500 文，见 session.repairWaterwheel）
   const requirements: FestivalRequirement[] = [
     {
       label: `交付作物（含白菜 ${FESTIVAL_CABBAGE_REQUIRED}）`,
@@ -87,13 +93,13 @@ export function judgeFestival(
       progress: relationsMet ? '已达成' : '未达成',
     },
     {
-      label: `攒够 ${FESTIVAL_MONEY_REQUIRED} 文修水车`,
-      met: moneyMet,
-      progress: `${economy.money} / ${FESTIVAL_MONEY_REQUIRED}`,
+      label: `修好水车（陈伯处，${WATERWHEEL_COST} 文）`,
+      met: waterwheel,
+      progress: waterwheel ? '已修好' : '未修',
     },
   ];
 
-  return { requirements, won: cropsMet && relationsMet && moneyMet };
+  return { requirements, won: cropsMet && relationsMet && waterwheel };
 }
 
 /** 从作物编号取「收成」物品名，供提示文案使用（如「白菜」） */

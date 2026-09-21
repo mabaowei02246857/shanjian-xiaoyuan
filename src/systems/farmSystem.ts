@@ -63,6 +63,11 @@ export class FarmSystem {
   private readonly witherReported = new Set<string>();
   /** 杂物：key = "col,row"，value = 杂草/石块。独立于地块状态机 */
   private debris = new Map<string, DebrisKind>();
+  /**
+   * 水车是否已修（由陈伯的服务开启）。修好后每日自动浇灌所有已播种地块 ——
+   * 花出去的 500 文换来「不再需要手动浇水」的解放，也是终局条件之三的实物形态。
+   */
+  autoWater = false;
 
   constructor(
     private readonly bus: EventBus,
@@ -72,11 +77,15 @@ export class FarmSystem {
     private readonly rows: number = FARM_ROWS,
   ) {
     this.reset();
-    // 时间推进后检查枯萎（无论手动「下一天」还是自动计时推进都走这里）。
+    // 时间推进后：先让水车自动浇水（若已修），再做枯萎检测 ——
+    // 顺序很重要：水车浇过的地不该在同一次推进里被判枯萎。
     // 订阅 time:changed 而不是 day:end：day:end 广播时 day 尚未 +1，
     // 读到的还是旧日期；time:changed 在 day 已更新后广播，时序正确。
     // witherReported 集合防重，读档（setDay）触发的重复检测不会误报。
-    this.bus.on('time:changed', () => this.refreshAfterDayAdvance());
+    this.bus.on('time:changed', () => {
+      if (this.autoWater) this.autoWaterAll();
+      this.refreshAfterDayAdvance();
+    });
   }
 
   get width(): number {
@@ -197,6 +206,29 @@ export class FarmSystem {
           reason: '枯萎由时间推进触发，不能主动执行',
         };
     }
+  }
+
+  /**
+   * 水车自动浇灌：给所有「已播种且今天还没浇水」的地块浇一遍水。
+   * 只对 growing / harvestable（作物在田）生效，空地与已浇过的跳过。
+   * 每块地都发与手动浇水相同的 crop:watered 事件 —— 埋点与音效无需特判。
+   *
+   * @returns 本次自动浇了几个地块
+   */
+  autoWaterAll(): number {
+    const day = this.time.currentDay;
+    let n = 0;
+    for (let row = 0; row < this.rows; row += 1) {
+      for (let col = 0; col < this.cols; col += 1) {
+        const plot = this.grid[row][col];
+        if (plot.cropId === null || plot.plantedDay === null) continue;
+        if (plot.wateredDays.includes(day)) continue;
+        plot.wateredDays.push(day);
+        this.bus.emit('crop:watered', { x: col, y: row, day });
+        n += 1;
+      }
+    }
+    return n;
   }
 
   /**

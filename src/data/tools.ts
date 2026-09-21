@@ -12,7 +12,7 @@ import type { PlotAction } from '../types/game';
  * 避免出现两份对应表各改各的。
  */
 
-export type ToolId = 'hoe' | 'can' | 'pouch' | 'basket' | 'sickle';
+export type ToolId = 'hoe' | 'can' | 'pouch' | 'basket' | 'sickle' | 'rod';
 
 export interface ToolConfig {
   id: ToolId;
@@ -22,8 +22,9 @@ export interface ToolConfig {
 }
 
 /**
- * 五件农具。顺序即快捷键顺序（1–5）与底部工具条的排列顺序。
+ * 六件农具。顺序即快捷键顺序（1–6）与底部工具条的排列顺序。
  * 锄头放第一位：它是玩家拿到的第一件工具、也是开局第一件事（锄地）。
+ * 鱼竿放最后：它属于「第二条收入线」，是玩家推进到河边后才用上的。
  */
 export const TOOLS: readonly ToolConfig[] = [
   { id: 'hoe', name: '锄头', desc: '翻地、搬石头' },
@@ -31,6 +32,7 @@ export const TOOLS: readonly ToolConfig[] = [
   { id: 'pouch', name: '种子袋', desc: '把选好的种子播下去' },
   { id: 'basket', name: '篮子', desc: '收获成熟的作物' },
   { id: 'sickle', name: '镰刀', desc: '割除杂草与枯苗' },
+  { id: 'rod', name: '鱼竿', desc: '在河边钓鱼（需要鱼饵）' },
 ];
 
 export const TOOLS_BY_ID: ReadonlyMap<ToolId, ToolConfig> = new Map(TOOLS.map((t) => [t.id, t]));
@@ -59,3 +61,6 @@ export function toolForAction(action: PlotAction): ToolId {
       return 'sickle';
   }
 }
+
+/** 钓鱼需要的工具（钓鱼不走地块状态机，单独给常量供场景层判定） */
+export const FISHING_TOOL: ToolId = 'rod';

@@ -842,7 +842,7 @@ export type ToolKind = ToolId;
  * 工具栏上线后这里的每一张图都有了两个消费方 —— 改造型时两处会一起变。
  */
 export function makeToolTextures(scene: Phaser.Scene): Record<ToolKind, string> {
-  const kinds: ToolKind[] = ['hoe', 'can', 'basket', 'pouch', 'sickle'];
+  const kinds: ToolKind[] = ['hoe', 'can', 'basket', 'pouch', 'sickle', 'rod'];
   const table = {} as Record<ToolKind, string>;
   for (const kind of kinds) {
     const key = KEY_TOOL(kind);
@@ -852,7 +852,8 @@ export function makeToolTextures(scene: Phaser.Scene): Record<ToolKind, string> 
       else if (kind === 'can') drawCan(g);
       else if (kind === 'basket') drawBasket(g);
       else if (kind === 'pouch') drawPouch(g);
-      else drawSickle(g);
+      else if (kind === 'sickle') drawSickle(g);
+      else drawRod(g);
       g.generateTexture(key, 22, 22);
       g.destroy();
     }
@@ -937,5 +938,187 @@ function drawSickle(g: Phaser.GameObjects.Graphics): void {
   g.beginPath();
   g.arc(13, 11, 7, Math.PI * 0.95, Math.PI * 1.75);
   g.strokePath();
+}
+
+/** 鱼竿：斜出的长竿 + 一根钓线 + 水面涟漪 */
+function drawRod(g: Phaser.GameObjects.Graphics): void {
+  // 竿（斜向右上）
+  g.lineStyle(2.5, 0x6d4c2f, 1);
+  g.beginPath();
+  g.moveTo(3, 19);
+  g.lineTo(15, 4);
+  g.strokePath();
+  // 钓线
+  g.lineStyle(1, 0xdfe8ee, 0.9);
+  g.beginPath();
+  g.moveTo(15, 4);
+  g.lineTo(19, 12);
+  g.strokePath();
+  // 鱼钩
+  g.lineStyle(1.5, 0xb9bec4, 1);
+  g.beginPath();
+  g.arc(19, 14, 2.5, Math.PI * 1.2, Math.PI * 0.4);
+  g.strokePath();
+  // 涟漪
+  g.lineStyle(1, 0x8ecae6, 0.7);
+  g.fillEllipse(17, 19, 8, 3);
+}
+
+// ---------------------------------------------------------------------------
+// 村庄与河流（大地图第二、三区）
+// ---------------------------------------------------------------------------
+
+const KEY_WATER = 'sjy-water';
+const KEY_SIGN = 'sjy-sign';
+const KEY_WHEEL = 'sjy-waterwheel';
+
+export const SIGN_W = 36;
+export const SIGN_H = 48;
+export const WHEEL_W = 88;
+export const WHEEL_H = 88;
+
+/** 水面平铺纹理：蓝绿底 + 几条浅色波纹，静置时也在「流动」 */
+export function makeWaterTexture(scene: Phaser.Scene): string {
+  if (scene.textures.exists(KEY_WATER)) return KEY_WATER;
+
+  const g = offscreen(scene);
+  const size = 64;
+  g.fillStyle(0x2f6f8f);
+  g.fillRect(0, 0, size, size);
+
+  let seed = 20260922;
+  const rnd = () => {
+    seed = (seed * 1664525 + 1013904223) % 4294967296;
+    return seed / 4294967296;
+  };
+  for (let i = 0; i < 10; i += 1) {
+    const x = rnd() * size;
+    const y = rnd() * size;
+    g.lineStyle(1.5, 0x5a9ab8, 0.6);
+    g.beginPath();
+    g.moveTo(x, y);
+    g.lineTo(x + 10 + rnd() * 8, y);
+    g.strokePath();
+  }
+  // 点点高光
+  for (let i = 0; i < 6; i += 1) {
+    g.fillStyle(0x9ed4ea, 0.5);
+    g.fillCircle(rnd() * size, rnd() * size, 1.2);
+  }
+
+  g.generateTexture(KEY_WATER, size, size);
+  g.destroy();
+  return KEY_WATER;
+}
+
+/** 木路牌：一根柱 + 一块斜顶牌面。传送点旁的视觉锚 */
+export function makeSignTexture(scene: Phaser.Scene): string {
+  if (scene.textures.exists(KEY_SIGN)) return KEY_SIGN;
+
+  const g = offscreen(scene);
+  g.fillStyle(0x6d4c2f);
+  g.fillRect(15, 20, 6, 28);
+  g.fillStyle(0x8a6a45);
+  g.fillRoundedRect(2, 8, 32, 18, 3);
+  g.fillStyle(0xa5825a);
+  g.fillRoundedRect(4, 10, 28, 14, 2);
+  g.fillStyle(0x5b3d26);
+  g.fillRect(8, 15, 20, 2);
+  g.fillRect(8, 19, 14, 2);
+
+  g.generateTexture(KEY_SIGN, SIGN_W, SIGN_H);
+  g.destroy();
+  return KEY_SIGN;
+}
+
+/**
+ * 水车：大轮辐 + 轮叶。未修时不摆放；修好后立在河边缓缓转动 ——
+ * 花出去的 500 文有一个看得见的实体，而不是余额上消失的数字。
+ */
+export function makeWaterwheelTexture(scene: Phaser.Scene): string {
+  if (scene.textures.exists(KEY_WHEEL)) return KEY_WHEEL;
+
+  const g = offscreen(scene);
+  const cx = WHEEL_W / 2;
+  const cy = WHEEL_H / 2;
+  const r = 38;
+
+  // 轮圈（内外两圈）
+  g.lineStyle(5, 0x6d4c2f, 1);
+  g.strokeCircle(cx, cy, r);
+  g.lineStyle(3, 0x8a6a45, 1);
+  g.strokeCircle(cx, cy, r - 6);
+
+  // 轮辐与轮叶
+  for (let i = 0; i < 8; i += 1) {
+    const a = (Math.PI * 2 * i) / 8;
+    g.lineStyle(3, 0x8a6a45, 1);
+    g.beginPath();
+    g.moveTo(cx, cy);
+    g.lineTo(cx + Math.cos(a) * r, cy + Math.sin(a) * r);
+    g.strokePath();
+    // 轮叶（舀水的小斗）
+    g.fillStyle(0x5d4a33);
+    g.save();
+    g.translateCanvas(cx + Math.cos(a) * r, cy + Math.sin(a) * r);
+    g.rotateCanvas(a);
+    g.fillRect(-2, -6, 4, 10);
+    g.restore();
+  }
+
+  // 中轴
+  g.fillStyle(0x4a3524);
+  g.fillCircle(cx, cy, 6);
+  g.fillStyle(0xd8b871);
+  g.fillCircle(cx, cy, 2.5);
+
+  g.generateTexture(KEY_WHEEL, WHEEL_W, WHEEL_H);
+  g.destroy();
+  return KEY_WHEEL;
+}
+
+/**
+ * 邻居小屋：农舍的变体 —— 同一结构、不同主色（屋顶与墙），
+ * 「一个村的房子是一个模样」的统一感，又靠颜色认出自家门。
+ */
+export function makeHouseVariant(
+  scene: Phaser.Scene,
+  id: string,
+  roof: number,
+  roofDark: number,
+  wall: number,
+): string {
+  const key = `sjy-house-${id}`;
+  if (scene.textures.exists(key)) return key;
+
+  const g = offscreen(scene);
+  // 墙
+  g.fillStyle(wall);
+  g.fillRect(16, 46, 80, 46);
+  g.fillStyle(0xb5a37e);
+  g.fillRect(16, 46, 80, 5);
+  // 屋顶
+  g.fillStyle(roofDark);
+  g.fillTriangle(8, 50, 104, 50, 56, 12);
+  g.fillStyle(roof);
+  g.fillTriangle(14, 47, 98, 47, 56, 18);
+  g.fillStyle(roofDark);
+  g.fillRoundedRect(6, 47, 100, 5, 2);
+  // 门
+  g.fillStyle(0x5b3d26);
+  g.fillRoundedRect(48, 62, 18, 30, 2);
+  g.fillStyle(0x7d5738);
+  g.fillRoundedRect(50, 64, 14, 26, 2);
+  g.fillStyle(0xd8b871);
+  g.fillCircle(59, 78, 1.6);
+  // 一扇窗
+  g.fillStyle(0x5b3d26);
+  g.fillRoundedRect(24, 54, 18, 16, 2);
+  g.fillStyle(0xf0d78a);
+  g.fillRoundedRect(26, 56, 14, 12, 1);
+
+  g.generateTexture(key, HOUSE_W, HOUSE_H);
+  g.destroy();
+  return key;
 }
 

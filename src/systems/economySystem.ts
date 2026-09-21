@@ -114,6 +114,19 @@ export class EconomySystem {
     this.emitChanged(amount);
   }
 
+  /**
+   * 直接支付一笔钱（请邻居修水车这类服务性支出）。
+   * 与 buy 的区别：没有对应的物品实体入包。调用方自行保证余额充足 ——
+   * 余额不足时支出不生效并返回 false，让调用方给出提示。
+   */
+  spend(amount: number): boolean {
+    if (!Number.isFinite(amount) || amount <= 0) return false;
+    if (this.balance < amount) return false;
+    this.balance -= amount;
+    this.emitChanged(-amount);
+    return true;
+  }
+
   /** 开局给一笔启动资金（重开一局时使用） */
   reset(initialMoney: number = INITIAL_MONEY): void {
     this.balance = initialMoney;

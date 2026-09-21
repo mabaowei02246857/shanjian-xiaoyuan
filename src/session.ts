@@ -1,6 +1,7 @@
 import type { EventBus } from './bus';
 import { CROPS } from './data/crops';
-import { seedId } from './data/items';
+import { BAIT_ID, seedId } from './data/items';
+import { BAIT_PRICE, WATERWHEEL_COST } from './data/services';
 import type { AnalyticsSystem } from './systems/analyticsSystem';
 import type { EconomySystem } from './systems/economySystem';
 import type { FarmSystem } from './systems/farmSystem';
@@ -61,6 +62,72 @@ function resetPlayerPos(): void {
   playerPos.y = PLAYER_SPAWN.y;
 }
 
+/** 修水车的费用（立项文档：500 文）。交给陈伯一次付清 —— 定义在 data/services.ts */
+
+/**
+ * 世界旗帜：一次性的世界状态（水车是否已修）。
+ * 单独放而不是塞进某个系统 —— 它不属于任何一个系统，却影响多个表现
+ * （终局判定、每日自动浇水、村里水车的画面）。
+ */
+export const flags = { waterwheel: false };
+
+/**
+ * 托阿云代卖全部收成：「到邻居家里，通过货币交易邻居可以帮助我做一些事」的第一项。
+ *
+ * 与货郎逐件卖的区别是**便利**：一次把背包里的收成清仓，价格仍是牌价 ——
+ * 收入不占便宜，省的是十几次点击。返回（件数, 总额）供界面反馈。
+ */
+export function sellAllProduce(world: GameWorld): { count: number; total: number } {
+  const slots = world.inventory.produces();
+  let count = 0;
+  let total = 0;
+  for (const slot of slots) {
+    const r = world.economy.sell(slot.itemId, slot.count);
+    if (r.ok) {
+      count += r.qty;
+      total += r.total;
+    }
+  }
+  if (count > 0) saveNow(world);
+  return { count, total };
+}
+
+/**
+ * 请陈伯修水车（500 文）：修好后每天自动浇灌所有已播种的地块 ——
+ * 「维修」类服务的落地，也是终局条件之三的真实形态（钱要**花出去**修成实物，
+ * 而不是攒着不动）。重复委托 / 钱不够都会被拒绝。
+ */
+export function repairWaterwheel(world: GameWorld): { ok: boolean; reason?: string } {
+  if (flags.waterwheel) return { ok: false, reason: '水车已经修好了' };
+  if (world.economy.money < WATERWHEEL_COST) {
+    return { ok: false, reason: `钱不够（修水车要 ${WATERWHEEL_COST} 文）` };
+  }
+
+  world.economy.spend(WATERWHEEL_COST);
+  flags.waterwheel = true;
+  world.farm.autoWater = true;
+  world.bus.emit('waterwheel:repaired', {});
+  saveNow(world);
+  return { ok: true };
+}
+
+/**
+ * 向小满买鱼饵（钓鱼的消耗品）。鱼饵不走货郎（它属于钓鱼线而非种植线），
+ * 由小满独家出售 —— 给「去邻居家」一个具体的理由。
+ */
+export function buyBait(world: GameWorld, qty = 1): { ok: boolean; reason?: string } {
+  const cost = BAIT_PRICE * qty;
+  if (world.economy.money < cost) {
+    return { ok: false, reason: `钱不够（${qty} 包鱼饵要 ${cost} 文）` };
+  }
+  const added = world.inventory.add(BAIT_ID, qty);
+  if (!added.ok) return { ok: false, reason: added.reason };
+
+  world.economy.spend(cost);
+  saveNow(world);
+  return { ok: true };
+}
+
 /**
  * 开始新的一局。
  * 按当前节气发放一批适播种子 —— 否则玩家开局无种可播，
@@ -74,6 +141,8 @@ export function startNewGame(world: GameWorld): void {
   world.hotbar.reset();
   world.farm.reset();
   resetPlayerPos();
+  flags.waterwheel = false;
+  world.farm.autoWater = false;
 
   const starter = CROPS.find((c) => c.sowSeason === world.time.currentSeason.id);
   if (starter) world.inventory.add(seedId(starter.id), STARTER_SEED_COUNT);
@@ -91,6 +160,7 @@ export function takeSnapshot(world: GameWorld): SaveSnapshot {
     relations: world.relation.toJSON(),
     farm: world.farm.toJSON(),
     player: { x: playerPos.x, y: playerPos.y },
+    waterwheel: flags.waterwheel,
   };
 }
 
@@ -144,6 +214,10 @@ export function loadOrStartNew(world: GameWorld): 'loaded' | 'new' {
   } else {
     resetPlayerPos();
   }
+
+  // 恢复水车旗帜（旧存档无此字段 = 未修）
+  flags.waterwheel = data.waterwheel === true;
+  world.farm.autoWater = flags.waterwheel;
   return 'loaded';
 }
 
