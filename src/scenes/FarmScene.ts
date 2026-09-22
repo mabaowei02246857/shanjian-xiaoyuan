@@ -418,6 +418,19 @@ export class FarmScene extends Phaser.Scene {
     return null;
   }
 
+  /**
+   * 延后一拍执行动作 —— 输入回调里不要直接改场景状态。
+   *
+   * Phaser 在 pointerdown 期间正在做命中测试遍历；此刻同步移动相机、
+   * 起 tween、改地块状态会与它后续的处理打架，表现为「点了就卡死」。
+   * 键盘事件不在那条流程里，所以同一个动作按键盘完全正常 ——
+   * 这个差异本身就是定位线索。统一把交互动作推到下一拍执行。
+   * （提示类反馈是同步的：玩家要立刻知道「太远了」这类信息。）
+   */
+  private deferAction(fn: () => void): void {
+    this.time.delayedCall(0, fn);
+  }
+
   /** 尝试沿某一轴移动：目标位置脚底碰撞体覆盖的格全部可走才生效 */
   private tryMove(dx: number, dy: number): void {
     const nx = this.px + dx;
@@ -617,7 +630,7 @@ export class FarmScene extends Phaser.Scene {
           .rectangle(this.tileCenterX(x), this.tileCenterY(y), TILE - 2, TILE - 2, 0xffffff, 0.001)
           .setDepth(DEPTH_CURSOR - 1);
         hit.setInteractive({ useHandCursor: true });
-        hit.on('pointerdown', () => this.onWaterClicked(x, y));
+        hit.on('pointerdown', () => this.deferAction(() => this.onWaterClicked(x, y)));
       }
     }
 
@@ -770,13 +783,12 @@ export class FarmScene extends Phaser.Scene {
 
     // 杂物优先于农活：点击有杂草/石块的格子是「清除」，而不是锄地。
     // 这是低门槛即时反馈 —— 玩家在作物生长的空档也能「捡点东西」。
-    const debris = farm.debrisAt(col, row);
-    if (debris) {
-      this.clearDebris(col, row);
-      return;
-    }
-
-    this.act(col, row);
+    // 同 deferAction 的理由：清除杂物与农活都会改状态、起 tween
+    this.deferAction(() => {
+      const kind = farm.debrisAt(col, row);
+      if (kind) this.clearDebris(col, row);
+      else this.act(col, row);
+    });
   }
 
   /**
@@ -1402,7 +1414,12 @@ export class FarmScene extends Phaser.Scene {
         return;
       }
       const door = DOORS.find((d) => d.at.x === gx && d.at.y === gy);
-      if (door) this.useDoor(door);
+      if (!door) return;
+
+      this.deferAction(() => {
+        if (this.transitioning) return;
+        this.useDoor(door);
+      });
     });
   }
 
