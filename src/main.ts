@@ -37,6 +37,11 @@ const config: Phaser.Types.Core.GameConfig = {
   scene: [FarmScene, UIScene, SfxScene, ShopScene, DialogueScene, FestivalScene],
 };
 
+// 右键是「切地图」的操作键（需求 10/17）：在页面级也拦掉浏览器右键菜单。
+// Phaser 的 disableContextMenu 只覆盖画布，这里再兜一层 —— 菜单一旦弹出来，
+// 玩家会以为「右键没反应」，这类困惑排查起来很费时间
+document.addEventListener('contextmenu', (e) => e.preventDefault());
+
 const game = new Phaser.Game(config);
 
 /**

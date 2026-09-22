@@ -546,7 +546,7 @@ export class FarmScene extends Phaser.Scene {
     g.fillRect(510, 62, 36, 36);
     g.fillStyle(0xc9a54a, 0.85);
     g.fillRect(515, 67, 26, 26);
-    addText(this, 556, 64, '家', {
+    addText(this, 556, 64, '家（右键 / F）', {
       fontFamily: FONT_FAMILY,
       fontSize: '12px',
       color: '#5b3d26',
@@ -987,6 +987,20 @@ export class FarmScene extends Phaser.Scene {
     this.keyS = kb.addKey(Phaser.Input.Keyboard.KeyCodes.S);
     this.keyD = kb.addKey(Phaser.Input.Keyboard.KeyCodes.D);
 
+    // F：站在门/路牌上（或紧邻）切地图 —— 键盘玩家的完整替代路径，
+    // 不依赖鼠标右键（触控板与部分设备上右键事件并不可靠）
+    kb.on('keydown-F', () => {
+      const near = DOORS.find(
+        (d) => Math.abs(d.at.x - this.tx) <= 1 && Math.abs(d.at.y - this.ty) <= 1,
+      );
+      if (near) this.useDoor(near);
+      else bus.emit('ui:message', { text: '附近没有可走的门或路牌', kind: 'info' });
+    });
+
+    // R：强制复位卡住的过渡（自救入口）。
+    // 万一出现「全黑/动不了」，玩家不必刷新页面也能脱身
+    kb.on('keydown-R', () => this.forceRecoverTransition());
+
     // Space 操作「脚下的格」；站在田埂/屋里时则操作面前一格。
     // 这是键盘玩家的完整操作路径：移动 + Space + 工具条，全程不用碰鼠标。
     kb.on('keydown-SPACE', () => {
@@ -1278,7 +1292,14 @@ export class FarmScene extends Phaser.Scene {
    * 再加一层看门狗：超时未完成就强制复位 —— 宁可少一次过渡动画，也不能卡死。
    */
   private useDoor(door: (typeof DOORS)[number]): void {
-    if (this.transitioning) return;
+    if (this.transitioning) {
+      // 不静默 —— 「点了没反应」是最难自查的一类反馈，这里直接说清现状与出路
+      bus.emit('ui:message', {
+        text: '正在切换地图……若长时间没动静，按 R 强制复位',
+        kind: 'warn',
+      });
+      return;
+    }
     this.transitioning = true;
 
     const half = TRANSITION_MS / 2;
@@ -1318,6 +1339,25 @@ export class FarmScene extends Phaser.Scene {
   }
 
   /**
+   * 强制复位过渡（按 R 触发，也可以在别处调用）。
+   *
+   * 存在的意义：任何防御都可能被绕开，而玩家卡在全黑里既看不见线索、
+   * 也不该被迫刷新页面 —— 给一个「按一下就好」的出口，比追求零故障更实在。
+   */
+  forceRecoverTransition(): void {
+    const wasStuck = this.transitioning;
+    this.transitioning = false;
+    this.curtain.setAlpha(0);
+    this.curtainWatchdog?.remove();
+    this.curtainWatchdog = undefined;
+    this.stuckMs = 0;
+    bus.emit('ui:message', {
+      text: wasStuck ? '已强制复位过渡（若画面仍异常，按 F5 刷新）' : '当前没有卡住的过渡',
+      kind: wasStuck ? 'warn' : 'info',
+    });
+  }
+
+  /**
    * 仅测试用：走一次真实过渡，然后立刻打断 tween（模拟回调丢失），
    * 用来验证看门狗真的能把黑屏救回来 —— 防御机制本身也要被验证过。
    */
@@ -1348,10 +1388,17 @@ export class FarmScene extends Phaser.Scene {
       .setDepth(DEPTH_CURSOR + 2);
     hit.setInteractive({ useHandCursor: true });
     hit.on('pointerdown', (pointer: Phaser.Input.Pointer) => {
-      // 需求 10/17：只有右键才触发切换（左键留给走路与农活）
-      if (!pointer.rightButtonDown()) return;
-      if (Math.abs(gx - this.tx) > 2 || Math.abs(gy - this.ty) > 2) {
-        bus.emit('ui:message', { text: '走近一点，再右键点门', kind: 'warn' });
+      // 需求 10/17：右键触发切换（左键留给走路与农活）。
+      // 判定同时看 rightButtonDown() 与 button === 2 —— 触控板、某些鼠标驱动、
+      // 远程桌面下前者可能拿不到，只认一种会让玩家「点了完全没反应」
+      const isRight = pointer.rightButtonDown() || pointer.button === 2;
+      if (!isRight) return;
+      // 距离放宽到 3 格：站在牌子附近一两步都算「到达」，不必像素级对齐
+      if (Math.abs(gx - this.tx) > 3 || Math.abs(gy - this.ty) > 3) {
+        bus.emit('ui:message', {
+          text: '离得太远了 —— 走到路牌旁边再点（也可以站上去按 F）',
+          kind: 'warn',
+        });
         return;
       }
       const door = DOORS.find((d) => d.at.x === gx && d.at.y === gy);
@@ -1387,7 +1434,8 @@ export class FarmScene extends Phaser.Scene {
     });
 
     this.add.image(cx, cy + 14, key).setOrigin(0.5, 1).setScale(1.4).setDepth(DEPTH_SCENERY + 0.5);
-    addText(this, cx, cy - 54, label, {
+    // 标签里带上操作方式：右键或 F —— 玩家不用猜怎么用路牌
+    addText(this, cx, cy - 54, `${label}（右键 / F）`, {
       fontFamily: FONT_FAMILY,
       fontSize: '11px',
       color: '#ffe9a8',
