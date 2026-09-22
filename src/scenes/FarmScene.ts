@@ -212,6 +212,9 @@ export class FarmScene extends Phaser.Scene {
    * 而玩家真想进出时，松开再按照常工作。
    */
   private doorArmed = true;
+
+  /** 已跑过的 update 帧数（诊断「卡死」用：帧数停止增长即主循环停止） */
+  frames = 0;
   /** 朝向。除了驱动贴图，Space 键操作「面前一格」也要用它 */
   private facing: 'up' | 'down' | 'left' | 'right' = 'down';
   /** 当前手持的农具。工具栏（UIScene）切换时经事件总线同步过来 */
@@ -354,6 +357,7 @@ export class FarmScene extends Phaser.Scene {
     // time:changed 订阅 —— 换季走颜色过渡，同季只重绘）。
     // 注意 tick 必须放在移动处理之前、且不因 moving 提前 return 而跳过，
     // 否则玩家按住方向键移动时，自动计时会暂停。
+    this.frames += 1;
     time.tick(delta);
     // 相机每帧跟随角色（不用 Phaser startFollow 的理由见 followPlayer 注释）
     this.followPlayer();
@@ -377,7 +381,14 @@ export class FarmScene extends Phaser.Scene {
     const nextY = this.py + (down ? step : up ? -step : 0);
     if (nextX === this.px && nextY === this.py) return;
     // 可走判定取代此前的「钳制在农田网格内」—— 大地图上还有屋内与门口
-    if (!this.walkable(this.gridOf(nextX), this.gridOf(nextY))) return;
+    if (!this.walkable(this.gridOf(nextX), this.gridOf(nextY))) {
+      const here = DOORS.find((d) => d.at.x === this.tx && d.at.y === this.ty);
+      if (here && this.doorArmed) {
+        this.doorArmed = false;
+        this.useDoor(here);
+      }
+      return;
+    }
 
     this.px = nextX;
     this.py = nextY;
