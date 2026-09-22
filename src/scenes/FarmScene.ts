@@ -216,8 +216,12 @@ export class FarmScene extends Phaser.Scene {
     // 画布后备缓冲是设计尺寸的 RENDER_SCALE 倍，先把相机缩放回设计空间
     applyRenderScale(this);
 
-    // 右键用于「点门/点路牌切地图」（需求 10/17），必须禁掉浏览器自带的右键菜单
+    // 右键用于「点门/点路牌切地图」（需求 10/17），必须禁掉浏览器自带的右键菜单。
+    // 三道保险：Phaser 的 disableContextMenu、canvas 自身、以及 main.ts 里的
+    // document 级拦截 —— 菜单一旦弹出来，页面看着还在跑，但输入全被菜单吃掉，
+    // 表现就是「任何按键都没反应，只能刷新」
     this.input.mouse?.disableContextMenu();
+    this.game.canvas.addEventListener('contextmenu', (e) => e.preventDefault());
 
     // 开局：有存档就接着玩，没有就新开一局并发放初始种子
     const mode = loadOrStartNew();
@@ -258,6 +262,7 @@ export class FarmScene extends Phaser.Scene {
     this.createCursor();
     this.createPlayer();
     this.createCurtain();
+    this.bindRightClick();
     this.bindInput();
 
     // 大地图：相机限定在世界范围内、每帧手动跟随角色（见 followPlayer）。
@@ -416,6 +421,60 @@ export class FarmScene extends Phaser.Scene {
       }
     }
     return null;
+  }
+
+  /**
+   * 右键切地图：**用原生 DOM 事件**，不经过 Phaser 的 InputPlugin。
+   *
+   * 为什么绕开 Phaser：连续几轮反馈都是「右键之后彻底卡死、任何按键没反应，
+   * 只能刷新」，而键盘（F 键）走同一套动作却完全正常。热区、延后执行、
+   * pointerup、看门狗都试过了仍复现不了也修不好 —— 于是换实现：
+   * 直接在 canvas 上监听 mouseup，自己做「屏幕坐标 → 世界格」的换算。
+   * 换算只用两个已验证的量：canvas 的 CSS 尺寸（设计坐标铺满）与
+   * camera.worldView（渲染时钳制过的可视矩形）。
+   *
+   * 左键的地块交互仍走 Phaser（那一路径从未出问题），两者互不干扰。
+   */
+  private bindRightClick(): void {
+    const canvas = this.game.canvas;
+
+    const onUp = (e: MouseEvent): void => {
+      if (e.button !== 2) return;
+      e.preventDefault();
+
+      const rect = canvas.getBoundingClientRect();
+      if (rect.width === 0 || rect.height === 0) return;
+      // 屏幕 → 设计坐标（设计空间铺满整个 canvas）
+      const dx = ((e.clientX - rect.left) / rect.width) * VIEW_WIDTH;
+      const dy = ((e.clientY - rect.top) / rect.height) * VIEW_HEIGHT;
+      // 设计坐标 → 世界坐标 → 格
+      const view = this.cameras.main.worldView;
+      const gx = Math.floor((view.x + dx) / TILE);
+      const gy = Math.floor((view.y + dy) / TILE);
+
+      const door = DOORS.find((d) => d.at.x === gx && d.at.y === gy);
+      if (!door) {
+        bus.emit('ui:message', { text: '右键要点在门或路牌上（或站上去按 F）', kind: 'info' });
+        return;
+      }
+      if (Math.abs(gx - this.tx) > 3 || Math.abs(gy - this.ty) > 3) {
+        bus.emit('ui:message', {
+          text: '离得太远了 —— 走到路牌旁边再点（或站上去按 F）',
+          kind: 'warn',
+        });
+        return;
+      }
+
+      this.deferAction(() => {
+        if (this.transitioning) return;
+        this.useDoor(door);
+      });
+    };
+
+    canvas.addEventListener('mouseup', onUp);
+    this.events.once(Phaser.Scenes.Events.SHUTDOWN, () => {
+      canvas.removeEventListener('mouseup', onUp);
+    });
   }
 
   /**
@@ -1395,32 +1454,12 @@ export class FarmScene extends Phaser.Scene {
    * 两种意图分开之后，路过门口不会被误传送。
    */
   private makeHotspotAt(gx: number, gy: number): void {
-    const hit = this.add
+    // 只画一个极淡的方块作为「这里可以点」的视觉提示；**不再 setInteractive** ——
+    // 右键改用原生 DOM 事件（见 bindRightClick），绕开 Phaser 的命中测试流程，
+    // 那套流程在部分机器上会导致「右键后彻底卡死、只能刷新」
+    this.add
       .rectangle((gx + 0.5) * TILE, (gy + 0.5) * TILE, TILE, TILE, 0xffffff, 0.001)
       .setDepth(DEPTH_CURSOR + 2);
-    hit.setInteractive({ useHandCursor: true });
-    hit.on('pointerdown', (pointer: Phaser.Input.Pointer) => {
-      // 需求 10/17：右键触发切换（左键留给走路与农活）。
-      // 判定同时看 rightButtonDown() 与 button === 2 —— 触控板、某些鼠标驱动、
-      // 远程桌面下前者可能拿不到，只认一种会让玩家「点了完全没反应」
-      const isRight = pointer.rightButtonDown() || pointer.button === 2;
-      if (!isRight) return;
-      // 距离放宽到 3 格：站在牌子附近一两步都算「到达」，不必像素级对齐
-      if (Math.abs(gx - this.tx) > 3 || Math.abs(gy - this.ty) > 3) {
-        bus.emit('ui:message', {
-          text: '离得太远了 —— 走到路牌旁边再点（也可以站上去按 F）',
-          kind: 'warn',
-        });
-        return;
-      }
-      const door = DOORS.find((d) => d.at.x === gx && d.at.y === gy);
-      if (!door) return;
-
-      this.deferAction(() => {
-        if (this.transitioning) return;
-        this.useDoor(door);
-      });
-    });
   }
 
   /** 门垫的右键热区 */
