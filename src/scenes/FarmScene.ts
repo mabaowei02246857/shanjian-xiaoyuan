@@ -6,6 +6,7 @@ import {
   GRID_ORIGIN_Y,
   TILE,
   TITLE_Y,
+  VIEW_HEIGHT,
   VIEW_WIDTH,
   WORLD_HEIGHT,
 } from '../config';
@@ -168,6 +169,13 @@ export class FarmScene extends Phaser.Scene {
   }
 
 
+  /** 过渡黑幕：自己控制的一块大黑矩形，盖满屏幕（每帧跟随角色） */
+  private curtain!: Phaser.GameObjects.Rectangle;
+  /** 看门狗：过渡超时强制复位，避免任何情况下卡在全黑 */
+  private curtainWatchdog?: Phaser.Time.TimerEvent;
+  /** 「过渡中但黑幕已透明」持续了多久（毫秒）——状态不一致的兜底计时 */
+  private stuckMs = 0;
+
   /**
    * 是否正在切换地图的过渡中（淡出→落位→淡入）。过渡期间冻结移动与交互，
    * 避免「淡出到一半又被走回门格」这类竞态。
@@ -249,6 +257,7 @@ export class FarmScene extends Phaser.Scene {
     this.createNpcs();
     this.createCursor();
     this.createPlayer();
+    this.createCurtain();
     this.bindInput();
 
     // 大地图：相机限定在世界范围内、每帧手动跟随角色（见 followPlayer）。
@@ -333,6 +342,23 @@ export class FarmScene extends Phaser.Scene {
     time.tick(delta);
     // 相机每帧跟随角色（不用 Phaser startFollow 的理由见 followPlayer 注释）
     this.followPlayer();
+    // 黑幕跟着角色跑：尺寸虽大，但位置必须每帧对齐，否则传送后相机会把它甩在身后
+    this.curtain.setPosition(this.player.x, this.player.y);
+
+    // 过渡状态兜底：黑幕已经透明却还标着「过渡中」= 状态不一致，1 秒后强制复位。
+    // 这条不依赖定时器、也不挑「是谁把状态弄脏的」—— 只要出现不一致就自愈，
+    // 是「进村黑屏 / 卡住不动」这类事故的最后一道防线。
+    if (this.transitioning && this.curtain.alpha === 0) {
+      this.stuckMs += delta;
+      if (this.stuckMs > 1000) {
+        this.stuckMs = 0;
+        this.transitioning = false;
+        this.curtainWatchdog?.remove();
+        this.curtainWatchdog = undefined;
+      }
+    } else {
+      this.stuckMs = 0;
+    }
 
     if (this.transitioning) return;
 
@@ -1243,24 +1269,71 @@ export class FarmScene extends Phaser.Scene {
   }
 
   /**
-   * 切换地图（需求 10 的「小小停顿」）：先淡出、再落位、然后淡入。
+   * 切换地图（需求 10 的「小小停顿」）：黑幕淡入 → 落位 → 黑幕淡出。
    *
-   * 停顿不只是好看 —— 它把「我在 A 地」与「我在 B 地」在时间上分开，
-   * 玩家不会因为画面突变而失去方位感；出门/进屋/走路牌都走这一条路径。
+   * **为什么不用相机 fadeOut**：它把「落位与淡入」挂在 fadeOut 的完成事件上，
+   * 那个事件一旦因掉帧、异常或场景状态漏掉，画面就永远停在「淡出完成的全黑」，
+   * 玩家还会因为 transitioning 卡在 true 而一步都动不了（试玩反馈的「进村黑屏」）。
+   * 换成自己 tween 的黑幕之后，整条链路都在自己的控制里；
+   * 再加一层看门狗：超时未完成就强制复位 —— 宁可少一次过渡动画，也不能卡死。
    */
   private useDoor(door: (typeof DOORS)[number]): void {
     if (this.transitioning) return;
     this.transitioning = true;
 
-    const cam = this.cameras.main;
-    cam.fadeOut(TRANSITION_MS / 2, 0, 0, 0);
-    cam.once(Phaser.Cameras.Scene2D.Events.FADE_OUT_COMPLETE, () => {
-      this.setTile(door.to.x, door.to.y, door.face);
-      cam.fadeIn(TRANSITION_MS / 2, 0, 0, 0);
+    const half = TRANSITION_MS / 2;
+    const finish = () => {
       this.transitioning = false;
-      bus.emit('ui:message', { text: door.msg, kind: 'info' });
-      saveNow();
+      this.curtainWatchdog?.remove();
+      this.curtainWatchdog = undefined;
+    };
+
+    this.tweens.add({
+      targets: this.curtain,
+      alpha: 1,
+      duration: half,
+      ease: 'Linear',
+      onComplete: () => {
+        // 全黑之后才落位：这样玩家看不到「画面瞬间跳到别处」
+        this.setTile(door.to.x, door.to.y, door.face);
+        bus.emit('ui:message', { text: door.msg, kind: 'info' });
+        saveNow();
+        this.tweens.add({
+          targets: this.curtain,
+          alpha: 0,
+          duration: half,
+          ease: 'Linear',
+          onComplete: finish,
+        });
+      },
     });
+
+    // 看门狗：正常情况 380ms 就结束了，1.6s 还没好说明有东西卡住 —— 强制收尾
+    this.curtainWatchdog = this.time.delayedCall(1600, () => {
+      if (!this.transitioning) return;
+      this.curtain.setAlpha(0);
+      finish();
+      bus.emit('ui:message', { text: '过渡卡住了，已自动恢复', kind: 'warn' });
+    });
+  }
+
+  /**
+   * 仅测试用：走一次真实过渡，然后立刻打断 tween（模拟回调丢失），
+   * 用来验证看门狗真的能把黑屏救回来 —— 防御机制本身也要被验证过。
+   */
+  debugBreakTransition(): void {
+    this.useDoor(DOORS[0]);
+    this.tweens.killAll();
+  }
+
+  /**
+   * 过渡黑幕。尺寸刻意做得远大于视口、并且每帧跟着角色跑 ——
+   * 这样无论相机怎么滚动、坐标怎么换算，屏幕一定被盖满（不必推敲 zoom 的偏移）。
+   */
+  private createCurtain(): void {
+    this.curtain = this.add
+      .rectangle(0, 0, VIEW_WIDTH * 4, VIEW_HEIGHT * 4, 0x000000, 0)
+      .setDepth(9999);
   }
 
   /**

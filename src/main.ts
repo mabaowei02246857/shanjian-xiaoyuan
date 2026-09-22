@@ -71,6 +71,34 @@ const game = new Phaser.Game(config);
     tool: (id: string) => bus.emit('tool:changed', { tool: id as ToolId }),
     // 大地图：任意世界格直传（村/河等农田格之外的区域测试用）
     warp: (x: number, y: number) => bus.emit('debug:warp', { x, y }),
+    // 测试专用：人为把过渡卡在「全黑 + transitioning=true」，
+    // 用来验证看门狗能不能自动救回来（黑屏这类问题的防线自检）
+    forceStuck: () => {
+      const scene = game.scene.getScene('FarmScene') as unknown as {
+        debugBreakTransition: () => void;
+      };
+      scene.debugBreakTransition();
+      return true;
+    },
+    // 相机与过渡的完整状态（黑屏类问题定位用）
+    cam: () => {
+      const scene = game.scene.getScene('FarmScene') as unknown as {
+        cameras: { main: Phaser.Cameras.Scene2D.Camera };
+        transitioning: boolean;
+        px: number; py: number; tx: number; ty: number;
+      };
+      const cam = scene.cameras.main;
+      const fx = (cam as unknown as {
+        fadeEffect: { isRunning: boolean; isComplete: boolean; direction: boolean; alpha: number };
+      }).fadeEffect;
+      return {
+        scrollX: cam.scrollX, scrollY: cam.scrollY, zoom: cam.zoom,
+        vwX: cam.worldView.x, vwY: cam.worldView.y, vwW: cam.worldView.width, vwH: cam.worldView.height,
+        fade: { running: fx?.isRunning, complete: fx?.isComplete, direction: fx?.direction, alpha: fx?.alpha },
+        transitioning: scene.transitioning,
+        px: scene.px, py: scene.py, tx: scene.tx, ty: scene.ty,
+      };
+    },
     // 相机可视区（渲染时钳制过的实际矩形）—— 世界坐标点击换算以它为准
     camera: () => {
       const scene = game.scene.getScene('FarmScene') as unknown as {
