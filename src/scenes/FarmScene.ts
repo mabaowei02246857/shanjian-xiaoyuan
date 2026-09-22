@@ -75,8 +75,11 @@ const DOORS: ReadonlyArray<{
   msg: string;
 }> = [
   // 农舍门垫 ↔ 屋内
-  { at: DOOR_YARD, to: { x: DOOR_ROOM.x, y: DOOR_ROOM.y + 1 }, face: 'up', msg: '回到屋里。再走上门槛就出去' },
-  { at: DOOR_ROOM, to: { x: DOOR_YARD.x, y: DOOR_YARD.y + 1 }, face: 'down', msg: '来到院子里。地块就在眼前' },
+  // 农舍门垫 ↔ 屋内。落点都往门内挪 2 格、并朝屋子/院子的里侧站 ——
+  // 紧贴门口落脚会让人「不知道往哪走」，往前走一步就是自家院子中央；
+  // 视线朝内也符合「刚出门、正要去干活」的身体朝向
+  { at: DOOR_YARD, to: { x: DOOR_ROOM.x, y: DOOR_ROOM.y + 2 }, face: 'down', msg: '回到屋里。再走上门槛就出去' },
+  { at: DOOR_ROOM, to: { x: DOOR_YARD.x, y: DOOR_YARD.y + 2 }, face: 'down', msg: '来到院子里。地块就在眼前' },
   // 院西南角村口牌 ↔ 邻居村
   { at: { x: 2, y: 11 }, to: { x: 9, y: 31 }, face: 'down', msg: '走到村里了。邻居们都在各自门口' },
   { at: { x: 9, y: 30 }, to: { x: 3, y: 11 }, face: 'up', msg: '回到自家院子' },
