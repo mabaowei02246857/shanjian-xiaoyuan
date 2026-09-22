@@ -23,8 +23,8 @@ import type { TimeSystem } from './timeSystem';
  */
 
 /** 农田网格尺寸。与 FarmScene 的绘制参数同源，避免两处各写一份 */
-export const FARM_COLS = 14;
-export const FARM_ROWS = 9;
+export const FARM_COLS = 20;
+export const FARM_ROWS = 13;
 
 export type MessageKind = 'info' | 'success' | 'warn';
 

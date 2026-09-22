@@ -19,8 +19,16 @@ import type { KVStore } from './storage';
 /** 存储键。带版本号，将来结构不兼容时直接换键名而不是原地改语义 */
 export const SAVE_KEY = 'sjy.save.v1';
 
+
 /** 当前存档结构版本 */
-export const SAVE_VERSION = 1;
+/**
+ * 存档结构版本。**世界坐标体系或农田网格尺寸发生变化时必须 +1** ——
+ * 旧档的地块索引与角色坐标会整体错位，validateSave 会据版本不符直接判为
+ * 「没有存档」，游戏于是干净地重开一局，而不是带着错位数据跑起来。
+ *
+ * v2：TILE 48 → 32、农田 14×9 → 20×13（需求 11「格子缩小」），世界格坐标换算
+ */
+export const SAVE_VERSION = 2;
 
 /** 存档内容 */
 export interface SaveGame {
