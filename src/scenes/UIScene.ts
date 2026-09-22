@@ -1,13 +1,16 @@
 import Phaser from 'phaser';
 
 import { bus } from '../bus';
-import { FONT_FAMILY, HOTBAR_SLOT, HUD_BAR_HEIGHT, MESSAGE_Y, VIEW_WIDTH } from '../config';
+import { FONT_FAMILY, GRID_ORIGIN_Y, HOTBAR_SLOT, HUD_BAR_HEIGHT, MESSAGE_Y, TILE, VIEW_WIDTH } from '../config';
+import { DOORS, NPC_SPOTS } from './FarmScene';
+import { playerPos } from '../session';
 import { economy, flags, hotbar, inventory, relation, restartGame, time } from '../context';
 import { ITEM_BY_ID } from '../data/items';
 import { NPCS } from '../data/npcs';
 import { SEASONS, TOTAL_DAYS } from '../data/seasons';
 import { TOOLS, type ToolId } from '../data/tools';
 import { judgeFestival } from '../systems/festivalSystem';
+import { FARM_COLS, FARM_ROWS } from '../systems/farmSystem';
 import { INVENTORY_SLOTS } from '../systems/inventorySystem';
 import { SPEED_OPTIONS } from '../systems/timeSystem';
 import type { TimeSpeedMinutes } from '../systems/timeSystem';
@@ -45,6 +48,12 @@ const SLOT_STROKE_SELECTED = 0xffd54f;
 const SWATCH_SEED = 0x2e7d32;
 const SWATCH_PRODUCE = 0xf9a825;
 
+/**
+ * 小地图（需求 15）的屏幕位置与缩放。
+ * 世界 960×2688 → 宽 64px 时 scale ≈ 0.0667，高约 179px；放在右上角顶栏之下。
+ */
+const MINIMAP = { x: VIEW_WIDTH - 76, y: 54, w: 64, h: 179, scale: 64 / VIEW_WIDTH };
+
 /** 工具栏整体宽度与按钮位置统一由 bottomBarLayout 提供 —— 测试也从那里读，
  *  避免界面改了而测试还在按旧坐标点，静默失效。 */
 
@@ -70,6 +79,9 @@ export class UIScene extends Phaser.Scene {
   /** 需要随摊位开合整体禁用的一批可点对象 */
   private clickables: Phaser.GameObjects.Rectangle[] = [];
 
+  // ---- 小地图（需求 15）----
+  private minimapPlayer?: Phaser.GameObjects.Arc;
+
   // ---- 工具条（左侧竖排：干不同的活用不同的工具） ----
   private toolRects: Phaser.GameObjects.Rectangle[] = [];
   private toolNames: Phaser.GameObjects.Text[] = [];
@@ -90,6 +102,7 @@ export class UIScene extends Phaser.Scene {
     this.createMessage();
     this.createHotbar();
     this.createToolBar();
+    this.createMinimap();
     this.createSpeedControl();
     this.bindShortcuts();
 
@@ -145,11 +158,11 @@ export class UIScene extends Phaser.Scene {
   // 顶部信息栏
   // -------------------------------------------------------------------------
 
-  /** 每帧更新自动计时的当日进度条（只改宽高，不重建对象） */
+  /** 每帧更新：自动计时的当日进度条 + 小地图上的玩家点（都只改坐标/缩放，不重建对象） */
   update(): void {
-    const progress = time.dayProgress;
     // 进度条宽 = 背景宽 × 进度；用 scaleX 而非 setDisplaySize 避免每帧重算锚点
-    this.dayProgressBar.setScale(progress, 1);
+    this.dayProgressBar.setScale(time.dayProgress, 1);
+    this.updateMinimap();
   }
 
   /** 流速按钮 + 当日进度条（H3 自变量的界面入口） */
@@ -350,6 +363,73 @@ export class UIScene extends Phaser.Scene {
     });
 
     this.renderToolSelection();
+  }
+
+  /**
+   * 小地图（需求 15）：右上角一张世界缩略图，实时标出玩家位置与周边。
+   *
+   * 画在 UIScene 而不是 FarmScene —— 界面场景的定位就是「设计坐标即屏幕坐标」，
+   * 而世界场景带相机滚动，固定屏幕的元素还要额外补偿滚动（先试过，坐标会飘）。
+   * 数据只有三个来源：区域高度（config）、门户与邻居（FarmScene 导出的表）、
+   * 玩家位置（session 的 playerPos，格坐标 × TILE 即世界像素）。
+   */
+  private createMinimap(): void {
+    const { x, y, w, h, scale } = MINIMAP;
+    const g = this.add.graphics();
+
+    // 底板与边框
+    g.fillStyle(0x101a0e, 0.72);
+    g.fillRect(x - 3, y - 3, w + 6, h + 6);
+    g.lineStyle(1, 0x8fae88, 0.7);
+    g.strokeRect(x - 0.5, y - 0.5, w + 1, h + 1);
+
+    // 四个区域的色带（世界 y：院子 / 屋内 / 村庄 / 河边）
+    const band = (y1: number, y2: number, color: number) => {
+      g.fillStyle(color, 0.95);
+      g.fillRect(x, y + y1 * scale, w, (y2 - y1) * scale);
+    };
+    band(0, 672, 0x5b7a4a); // 院子
+    band(672, 1344, 0x6b5238); // 屋内
+    band(1344, 2016, 0x7d6a3a); // 邻居村
+    band(2016, 2688, 0x2f6f8f); // 河边
+
+    // 自家农田
+    const gridW = FARM_COLS * TILE;
+    g.fillStyle(0x8a6a45, 0.9);
+    g.fillRect(
+      x + ((VIEW_WIDTH - gridW) / 2) * scale,
+      y + GRID_ORIGIN_Y * scale,
+      gridW * scale,
+      FARM_ROWS * TILE * scale,
+    );
+
+    // 门 / 路牌（金点）与邻居（蓝点）
+    g.fillStyle(0xffd54f, 1);
+    for (const d of DOORS) {
+      g.fillRect(x + (d.at.x + 0.5) * TILE * scale - 1, y + (d.at.y + 0.5) * TILE * scale - 1, 3, 3);
+    }
+    g.fillStyle(0x9ed4ea, 1);
+    for (const spot of NPC_SPOTS) {
+      g.fillCircle(x + (spot.x + 0.5) * TILE * scale, y + (spot.y + 0.5) * TILE * scale, 1.6);
+    }
+
+    // 玩家点（每帧更新位置）
+    this.minimapPlayer = this.add.circle(0, 0, 2.8, 0xffffff, 1).setStrokeStyle(1, 0x1a2a12, 0.9);
+    addText(this, x + 3, y - 16, '小地图', {
+      fontFamily: FONT_FAMILY,
+      fontSize: '10px',
+      color: '#8fae88',
+    });
+    this.updateMinimap();
+  }
+
+  /** 每帧把玩家点挪到当前世界位置（只改两个坐标，开销可忽略） */
+  private updateMinimap(): void {
+    if (!this.minimapPlayer) return;
+    this.minimapPlayer.setPosition(
+      MINIMAP.x + (playerPos.x + 0.5) * TILE * MINIMAP.scale,
+      MINIMAP.y + (playerPos.y + 0.5) * TILE * MINIMAP.scale,
+    );
   }
 
   /** 选中工具：统一走这一个事件 —— 场景层与高亮都由它驱动 */

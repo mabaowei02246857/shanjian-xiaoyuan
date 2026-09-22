@@ -75,7 +75,7 @@ const DOOR_ROOM = { x: 16, y: 26 };
  * 每条目是「踩在哪 → 送到哪、面朝哪、说什么」。到点多刻意**不在**门格上，
  * 否则落地即在门上，转身就会立刻被送回（出门即回的判定环）。
  */
-const DOORS: ReadonlyArray<{
+export const DOORS: ReadonlyArray<{
   at: { x: number; y: number };
   to: { x: number; y: number };
   face: 'up' | 'down' | 'left' | 'right';
@@ -101,7 +101,7 @@ const DOORS: ReadonlyArray<{
  * 邻居从「我的农田里」搬进了他们自己的村子 —— 玩家要**专程走访**才能聊上话，
  * 「关系」从顺手点一下变成了有来往成本的社交；服务交易也顺势落在他们家门口。
  */
-const NPC_SPOTS: ReadonlyArray<{ npcId: string; x: number; y: number }> = [
+export const NPC_SPOTS: ReadonlyArray<{ npcId: string; x: number; y: number }> = [
   { npcId: 'N01', x: 7, y: 47 }, // 陈伯（功能型：修水车）
   { npcId: 'N02', x: 16, y: 47 }, // 阿云（经济型：代卖收成）
   { npcId: 'N03', x: 23, y: 47 }, // 小满（情感型：卖鱼饵）
@@ -131,6 +131,7 @@ const MOVE_SPEED = 170;
 
 /** 切换地图的过渡总时长（淡出 + 淡入）。需求 10 的「小小停顿」 */
 const TRANSITION_MS = 380;
+
 
 // 光标色。角色与作物的配色统一在 art.ts 的 PALETTE 里，
 // 那里也说明了「作物状态色不随节气变」的理由。
@@ -224,6 +225,7 @@ export class FarmScene extends Phaser.Scene {
   private gridOf(p: number): number {
     return Math.round((p - TILE / 2) / TILE);
   }
+
 
   /**
    * 是否正在切换地图的过渡中（淡出→落位→淡入）。过渡期间冻结移动与交互，
