@@ -13,6 +13,16 @@ import { advanceOneDay, economy, farm, hotbar, inventory, loadOrStartNew, saveNo
 import { CROP_BY_ID } from '../data/crops';
 import { BAIT_ID, FISH_ID } from '../data/items';
 import { FISHING_TOOL, type ToolId } from '../data/tools';
+import {
+  DOORS,
+  DOOR_ROOM,
+  DOOR_YARD,
+  FARM_TILE_X,
+  FARM_TILE_Y,
+  NPC_SPOTS,
+  WATER_RECT,
+  isWalkableTile,
+} from '../data/worldMap';
 import type { SeasonColors } from '../data/seasons';
 import { SEASONS } from '../data/seasons';
 import { flags } from '../session';
@@ -56,76 +66,6 @@ const ORIGIN_X = (VIEW_WIDTH - GRID_W) / 2;
  * 出门的「传送」只是把角色挪两个格子，心智和实现都最简单。
  */
 /**
- * 农田格 → 世界格的偏移。TILE=32 后农田改 20×13 格（640×416 像素，与原
- * 14×48=672 基本等宽），ORIGIN_X=(960-640)/2=160 → 第 5 列、GRID_ORIGIN_Y=96 → 第 3 行。
- *
- * 世界格坐标与像素的换算是 48/32 = 1.5 倍：本文件里所有「格坐标」都按新 TILE
- * 重新标定过，而**绘制的像素值尽量保持原样** —— 这样画面与改造前一致，
- * 只有格子变密。少数从格坐标算出的绘制（门垫/路牌/屋/土路）同步改成按格计算。
- */
-const FARM_TILE_X = ORIGIN_X / TILE;
-const FARM_TILE_Y = GRID_ORIGIN_Y / TILE;
-/** 自家屋门前门垫（院子顶部中央、农舍正下方），格 (16,2) */
-const DOOR_YARD = { x: 16, y: 2 };
-/** 屋内北墙的门（格 (16,26)） */
-const DOOR_ROOM = { x: 16, y: 26 };
-
-/**
- * 大地图的门与路牌（踩上即传送）。
- *
- * 邻居村上线后地图从两区变四区，传送点改用一张表驱动 ——
- * 每条目是「踩在哪 → 送到哪、面朝哪、说什么」。到点多刻意**不在**门格上，
- * 否则落地即在门上，转身就会立刻被送回（出门即回的判定环）。
- */
-export const DOORS: ReadonlyArray<{
-  at: { x: number; y: number };
-  to: { x: number; y: number };
-  face: 'up' | 'down' | 'left' | 'right';
-  msg: string;
-}> = [
-  // 农舍门垫 ↔ 屋内
-  // 农舍门垫 ↔ 屋内。落点都往门内挪 2 格、并朝屋子/院子的里侧站 ——
-  // 紧贴门口落脚会让人「不知道往哪走」，往前走一步就是自家院子中央；
-  // 视线朝内也符合「刚出门、正要去干活」的身体朝向
-  { at: DOOR_YARD, to: { x: DOOR_ROOM.x, y: DOOR_ROOM.y + 2 }, face: 'down', msg: '回到屋里。再走上门槛就出去' },
-  { at: DOOR_ROOM, to: { x: DOOR_YARD.x, y: DOOR_YARD.y + 2 }, face: 'down', msg: '来到院子里。地块就在眼前' },
-  // 院西南角村口牌 ↔ 邻居村
-  { at: { x: 4, y: 17 }, to: { x: 14, y: 47 }, face: 'down', msg: '走到村里了。邻居们都在各自门口' },
-  { at: { x: 14, y: 46 }, to: { x: 4, y: 18 }, face: 'down', msg: '回到自家院子' },
-  // 村东侧小路 ↔ 河边
-  { at: { x: 26, y: 59 }, to: { x: 14, y: 69 }, face: 'down', msg: '来到河边。带上鱼竿和鱼饵' },
-  { at: { x: 4, y: 68 }, to: { x: 25, y: 59 }, face: 'left', msg: '回到村里' },
-];
-
-/**
- * 三位邻居在村里的站位：各自的家门口（世界格）。
- *
- * 邻居从「我的农田里」搬进了他们自己的村子 —— 玩家要**专程走访**才能聊上话，
- * 「关系」从顺手点一下变成了有来往成本的社交；服务交易也顺势落在他们家门口。
- */
-export const NPC_SPOTS: ReadonlyArray<{ npcId: string; x: number; y: number }> = [
-  { npcId: 'N01', x: 7, y: 47 }, // 陈伯（功能型：修水车）
-  { npcId: 'N02', x: 16, y: 47 }, // 阿云（经济型：代卖收成）
-  { npcId: 'N03', x: 23, y: 47 }, // 小满（情感型：卖鱼饵）
-];
-
-/**
- * 可走区域（世界格，含边界）。
- *
- * 边界都按**绘制出来的地面**标定 —— 需求 14「可视即可达」：草地画到哪里，
- * 玩家就该能走到哪里；此前可走区比地面小一圈，远处那片草地看得见走不到。
- * 院子 / 屋内 / 村里 / 河岸四块地面各对应一个矩形，河面单独列（可点不可走）。
- */
-const YARD_RECT = { x1: 2, y1: 3, x2: 28, y2: 19 };
-const ROOM_RECT = { x1: 8, y1: 27, x2: 22, y2: 38 };
-const VILLAGE_RECT = { x1: 3, y1: 44, x2: 27, y2: 61 };
-const RIVERBANK_RECT = { x1: 3, y1: 65, x2: 27, y2: 74 };
-/** 屋门前走廊（标题与农田之间，门垫所在行的左右几格） */
-const PORCH_RECT = { x1: 14, y1: 2, x2: 17, y2: 2 };
-/** 河面（不可走，但可点击钓鱼） */
-const WATER_RECT = { x1: 5, y1: 75, x2: 25, y2: 80 };
-
-/**
  * 移动速度（世界像素/秒）。连续移动取代了「每次跳一格」：
  * 170 px/s 约合每秒 5.3 格（TILE=32），转向与贴边可控，长按不会一冲到底。
  */
@@ -133,7 +73,6 @@ const MOVE_SPEED = 170;
 
 /** 切换地图的过渡总时长（淡出 + 淡入）。需求 10 的「小小停顿」 */
 const TRANSITION_MS = 380;
-
 
 // 光标色。角色与作物的配色统一在 art.ts 的 PALETTE 里，
 // 那里也说明了「作物状态色不随节气变」的理由。
@@ -278,9 +217,15 @@ export class FarmScene extends Phaser.Scene {
     // 角色位置随存档往返；旧档/非法位置回出生点（自己屋里）
     this.px = (playerPos.x + 0.5) * TILE;
     this.py = (playerPos.y + 0.5) * TILE;
-    if (!this.walkable(this.tx, this.ty)) {
-      this.px = (PLAYER_SPAWN.x + 0.5) * TILE;
-      this.py = (PLAYER_SPAWN.y + 0.5) * TILE;
+    if (!this.canStand(this.px, this.py)) {
+      // 出生点也不可走 = 坐标体系与可走区定义脱节（TILE 改过一次就踩过），
+      // 这时别把玩家丢在墙里，就近扫出一块能站的地 —— 卡死比位置不准严重得多
+      const found = this.findStandableNear(PLAYER_SPAWN.x, PLAYER_SPAWN.y) ?? { x: PLAYER_SPAWN.x, y: PLAYER_SPAWN.y };
+      this.px = (found.x + 0.5) * TILE;
+      this.py = (found.y + 0.5) * TILE;
+      playerPos.x = found.x;
+      playerPos.y = found.y;
+      bus.emit('ui:message', { text: '出生点被占住了，已把你挪到旁边', kind: 'warn' });
     }
 
     // 节气色彩系统：背景与土壤色由当前节气决定（读档开局直接落到该节气色）
@@ -427,6 +372,24 @@ export class FarmScene extends Phaser.Scene {
     playerPos.x = this.tx;
     playerPos.y = this.ty;
     this.updateCursor();
+  }
+
+  /**
+   * 从给定格向外一圈圈找第一块能站的地（螺旋搜索）。
+   * 只用在「出生点不可走」这种兜底场景：宁可把玩家挪半屏，也不能让他卡住。
+   */
+  private findStandableNear(cx: number, cy: number, maxR = 12): { x: number; y: number } | null {
+    for (let r = 0; r <= maxR; r += 1) {
+      for (let dy = -r; dy <= r; dy += 1) {
+        for (let dx = -r; dx <= r; dx += 1) {
+          if (Math.max(Math.abs(dx), Math.abs(dy)) !== r) continue;
+          const gx = cx + dx;
+          const gy = cy + dy;
+          if (this.canStand((gx + 0.5) * TILE, (gy + 0.5) * TILE)) return { x: gx, y: gy };
+        }
+      }
+    }
+    return null;
   }
 
   /** 尝试沿某一轴移动：目标位置脚底碰撞体覆盖的格全部可走才生效 */
@@ -1365,14 +1328,12 @@ export class FarmScene extends Phaser.Scene {
   // 大地图：可走判定、传送与坐标换算
   // -------------------------------------------------------------------------
 
-  /** 院子（放宽到贴近界面边缘）、门口走廊、屋内、村里、河岸可走；门格单独放行 */
+  /**
+   * 某一格能不能站。规则本体在 data/worldMap.ts（纯数据 + 纯函数）——
+   * 场景只做调用，测试则直接对规则本体做断言。
+   */
   private walkable(x: number, y: number): boolean {
-    const inRect = (r: { x1: number; y1: number; x2: number; y2: number }) =>
-      x >= r.x1 && x <= r.x2 && y >= r.y1 && y <= r.y2;
-    if (DOORS.some((d) => d.at.x === x && d.at.y === y)) return true;
-    return (
-      inRect(YARD_RECT) || inRect(ROOM_RECT) || inRect(VILLAGE_RECT) || inRect(RIVERBANK_RECT) || inRect(PORCH_RECT)
-    );
+    return isWalkableTile(x, y);
   }
 
   /** 直接把角色放到某个世界格（传送 / 重开 / 读档后落位），并对准相机 */

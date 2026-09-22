@@ -1,0 +1,170 @@
+import { describe, expect, it } from 'vitest';
+
+import { PLAYER_SPAWN } from '../src/session';
+import { FARM_COLS, FARM_ROWS } from '../src/systems/farmSystem';
+import { GRID_ORIGIN_Y, TILE, VIEW_WIDTH, WORLD_HEIGHT } from '../src/config';
+import {
+  DOORS,
+  DOOR_ROOM,
+  FARM_PIXEL_RECT,
+  FARM_TILE_X,
+  FARM_TILE_Y,
+  NPC_SPOTS,
+  ORIGIN_X,
+  REGION_BANDS,
+  RIVERBANK_RECT,
+  ROOM_RECT,
+  VILLAGE_RECT,
+  WATER_RECT,
+  WORLD_TILES,
+  YARD_RECT,
+  gridOfPixel,
+  isWalkableTile,
+  tileCenter,
+} from '../src/data/worldMap';
+
+/**
+ * 世界地图的骨架约束。
+ *
+ * 这个文件的存在理由是一次**真实事故**：TILE 从 48 改到 32 时，地图里几乎所有
+ * 坐标都换算过去了，唯独漏掉 session 里的出生点 —— 结果人物出生在墙里，
+ * 一步都动不了，而当时所有测试都是绿的（没有任何断言把「出生点」和
+ * 「可走区」绑在一起）。
+ *
+ * 所以这里测的不是「某个数字等于多少」，而是**几条必须永远成立的关系**：
+ *   - 出生点可走；
+ *   - 每个门户的触发格与落点格都可走（落点不可走 = 传送过去就卡死）；
+ *   - 区域不越界、农田落在世界内、区域分界与世界高度自洽。
+ * 以后谁再改坐标体系，这些约束会立刻把问题指出来。
+ */
+
+const rects = { 院子: YARD_RECT, 屋内: ROOM_RECT, 邻居村: VILLAGE_RECT, 河岸: RIVERBANK_RECT };
+
+describe('世界骨架 —— 关键位置必须可走', () => {
+  it('出生点可走（改坐标体系时最容易漏的一条）', () => {
+    expect(
+      isWalkableTile(PLAYER_SPAWN.x, PLAYER_SPAWN.y),
+      `出生点 (${PLAYER_SPAWN.x}, ${PLAYER_SPAWN.y}) 落在可走区之外 —— 人物会一步都动不了`,
+    ).toBe(true);
+  });
+
+  it('每个门户的触发格可走（走不到就点不着）', () => {
+    for (const d of DOORS) {
+      expect(
+        isWalkableTile(d.at.x, d.at.y),
+        `门户触发格 (${d.at.x}, ${d.at.y}) 不可走`,
+      ).toBe(true);
+    }
+  });
+
+  it('每个门户的落点格可走（落点不可走 = 传送过去就卡死）', () => {
+    for (const d of DOORS) {
+      expect(
+        isWalkableTile(d.to.x, d.to.y),
+        `门户落点 (${d.to.x}, ${d.to.y}) 不可走`,
+      ).toBe(true);
+    }
+  });
+
+  it('落点不落在任何门户的触发格上（否则落地就被再次传送）', () => {
+    for (const d of DOORS) {
+      const ontoAnotherDoor = DOORS.some((o) => o.at.x === d.to.x && o.at.y === d.to.y);
+      expect(ontoAnotherDoor, `落点 (${d.to.x}, ${d.to.y}) 正好是另一个门户的触发格`).toBe(false);
+    }
+  });
+
+  it('邻居站位可走（否则玩家走不到他跟前说话）', () => {
+    for (const spot of NPC_SPOTS) {
+      expect(isWalkableTile(spot.x, spot.y), `邻居 ${spot.npcId} 站在不可走的格上`).toBe(true);
+    }
+  });
+});
+
+describe('世界骨架 —— 范围与自洽', () => {
+  it('所有可走区域都落在世界范围内', () => {
+    for (const [name, r] of Object.entries(rects)) {
+      expect(r.x1, `${name} 左边界越界`).toBeGreaterThanOrEqual(0);
+      expect(r.y1, `${name} 上边界越界`).toBeGreaterThanOrEqual(0);
+      expect(r.x2, `${name} 右边界越界`).toBeLessThan(WORLD_TILES.cols);
+      expect(r.y2, `${name} 下边界越界`).toBeLessThan(WORLD_TILES.rows);
+      expect(r.x1).toBeLessThanOrEqual(r.x2);
+      expect(r.y1).toBeLessThanOrEqual(r.y2);
+    }
+  });
+
+  it('农田网格落在世界内，且起点是整格（否则地块与格线会错开半格）', () => {
+    expect(Number.isInteger(FARM_TILE_X)).toBe(true);
+    expect(Number.isInteger(FARM_TILE_Y)).toBe(true);
+    expect(FARM_TILE_X).toBeGreaterThanOrEqual(0);
+    // 农田最右一格仍在世界内
+    expect(FARM_TILE_X + FARM_COLS).toBeLessThanOrEqual(WORLD_TILES.cols);
+    expect(FARM_TILE_Y + FARM_ROWS).toBeLessThanOrEqual(WORLD_TILES.rows);
+    expect(FARM_PIXEL_RECT.x).toBe(ORIGIN_X);
+    expect(FARM_PIXEL_RECT.y).toBe(GRID_ORIGIN_Y);
+  });
+
+  it('世界尺寸与 TILE 整除（区域边界不会被格子切开）', () => {
+    expect(WORLD_HEIGHT % TILE).toBe(0);
+    expect(VIEW_WIDTH % TILE).toBe(0);
+    expect(WORLD_TILES.cols).toBe(VIEW_WIDTH / TILE);
+    expect(WORLD_TILES.rows).toBe(WORLD_HEIGHT / TILE);
+  });
+
+  it('区域分界与世界高度自洽（小地图的色带才画得对）', () => {
+    expect(REGION_BANDS[0].from).toBe(0);
+    expect(REGION_BANDS[REGION_BANDS.length - 1].to).toBe(WORLD_HEIGHT);
+    for (let i = 1; i < REGION_BANDS.length; i += 1) {
+      expect(REGION_BANDS[i].from).toBe(REGION_BANDS[i - 1].to);
+    }
+  });
+
+  it('河面不可走、区域之外不可走、门格例外可走', () => {
+    // 取河面正中
+    const wx = Math.floor((WATER_RECT.x1 + WATER_RECT.x2) / 2);
+    const wy = Math.floor((WATER_RECT.y1 + WATER_RECT.y2) / 2);
+    expect(isWalkableTile(wx, wy)).toBe(false);
+    expect(isWalkableTile(-1, 0)).toBe(false);
+    expect(isWalkableTile(WORLD_TILES.cols, 0)).toBe(false);
+    // 门格虽然可能落在区域之外（如村口回程牌），也必须可走
+    for (const d of DOORS) {
+      expect(isWalkableTile(d.at.x, d.at.y)).toBe(true);
+    }
+  });
+
+  it('像素 ↔ 格 换算自洽（移动与碰撞都依赖它）', () => {
+    for (const g of [0, 1, 5, 16, 31, 83]) {
+      expect(gridOfPixel(tileCenter(g))).toBe(g);
+    }
+    // 半步位置落在两格之间时，取更近的一格
+    expect(gridOfPixel(tileCenter(10) + TILE / 2)).toBe(11);
+    expect(gridOfPixel(tileCenter(10) - TILE / 2)).toBe(10);
+  });
+});
+
+describe('世界骨架 —— 区域连通性', () => {
+  it('四个区域各有一段可走区间，且区间之间靠门户衔接', () => {
+    // 院子 ↔ 屋内：两个方向都必须存在。
+    // 注意屋内的门格开在北墙上，本身就落在 ROOM_RECT 之外（由门格特判放行），
+    // 所以这里按「落在屋内区间内的落点」判断，而不是拿门格去套矩形
+    const intoRoom = DOORS.find((d) => d.to.y >= ROOM_RECT.y1 && d.to.y <= ROOM_RECT.y2);
+    expect(intoRoom, '没有任何门户通向屋内').toBeDefined();
+    const outRoom = DOORS.find((d) => d.at.y === DOOR_ROOM.y && d.to.y <= YARD_RECT.y2);
+    expect(outRoom, '没有任何门户从屋内通回院子').toBeDefined();
+
+    // 院子 ↔ 村（两个方向）
+    expect(DOORS.some((d) => d.at.y <= YARD_RECT.y2 && d.to.y >= VILLAGE_RECT.y1)).toBe(true);
+    expect(DOORS.some((d) => d.at.y >= VILLAGE_RECT.y1 && d.to.y <= YARD_RECT.y2)).toBe(true);
+
+    // 村 ↔ 河（两个方向）
+    expect(DOORS.some((d) => d.at.y >= VILLAGE_RECT.y1 && d.to.y >= RIVERBANK_RECT.y1)).toBe(true);
+    expect(DOORS.some((d) => d.at.y >= RIVERBANK_RECT.y1 && d.to.y <= VILLAGE_RECT.y2)).toBe(true);
+  });
+
+  it('门户成对出现：每一对的两个方向都有（不然会走进死路）', () => {
+    // 按落点是否落在某个区域来分组，粗略校验「去」与「回」都存在
+    const forward = DOORS.filter((d) => d.to.y > d.at.y);
+    const backward = DOORS.filter((d) => d.to.y < d.at.y);
+    expect(forward.length).toBeGreaterThan(0);
+    expect(backward.length).toBeGreaterThan(0);
+  });
+});

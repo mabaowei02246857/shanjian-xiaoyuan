@@ -2,7 +2,7 @@ import Phaser from 'phaser';
 
 import { bus } from '../bus';
 import { FONT_FAMILY, GRID_ORIGIN_Y, HOTBAR_SLOT, HUD_BAR_HEIGHT, MESSAGE_Y, TILE, VIEW_WIDTH } from '../config';
-import { DOORS, NPC_SPOTS } from './FarmScene';
+import { DOORS, NPC_SPOTS } from '../data/worldMap';
 import { playerPos } from '../session';
 import { audio, craft, economy, flags, hotbar, inventory, relation, restartGame, time, upgrades } from '../context';
 import { RECIPES } from '../data/recipes';

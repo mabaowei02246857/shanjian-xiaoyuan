@@ -47,8 +47,12 @@ export const STARTER_SEED_COUNT = 6;
  * 角色出生点：自己屋里（大地图下方的房间区域，世界格坐标）。
  * 大地图上线后「初始设在房间内部，出房间换到小院」—— 立项里
  * 「一天从家里开始」的节奏感由出生点直接体现。
+ *
+ * ⚠️ 这个坐标必须落在 FarmScene 的屋内可走区内（ROOM_RECT）。
+ * TILE 从 48 改到 32 时它漏改了，结果出生点落在墙里、人物一步都动不了 ——
+ * 现在由 tests/worldRegions.test.ts 守住这条约束，改坐标体系时会立刻失败。
  */
-export const PLAYER_SPAWN = { x: 10, y: 20 } as const;
+export const PLAYER_SPAWN = { x: 16, y: 31 } as const;
 
 /**
  * 角色当前的世界格坐标（格子 = TILE 像素）。
