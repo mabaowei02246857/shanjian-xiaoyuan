@@ -44,6 +44,25 @@ export class SfxScene extends Phaser.Scene {
     for (const f of files) this.load.audio(f, `${f}.mp3`);
   }
 
+  /**
+   * 统一的「放一个音」入口：先检查缓存，再用 try/catch 兜住。
+   *
+   * 为什么必须有这一层：**单文件版（file:// 双击打开）不内联音频文件**，
+   * preload 加载不到 → 缓存里没有这些 key → 直接 sound.play 会抛
+   * 「Audio key not found in cache」，异常从事件回调里冒出去，
+   * 结果就是**整个场景停摆、任何按键没反应，只能刷新**。
+   * 游戏里「没声音」是很小的损失，「玩不了」是致命的 —— 宁可静音。
+   */
+  private playFile(file: string, volume: number): void {
+    const key = `${AUDIO_BASE}/${file}`;
+    try {
+      if (!this.cache.audio.exists(key)) return;
+      this.sound.play(key, { volume });
+    } catch {
+      // 音频不可用不该影响游戏本身
+    }
+  }
+
   create(): void {
     // 首次手势解锁音频，然后补上环境声（见类注释第 1 点）
     const unlock = () => {
@@ -63,9 +82,7 @@ export class SfxScene extends Phaser.Scene {
         bus.on(event as never, () => {
           if (!this.unlocked) return;
           // 音效音量随设置面板实时变化（需求 9）
-          this.sound.play(`${AUDIO_BASE}/${mapping.file}`, {
-            volume: mapping.volume * audio.effective('sfx'),
-          });
+          this.playFile(mapping.file, mapping.volume * audio.effective('sfx'));
         }),
       );
     }
@@ -103,6 +120,8 @@ export class SfxScene extends Phaser.Scene {
     const mapping = AMBIENT_BY_SEASON[seasonId];
     if (!mapping) return;
 
+    // 环境声同样先检查缓存：单文件版里没有它，直接 add/play 会抛异常
+    if (!this.cache.audio.exists(`${AUDIO_BASE}/${mapping.file}`)) return;
     this.ambient = this.sound.add(`${AUDIO_BASE}/${mapping.file}`, {
       loop: true,
       volume: 0,
