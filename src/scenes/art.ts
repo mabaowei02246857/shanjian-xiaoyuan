@@ -726,7 +726,6 @@ export { KEY_SOIL };
 // ---------------------------------------------------------------------------
 
 const KEY_GRASS = 'sjy-grass';
-const KEY_WEED = 'sjy-weed';
 const KEY_ROCK = 'sjy-rock';
 
 /**
@@ -771,38 +770,69 @@ export function makeGrassTexture(scene: Phaser.Scene): string {
  * 杂草纹理：一簇歪斜的野草。
  * 画成「明显不属于农田」的样子 —— 颜色偏黄褐、姿态凌乱，
  * 与整齐的作物形成反差，玩家一看就知道「这是该清掉的杂草」。
+ *
+ * 三个变体（单株 / 双株 / 三株带小花）供同一格内叠加使用 ——
+ * 试玩反馈「星露谷的杂草一格不止一株，看起来十分茂盛」：
+ * 一格内随机放 1–3 株不同变体 + 偏移/缩放/翻转，草地才显得长满了草。
  */
+const WEED_VARIANT_KEYS = ['sjy-weed-a', 'sjy-weed-b', 'sjy-weed-c'];
+
+export function makeWeedTextures(scene: Phaser.Scene): string[] {
+  if (scene.textures.exists(WEED_VARIANT_KEYS[0])) return WEED_VARIANT_KEYS;
+
+  const variants: Array<Array<{ dx: number; h: number; lean: number; flower: boolean }>> = [
+    // A：单株高草，叶子细长
+    [{ dx: 0, h: 24, lean: 3, flower: true }],
+    // B：双株（一高一矮），最像野地里成簇长的草
+    [
+      { dx: -6, h: 18, lean: -4, flower: false },
+      { dx: 5, h: 22, lean: 3, flower: true },
+    ],
+    // C：三株小簇，密而矮
+    [
+      { dx: -9, h: 14, lean: -5, flower: false },
+      { dx: 0, h: 17, lean: 1, flower: false },
+      { dx: 9, h: 13, lean: 6, flower: true },
+    ],
+  ];
+
+  variants.forEach((blades, i) => {
+    const g = offscreen(scene);
+    const cx = TILE / 2;
+    const gy = TILE - 8;
+
+    for (const b of blades) {
+      const baseX = cx + b.dx;
+      const tipX = baseX + b.lean;
+      const tipY = gy - b.h;
+
+      // 草茎（两段折线，看起来是弯的而不是根根直棍）
+      g.lineStyle(2, 0x7a8a3a, 0.92);
+      g.beginPath();
+      g.moveTo(baseX, gy);
+      g.lineTo(baseX + b.lean * 0.4, gy - b.h * 0.55);
+      g.lineTo(tipX, tipY);
+      g.strokePath();
+
+      // 叶尖的草穗 / 小花
+      g.fillStyle(b.flower ? 0xc9c07a : 0x9a8a4a, 0.9);
+      g.fillEllipse(tipX, tipY - 2, 5, 3);
+      if (b.flower) {
+        g.fillStyle(0xe8dc9a, 0.85);
+        g.fillEllipse(tipX, tipY - 4, 3, 2);
+      }
+    }
+
+    g.generateTexture(WEED_VARIANT_KEYS[i], TILE, TILE);
+    g.destroy();
+  });
+
+  return WEED_VARIANT_KEYS;
+}
+
+/** 兼容入口：只要一个杂草纹理的地方（如测试）取第一个变体 */
 export function makeWeedTexture(scene: Phaser.Scene): string {
-  if (scene.textures.exists(KEY_WEED)) return KEY_WEED;
-
-  const g = offscreen(scene);
-  const cx = TILE / 2;
-  const gy = TILE - 8;
-
-  // 三根歪斜的草茎
-  g.lineStyle(2, 0x7a8a3a, 0.9);
-  g.beginPath();
-  g.moveTo(cx - 7, gy);
-  g.lineTo(cx - 12, gy - 16);
-  g.strokePath();
-  g.beginPath();
-  g.moveTo(cx, gy);
-  g.lineTo(cx + 1, gy - 20);
-  g.strokePath();
-  g.beginPath();
-  g.moveTo(cx + 7, gy);
-  g.lineTo(cx + 13, gy - 14);
-  g.strokePath();
-
-  // 草穗
-  g.fillStyle(0x9a8a4a, 0.9);
-  g.fillEllipse(cx - 12, gy - 18, 5, 3);
-  g.fillEllipse(cx + 1, gy - 22, 5, 3);
-  g.fillEllipse(cx + 13, gy - 16, 5, 3);
-
-  g.generateTexture(KEY_WEED, TILE, TILE);
-  g.destroy();
-  return KEY_WEED;
+  return makeWeedTextures(scene)[0];
 }
 
 /** 石块纹理：一块灰扑扑的石头，带点高光做出体积 */
@@ -826,7 +856,7 @@ export function makeRockTexture(scene: Phaser.Scene): string {
   return KEY_ROCK;
 }
 
-export { KEY_GRASS, KEY_WEED, KEY_ROCK };
+export { KEY_GRASS, KEY_ROCK };
 
 // ---------------------------------------------------------------------------
 // 工具图标

@@ -98,6 +98,13 @@ const game = new Phaser.Game(config);
       return out;
     },
     fish: () => inventory.countOf(FISH_ID),
+    // 角色位置（世界像素）与所在格 —— 验证半步移动与门口传送用
+    pos: () => {
+      const scene = game.scene.getScene('FarmScene') as unknown as {
+        px: number; py: number; tx: number; ty: number;
+      };
+      return { px: scene.px, py: scene.py, tx: scene.tx, ty: scene.ty };
+    },
     // 直接触发一次邻居交谈（绕过点击命中），用于二分定位对话链路问题
     interact: (npcId: string) => bus.emit('npc:interact', { npcId }),
   },

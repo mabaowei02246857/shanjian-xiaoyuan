@@ -34,7 +34,7 @@ import {
   makeToolTextures,
   makeWaterTexture,
   makeWaterwheelTexture,
-  makeWeedTexture,
+  makeWeedTextures,
 } from './art';
 import { addText, applyRenderScale } from './renderScale';
 
@@ -155,7 +155,8 @@ export class FarmScene extends Phaser.Scene {
   private soilGrains: Phaser.GameObjects.Image[][] = [];
   private cropSprites: Phaser.GameObjects.Image[][] = [];
   /** 杂物精灵（杂草/石块），key = "col,row" */
-  private debrisSprites = new Map<string, Phaser.GameObjects.Image>();
+  /** 每格杂物对应的精灵（一格可能叠了多株草，所以是数组） */
+  private debrisSprites = new Map<string, Phaser.GameObjects.Image[]>();
 
   private player!: Phaser.GameObjects.Image;
   private cursor!: Phaser.GameObjects.Rectangle;
@@ -173,9 +174,41 @@ export class FarmScene extends Phaser.Scene {
   /** 河里的水车（修好后出现并转动） */
   private waterwheelSprite?: Phaser.GameObjects.Image;
 
-  /** 角色所在的世界格（一格 = TILE 像素）。院子与屋内共用这张大地图 */
-  private tx = 0;
-  private ty = 0;
+  /**
+   * 角色位置（世界像素）。
+   *
+   * 每步移动 TILE/2（半格）而不是整格 —— 试玩反馈「移动不精准、有时一次跳
+   * 两个格子」，根因是整格移动 + tween 太快，掉一帧就跨过一整格；跨格时会
+   * **跳过门口格**，于是「出不去门 / 不小心又被传送回去」。半步移动把粒度
+   * 减半，视觉与判定都细了一倍，且不动 TILE —— 换个 TILE 要牵动全部硬编码
+   * 坐标、农田尺寸与既有存档，代价远大于收益。
+   */
+  private px = 0;
+  private py = 0;
+
+  /** 当前所在格（由像素位置派生）。距离检查、农田换算、门判定都用它 */
+  private get tx(): number {
+    return Math.round((this.px - TILE / 2) / TILE);
+  }
+
+  private get ty(): number {
+    return Math.round((this.py - TILE / 2) / TILE);
+  }
+
+  /** 像素位置 → 格坐标（与 tx/ty 同一套换算，供移动预判使用） */
+  private gridOf(p: number): number {
+    return Math.round((p - TILE / 2) / TILE);
+  }
+
+  /**
+   * 门是否可触发。踩到门格传送后置 false，**松开方向键**才重新武装。
+   *
+   * 这一条治的是试玩反馈「出门时不小心又会回屋内、回去也一不小心又出去」：
+   * 传送落点紧邻门格，玩家按住方向键不放时落地后立刻又走回门格，被再次传送。
+   * 要求「先松手」等于要求「这是一次新的主动操作」，误触发就此消失；
+   * 而玩家真想进出时，松开再按照常工作。
+   */
+  private doorArmed = true;
   /** 朝向。除了驱动贴图，Space 键操作「面前一格」也要用它 */
   private facing: 'up' | 'down' | 'left' | 'right' = 'down';
   /** 当前手持的农具。工具栏（UIScene）切换时经事件总线同步过来 */
@@ -210,11 +243,11 @@ export class FarmScene extends Phaser.Scene {
     const mode = loadOrStartNew();
 
     // 角色位置随存档往返；旧档/非法位置回出生点（自己屋里）
-    this.tx = playerPos.x;
-    this.ty = playerPos.y;
+    this.px = (playerPos.x + 0.5) * TILE;
+    this.py = (playerPos.y + 0.5) * TILE;
     if (!this.walkable(this.tx, this.ty)) {
-      this.tx = PLAYER_SPAWN.x;
-      this.ty = PLAYER_SPAWN.y;
+      this.px = (PLAYER_SPAWN.x + 0.5) * TILE;
+      this.py = (PLAYER_SPAWN.y + 0.5) * TILE;
     }
 
     // 节气色彩系统：背景与土壤色由当前节气决定（读档开局直接落到该节气色）
@@ -328,16 +361,23 @@ export class FarmScene extends Phaser.Scene {
     const right = this.cursors.right.isDown || this.keyD.isDown;
     const up = this.cursors.up.isDown || this.keyW.isDown;
     const down = this.cursors.down.isDown || this.keyS.isDown;
-    if (!left && !right && !up && !down) return;
 
-    const nextX = this.tx + (right ? 1 : left ? -1 : 0);
-    const nextY = this.ty + (down ? 1 : up ? -1 : 0);
-    if (nextX === this.tx && nextY === this.ty) return;
+    // 方向键全部松开 = 玩家完成了一次「停顿」，重新武装门禁（理由见 doorArmed）
+    if (!left && !right && !up && !down) {
+      this.doorArmed = true;
+      return;
+    }
+
+    // 半格移动：步长 TILE/2，位置用像素 —— 精细度翻倍，门口格不会被跨过
+    const step = TILE / 2;
+    const nextX = this.px + (right ? step : left ? -step : 0);
+    const nextY = this.py + (down ? step : up ? -step : 0);
+    if (nextX === this.px && nextY === this.py) return;
     // 可走判定取代此前的「钳制在农田网格内」—— 大地图上还有屋内与门口
-    if (!this.walkable(nextX, nextY)) return;
+    if (!this.walkable(this.gridOf(nextX), this.gridOf(nextY))) return;
 
-    this.tx = nextX;
-    this.ty = nextY;
+    this.px = nextX;
+    this.py = nextY;
 
     // 先定朝向再走：横向优先（斜向按键时不至于出现「朝上却往右走」的错位感）
     if (left) this.face('left');
@@ -726,12 +766,19 @@ export class FarmScene extends Phaser.Scene {
     const reward = DEBRIS_REWARD[cleared];
     economy.gain(reward);
 
-    // 移除精灵
-    const sprite = this.debrisSprites.get(`${col},${row}`);
-    if (sprite) {
-      sprite.destroy();
-      this.debrisSprites.delete(`${col},${row}`);
+    // 移除该格的全部精灵（一格可能有多株草）—— 带一点向上飘散的消失动画
+    const sprites = this.debrisSprites.get(`${col},${row}`) ?? [];
+    for (const sprite of sprites) {
+      this.tweens.add({
+        targets: sprite,
+        y: sprite.y - 10,
+        alpha: 0,
+        scale: sprite.scale * 0.6,
+        duration: 180,
+        onComplete: () => sprite.destroy(),
+      });
     }
+    this.debrisSprites.delete(`${col},${row}`);
 
     // 飘字：+N 文
     this.floatText(col, row, `+${reward} 文`, '#ffd54f');
@@ -802,19 +849,54 @@ export class FarmScene extends Phaser.Scene {
    * 杂物独立于地块状态机 —— 它们是「点击清除给点小钱」的低门槛反馈，
    * 让玩家在作物生长的空档有事可做、有东西可捡（星露谷式杂活的核心快感）。
    */
+  /**
+   * 铺开开局杂物。
+   *
+   * 杂草按「一格多株」摆：同一格里随机 1–3 株不同变体，各带随机的
+   * 偏移 / 缩放 / 翻转 —— 试玩反馈「星露谷的杂草一格不止一株，看起来
+   * 十分茂盛」，单株一格的排布像插旗子，成簇才有野草的感觉。
+   * 清除时按格清（farm 层仍是「一格一个杂物」），视觉与逻辑解耦。
+   */
   private createDebris(): void {
-    const weedKey = makeWeedTexture(this);
+    const weedKeys = makeWeedTextures(this);
     const rockKey = makeRockTexture(this);
+
+    // 与 farmSystem 同一套确定性随机（固定种子）：杂草的株型与偏移
+    // 每次重开都可复现，不会出现「同一份存档读档后杂草换了长相」
+    let seed = 20260922;
+    const rnd = () => {
+      seed = (seed * 1664525 + 1013904223) % 4294967296;
+      return seed / 4294967296;
+    };
 
     for (let row = 0; row < farm.height; row += 1) {
       for (let col = 0; col < farm.width; col += 1) {
         const kind = farm.debrisAt(col, row);
         if (!kind) continue;
 
-        const sprite = this.add
-          .image(this.cellX(col), this.cellY(row), kind === 'weed' ? weedKey : rockKey)
-          .setDepth(DEPTH_CROP + 1); // 压在作物之上，但低于光标
-        this.debrisSprites.set(`${col},${row}`, sprite);
+        const cx = this.cellX(col);
+        const cy = this.cellY(row);
+
+        if (kind === 'rock') {
+          const rock = this.add.image(cx, cy, rockKey).setDepth(DEPTH_CROP + 1);
+          this.debrisSprites.set(`${col},${row}`, [rock]);
+          continue;
+        }
+
+        // 一格 1–3 株草，各带随机株型 / 偏移 / 缩放 / 翻转
+        const count = 1 + Math.floor(rnd() * 3);
+        const group: Phaser.GameObjects.Image[] = [];
+        for (let i = 0; i < count; i += 1) {
+          const key = weedKeys[Math.floor(rnd() * weedKeys.length)];
+          group.push(
+            this.add
+              .image(cx + (rnd() - 0.5) * TILE * 0.5, cy + (rnd() - 0.5) * TILE * 0.3, key)
+              .setScale(0.72 + rnd() * 0.4)
+              .setFlipX(rnd() < 0.5)
+              .setDepth(DEPTH_CROP + 1 + i * 0.01),
+          );
+        }
+        this.debrisSprites.set(`${col},${row}`, group);
       }
     }
   }
@@ -826,7 +908,7 @@ export class FarmScene extends Phaser.Scene {
   }
 
   private createPlayer(): void {
-    this.player = this.add.image(this.tileCenterX(this.tx), this.tileCenterY(this.ty), this.farmerKeys.down);
+    this.player = this.add.image(this.px, this.py, this.farmerKeys.down);
     this.player.setDepth(DEPTH_PLAYER);
     // 原点放在脚底附近：角色的「位置」应当是脚踩在格子上。
     // 若用默认的中心原点，换个朝向或改一次纹理高度，人就会看起来浮在半空。
@@ -1122,18 +1204,25 @@ export class FarmScene extends Phaser.Scene {
     this.moving = true;
     this.tweens.add({
       targets: this.player,
-      x: this.tileCenterX(this.tx),
-      y: this.tileCenterY(this.ty),
-      duration: 110,
+      x: this.px,
+      y: this.py,
+      // 半步距离只有整格的一半，时长同步减半，移动速度感与原来一致
+      duration: 70,
       onComplete: () => {
         this.moving = false;
-        // 位置随存档往返：每走一步就记下来（真正的落盘发生在随后的 saveNow 里）
+        // 位置随存档往返：每走一步就记下来（真正的落盘发生在随后的 saveNow 里）。
+        // 存档仍存「格」而不是像素 —— 旧档的 player 字段语义不变，读档不会错位
         playerPos.x = this.tx;
         playerPos.y = this.ty;
         // 走到门/路牌：查传送表。传送放在「到达」之后 ——
-        // 走上门格的那一步先播完，再被送到另一头
+        // 走上门格的那一步先播完，再被送到另一头。
+        // 且必须 doorArmed（玩家已松开过方向键）才触发：传送落点紧邻门格，
+        // 否则按住方向键不放会在落地后立刻又被送回去（试玩反馈的来回穿门）
         const door = DOORS.find((d) => d.at.x === this.tx && d.at.y === this.ty);
-        if (door) this.useDoor(door);
+        if (door && this.doorArmed) {
+          this.doorArmed = false;
+          this.useDoor(door);
+        }
       },
     });
     this.updateCursor();
@@ -1161,11 +1250,11 @@ export class FarmScene extends Phaser.Scene {
 
   /** 直接把角色放到某个世界格（传送 / 重开 / 读档后落位），并对准相机 */
   private setTile(x: number, y: number, dir: 'up' | 'down' | 'left' | 'right'): void {
-    this.tx = x;
-    this.ty = y;
+    this.px = (x + 0.5) * TILE;
+    this.py = (y + 0.5) * TILE;
     this.facing = dir;
     this.face(dir);
-    this.player.setPosition(this.tileCenterX(x), this.tileCenterY(y));
+    this.player.setPosition(this.px, this.py);
     playerPos.x = x;
     playerPos.y = y;
     this.moving = false;

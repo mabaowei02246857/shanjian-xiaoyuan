@@ -300,12 +300,14 @@ export class FarmSystem {
       return seed / 4294967296;
     };
 
-    // 约 30% 的格子有杂物，石块约占其中 1/4
+    // 约 45% 的格子长草（每格还会在渲染层叠 1–3 株，见 FarmScene.createDebris），
+    // 石块另算 10% —— 草地要一眼看出「荒着」，石头太多会变成障碍赛
     for (let row = 0; row < this.rows - 1; row += 1) {
       for (let col = 0; col < this.cols; col += 1) {
         if (row < 3 && col < 3) continue; // 入口 3×3 保持干净
-        if (rnd() > 0.3) continue;
-        this.debris.set(`${col},${row}`, rnd() < 0.25 ? 'rock' : 'weed');
+        const r = rnd();
+        if (r < 0.1) this.debris.set(`${col},${row}`, 'rock');
+        else if (r < 0.55) this.debris.set(`${col},${row}`, 'weed');
       }
     }
   }
