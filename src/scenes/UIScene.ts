@@ -4,7 +4,9 @@ import { bus } from '../bus';
 import { FONT_FAMILY, GRID_ORIGIN_Y, HOTBAR_SLOT, HUD_BAR_HEIGHT, MESSAGE_Y, TILE, VIEW_WIDTH } from '../config';
 import { DOORS, NPC_SPOTS } from './FarmScene';
 import { playerPos } from '../session';
-import { economy, flags, hotbar, inventory, relation, restartGame, time } from '../context';
+import { audio, economy, flags, hotbar, inventory, relation, restartGame, time } from '../context';
+import { AUDIO_CHANNELS, CHANNEL_LABELS, formatVolume } from '../systems/audioSettings';
+import type { AudioChannel } from '../systems/audioSettings';
 import { ITEM_BY_ID } from '../data/items';
 import { NPCS } from '../data/npcs';
 import { SEASONS, TOTAL_DAYS } from '../data/seasons';
@@ -47,6 +49,7 @@ const SLOT_STROKE = 0x3c523a;
 const SLOT_STROKE_SELECTED = 0xffd54f;
 const SWATCH_SEED = 0x2e7d32;
 const SWATCH_PRODUCE = 0xf9a825;
+const COLOR_PANEL_UI = 0x1a2417;
 
 /**
  * 小地图（需求 15）的屏幕位置与缩放。
@@ -79,6 +82,10 @@ export class UIScene extends Phaser.Scene {
   /** 需要随摊位开合整体禁用的一批可点对象 */
   private clickables: Phaser.GameObjects.Rectangle[] = [];
 
+  // ---- 音量设置面板（需求 9）----
+  private volumePanel?: Phaser.GameObjects.Container;
+  private volumeTexts = new Map<AudioChannel, Phaser.GameObjects.Text>();
+
   // ---- 小地图（需求 15）----
   private minimapPlayer?: Phaser.GameObjects.Arc;
 
@@ -103,6 +110,7 @@ export class UIScene extends Phaser.Scene {
     this.createHotbar();
     this.createToolBar();
     this.createMinimap();
+    this.createVolumeControl();
     this.createSpeedControl();
     this.bindShortcuts();
 
@@ -114,6 +122,7 @@ export class UIScene extends Phaser.Scene {
       bus.on('ui:message', (p) => this.showMessage(p.text, p.kind)),
       bus.on('inventory:changed', () => this.renderHotbar()),
       bus.on('selection:changed', () => this.renderHotbar()),
+      bus.on('audio:volumeChanged', () => this.renderVolumePanel()),
       // 手持农具变化：本场景发出后自己也要刷新高亮（测试探针同样走这个事件）
       bus.on('tool:changed', (p) => {
         this.selectedTool = p.tool;
@@ -363,6 +372,99 @@ export class UIScene extends Phaser.Scene {
     });
 
     this.renderToolSelection();
+  }
+
+  /**
+   * 音量控制（需求 9）：顶栏一个「音量」按钮，点开是四条通道的档位面板。
+   *
+   * 用「−/+ 档位」而不是连续滑块：档位只有 0/25/50/75/100 五级，
+   * 键盘、触屏、鼠标都好操作，而且每一下都有明确反馈（滑块在中途很难精确重复）。
+   * 面板本身是临时层，点开后浮在画面右侧，不改变任何常驻布局。
+   */
+  private createVolumeControl(): void {
+    const btnX = 596;
+    const btn = this.add.rectangle(btnX, 22, 76, 24, SLOT_BG, 0.92);
+    btn.setStrokeStyle(1, SLOT_STROKE, 0.9);
+    btn.setInteractive({ useHandCursor: true });
+    btn.on('pointerdown', () => this.toggleVolumePanel());
+    addText(this, btnX, 22, '音量', {
+      fontFamily: FONT_FAMILY,
+      fontSize: '12px',
+      color: '#dfeedd',
+    }).setOrigin(0.5, 0.5);
+
+    const panel = this.add.container(0, 0).setVisible(false);
+    const px = 470;
+    const py = 44;
+    const pw = 300;
+    const rowH = 30;
+
+    const bg = this.add.rectangle(px, py, pw, 26 + rowH * AUDIO_CHANNELS.length, COLOR_PANEL_UI, 0.97).setOrigin(0, 0);
+    bg.setStrokeStyle(1, SLOT_STROKE, 0.9);
+    panel.add(bg);
+
+    AUDIO_CHANNELS.forEach((ch, i) => {
+      const y = py + 20 + i * rowH;
+      panel.add(addText(this, px + 14, y - 7, CHANNEL_LABELS[ch], {
+        fontFamily: FONT_FAMILY,
+        fontSize: '12px',
+        color: '#dfeedd',
+      }));
+
+      const mkBtn = (bx: number, label: string, delta: number) => {
+        const r = this.add.rectangle(bx, y, 24, 20, SLOT_BG_EMPTY, 0.95);
+        r.setStrokeStyle(1, SLOT_STROKE, 0.9);
+        r.setInteractive({ useHandCursor: true });
+        r.on('pointerdown', () => {
+          // 按档位增减：先取当前值，再走一档
+          const cur = audio.get(ch);
+          const steps = [0, 0.25, 0.5, 0.75, 1];
+          const idx = Math.max(0, steps.indexOf(cur));
+          const nextIdx = Math.min(steps.length - 1, Math.max(0, idx + delta));
+          audio.set(ch, steps[nextIdx]);
+        });
+        panel.add(r);
+        panel.add(addText(this, bx, y, label, {
+          fontFamily: FONT_FAMILY,
+          fontSize: '13px',
+          color: '#dfeedd',
+        }).setOrigin(0.5, 0.5));
+      };
+
+      mkBtn(px + 150, '−', -1);
+      mkBtn(px + 182, '＋', 1);
+
+      const val = addText(this, px + pw - 46, y - 7, '', {
+        fontFamily: FONT_FAMILY,
+        fontSize: '12px',
+        color: '#ffd54f',
+      });
+      panel.add(val);
+      this.volumeTexts.set(ch, val);
+    });
+
+    panel.add(addText(this, px + 14, py + 14 + rowH * AUDIO_CHANNELS.length - 4, '调完点「音量」收起', {
+      fontFamily: FONT_FAMILY,
+      fontSize: '10px',
+      color: '#7d9a76',
+    }));
+
+    this.volumePanel = panel;
+    this.renderVolumePanel();
+  }
+
+  private toggleVolumePanel(): void {
+    if (!this.volumePanel) return;
+    const next = !this.volumePanel.visible;
+    this.volumePanel.setVisible(next);
+    if (next) this.renderVolumePanel();
+  }
+
+  /** 把设置里的当前档位写到面板上 */
+  private renderVolumePanel(): void {
+    for (const [ch, text] of this.volumeTexts) {
+      text.setText(formatVolume(audio.get(ch)));
+    }
   }
 
   /**

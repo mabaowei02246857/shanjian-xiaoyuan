@@ -118,6 +118,9 @@ export interface GameEventMap {
   /** 清除杂物（杂草/石块）成功 */
   'debris:cleared': { x: number; y: number; kind: 'weed' | 'rock' };
 
+  /** 音量变更（设置面板 → 播放器刷新各通道增益，需求 9） */
+  'audio:volumeChanged': { channel: string; value: number };
+
   /** 水车修好（陈伯的服务完成）—— 河边的水车画面与每日自动浇水由此开启 */
   'waterwheel:repaired': Record<string, never>;
 

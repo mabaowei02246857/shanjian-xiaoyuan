@@ -19,6 +19,7 @@ import {
   startNewGame as sessionStartNewGame,
   takeSnapshot,
 } from './session';
+import { AudioSettings } from './systems/audioSettings';
 import { flags } from './session';
 import type { GameWorld } from './session';
 
@@ -62,9 +63,12 @@ const analytics = new AnalyticsSystem(bus, store);
 bus.on('inventory:changed', () => hotbar.ensureValid(inventory));
 
 /** 全局唯一的系统集合 */
+/** 音量设置（需求 9）：跨场景持久，界面与播放器都读它 */
+const audio = new AudioSettings(bus, store);
+
 const world: GameWorld = { bus, time, inventory, economy, relation, hotbar, farm, save, analytics };
 
-export { analytics, bus, economy, farm, flags, hotbar, inventory, relation, save, store, time, world };
+export { analytics, audio, bus, economy, farm, flags, hotbar, inventory, relation, save, store, time, world };
 
 /** 开始新的一局（发放初始种子） */
 export const startNewGame = (): void => sessionStartNewGame(world);
