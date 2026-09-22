@@ -76,6 +76,14 @@ const game = new Phaser.Game(config);
     tool: (id: string) => bus.emit('tool:changed', { tool: id as ToolId }),
     // 大地图：任意世界格直传（村/河等农田格之外的区域测试用）
     warp: (x: number, y: number) => bus.emit('debug:warp', { x, y }),
+    // 测试专用：灌入大量埋点记录（模拟长时间游玩），
+    // 用来验证「埋点变多后切地图是否还会卡」
+    spamAnalytics: (n: number) => {
+      for (let i = 0; i < n; i += 1) {
+        bus.emit('plot:acted', { x: i % 20, y: Math.floor(i / 20) % 13, action: 'till' });
+      }
+      return true;
+    },
     // 测试专用：人为把过渡卡在「全黑 + transitioning=true」，
     // 用来验证看门狗能不能自动救回来（黑屏这类问题的防线自检）
     forceStuck: () => {
