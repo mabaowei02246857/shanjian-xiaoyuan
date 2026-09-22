@@ -17,11 +17,13 @@ import type { SeasonColors } from '../data/seasons';
 import { SEASONS } from '../data/seasons';
 import { flags } from '../session';
 import { getStage } from '../systems/cropSystem';
-import { DEBRIS_REWARD } from '../systems/farmSystem';
+import { DEBRIS_MATERIAL, DEBRIS_REWARD } from '../systems/farmSystem';
+import { upgrades } from '../session';
 import { PLAYER_SPAWN, playerPos } from '../session';
 import type { CropStage } from '../types/game';
 import type { Facing, ToolKind } from './art';
 import {
+  makeBranchTexture,
   makeCropTextures,
   makeFarmerTextures,
   makeGrassTexture,
@@ -799,9 +801,10 @@ export class FarmScene extends Phaser.Scene {
     const kind = farm.debrisAt(col, row);
     if (!kind) return;
 
+    // 杂草用镰刀、石头与枯枝用锄头（枯枝是「扒拉到一边」，归在锄头下）
     const need: ToolId = kind === 'weed' ? 'sickle' : 'hoe';
     if (this.tool !== need) {
-      const hint = need === 'sickle' ? '拔杂草要用镰刀' : '搬石头要用锄头';
+      const hint = kind === 'weed' ? '拔杂草要用镰刀' : '这个要用锄头清';
       bus.emit('ui:message', { text: `${hint}（工具条切换，或按数字键）`, kind: 'warn' });
       return;
     }
@@ -811,6 +814,10 @@ export class FarmScene extends Phaser.Scene {
 
     const reward = DEBRIS_REWARD[cleared];
     economy.gain(reward);
+
+    // 同时产出制造物资（需求 13）：清杂物这一下既是收入、也是攒料
+    const material = DEBRIS_MATERIAL[cleared];
+    if (material) inventory.add(material.itemId, material.qty);
 
     // 移除该格的全部精灵（一格可能有多株草）—— 带一点向上飘散的消失动画
     const sprites = this.debrisSprites.get(`${col},${row}`) ?? [];
@@ -829,10 +836,8 @@ export class FarmScene extends Phaser.Scene {
     // 飘字：+N 文
     this.floatText(col, row, `+${reward} 文`, '#ffd54f');
     this.showTool(need);
-    bus.emit('ui:message', {
-      text: cleared === 'weed' ? '割掉了一丛杂草' : '搬走了一块石头',
-      kind: 'info',
-    });
+    const what = cleared === 'weed' ? '割掉了一丛杂草' : cleared === 'rock' ? '搬走了一块石头' : '拾起一根枯枝';
+    bus.emit('ui:message', { text: `${what}（+${material?.qty ?? 0} 物资）`, kind: 'info' });
     saveNow();
   }
 
@@ -906,6 +911,7 @@ export class FarmScene extends Phaser.Scene {
   private createDebris(): void {
     const weedKeys = makeWeedTextures(this);
     const rockKey = makeRockTexture(this);
+    const branchKey = makeBranchTexture(this);
 
     // 与 farmSystem 同一套确定性随机（固定种子）：杂草的株型与偏移
     // 每次重开都可复现，不会出现「同一份存档读档后杂草换了长相」
@@ -926,6 +932,11 @@ export class FarmScene extends Phaser.Scene {
         if (kind === 'rock') {
           const rock = this.add.image(cx, cy, rockKey).setDepth(DEPTH_CROP + 1);
           this.debrisSprites.set(`${col},${row}`, [rock]);
+          continue;
+        }
+        if (kind === 'branch') {
+          const branch = this.add.image(cx, cy, branchKey).setDepth(DEPTH_CROP + 1);
+          this.debrisSprites.set(`${col},${row}`, [branch]);
           continue;
         }
 
@@ -1040,6 +1051,28 @@ export class FarmScene extends Phaser.Scene {
   // -------------------------------------------------------------------------
 
   private act(col: number, row: number): void {
+    // 大号水壶（需求 13 的制造成果）：浇水时把周围 3×3 一起浇了。
+    // 放在这里而不是作物系统里 —— 「一次覆盖多大范围」是操作层的事，
+    // 地块本身仍然只认「被浇了一次」。
+    if (this.tool === 'can' && upgrades.watering) {
+      let watered = 0;
+      for (let dr = -1; dr <= 1; dr += 1) {
+        for (let dc = -1; dc <= 1; dc += 1) {
+          const r = farm.act(col + dc, row + dr, {
+            seedItemId: hotbar.selectedSeedItemId,
+            tool: this.tool,
+          });
+          if (r.ok) watered += 1;
+        }
+      }
+      if (watered > 0) {
+        bus.emit('ui:message', { text: `大号水壶一次浇了 ${watered} 块地`, kind: 'success' });
+        this.floatText(col, row, `浇了 ${watered} 块`, '#8ecae6');
+      }
+      saveNow();
+      return;
+    }
+
     // 工具门槛在系统层判定：工具不对会拿到 ok=false 与一句「该用什么」的提示
     const result = farm.act(col, row, {
       seedItemId: hotbar.selectedSeedItemId,

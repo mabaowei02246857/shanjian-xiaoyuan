@@ -835,6 +835,38 @@ export function makeWeedTexture(scene: Phaser.Scene): string {
   return makeWeedTextures(scene)[0];
 }
 
+/**
+ * 枯枝纹理（需求 13 的木料来源）：几根交叉的干树枝。
+ * 与杂草的区别要一眼可辨 —— 褐色、直、无叶。
+ */
+export function makeBranchTexture(scene: Phaser.Scene): string {
+  const key = 'sjy-branch';
+  if (scene.textures.exists(key)) return key;
+
+  const g = offscreen(scene);
+  const cx = TILE / 2;
+  const gy = TILE - 8;
+  g.lineStyle(3, 0x7a5a38, 1);
+  g.beginPath();
+  g.moveTo(cx - 12, gy);
+  g.lineTo(cx + 11, gy - 14);
+  g.strokePath();
+  g.lineStyle(2, 0x8f6a44, 1);
+  g.beginPath();
+  g.moveTo(cx - 8, gy - 2);
+  g.lineTo(cx + 6, gy - 18);
+  g.strokePath();
+  g.lineStyle(2, 0x6b4a2e, 1);
+  g.beginPath();
+  g.moveTo(cx - 2, gy - 6);
+  g.lineTo(cx + 12, gy - 4);
+  g.strokePath();
+
+  g.generateTexture(key, TILE, TILE);
+  g.destroy();
+  return key;
+}
+
 /** 石块纹理：一块灰扑扑的石头，带点高光做出体积 */
 export function makeRockTexture(scene: Phaser.Scene): string {
   if (scene.textures.exists(KEY_ROCK)) return KEY_ROCK;

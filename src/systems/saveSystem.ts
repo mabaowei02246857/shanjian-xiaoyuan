@@ -1,5 +1,6 @@
 import type { EventBus } from '../bus';
 import type { PlotState } from '../types/game';
+import type { DebrisKind } from './farmSystem';
 import type { KVStore } from './storage';
 
 /**
@@ -47,13 +48,17 @@ export interface SaveGame {
     cols: number;
     rows: number;
     plots: PlotState[];
-    /** 杂物（杂草/石块）位置。旧存档无此字段，缺省则读档时重新生成 */
-    debris?: Array<[string, 'weed' | 'rock']>;
+    /** 杂物（杂草/石块/枯枝）位置。旧存档无此字段，缺省则读档时重新生成 */
+    debris?: Array<[string, DebrisKind]>;
   };
   /** 角色的世界格坐标。旧存档无此字段，缺省回出生点（屋内） */
   player?: { x: number; y: number };
   /** 水车是否已修（终局条件之三的真实形态）。旧存档缺省视为未修 */
   waterwheel?: boolean;
+  /** 木箱带来的额外背包格数（需求 13）。旧档缺省 0 */
+  bagSlots?: number;
+  /** 大号水壶是否已造（需求 13）。旧档缺省未造 */
+  wateringCan?: boolean;
 }
 
 /** 一次存档所需的全部数据，由场景层从各系统汇总 */
@@ -176,5 +181,7 @@ function validateSave(parsed: unknown): SaveGame | null {
         ? { x: s.player.x, y: s.player.y }
         : undefined,
     waterwheel: s.waterwheel === true ? true : undefined,
+    bagSlots: typeof s.bagSlots === 'number' && s.bagSlots > 0 ? s.bagSlots : undefined,
+    wateringCan: s.wateringCan === true ? true : undefined,
   };
 }

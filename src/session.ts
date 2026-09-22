@@ -2,6 +2,7 @@ import type { EventBus } from './bus';
 import { CROPS } from './data/crops';
 import { BAIT_ID, seedId } from './data/items';
 import { BAIT_PRICE, WATERWHEEL_COST } from './data/services';
+import type { ToolUpgrades } from './systems/craftSystem';
 import type { AnalyticsSystem } from './systems/analyticsSystem';
 import type { EconomySystem } from './systems/economySystem';
 import type { FarmSystem } from './systems/farmSystem';
@@ -70,6 +71,12 @@ function resetPlayerPos(): void {
  * （终局判定、每日自动浇水、村里水车的画面）。
  */
 export const flags = { waterwheel: false };
+
+/**
+ * 工具升级（需求 13 的制造产物之一：大号水壶）。
+ * 与 flags 一样是「跨系统的一次性状态」，随存档往返。
+ */
+export const upgrades: ToolUpgrades = { watering: false };
 
 /**
  * 托阿云代卖全部收成：「到邻居家里，通过货币交易邻居可以帮助我做一些事」的第一项。
@@ -143,6 +150,8 @@ export function startNewGame(world: GameWorld): void {
   resetPlayerPos();
   flags.waterwheel = false;
   world.farm.autoWater = false;
+  world.inventory.restoreBonus(0);
+  upgrades.watering = false;
 
   const starter = CROPS.find((c) => c.sowSeason === world.time.currentSeason.id);
   if (starter) world.inventory.add(seedId(starter.id), STARTER_SEED_COUNT);
@@ -161,6 +170,8 @@ export function takeSnapshot(world: GameWorld): SaveSnapshot {
     farm: world.farm.toJSON(),
     player: { x: playerPos.x, y: playerPos.y },
     waterwheel: flags.waterwheel,
+    bagSlots: world.inventory.bonusSlotsUsed,
+    wateringCan: upgrades.watering,
   };
 }
 
@@ -218,6 +229,10 @@ export function loadOrStartNew(world: GameWorld): 'loaded' | 'new' {
   // 恢复水车旗帜（旧存档无此字段 = 未修）
   flags.waterwheel = data.waterwheel === true;
   world.farm.autoWater = flags.waterwheel;
+
+  // 恢复制造成果：背包扩容与工具升级（需求 13）
+  world.inventory.restoreBonus(data.bagSlots ?? 0);
+  upgrades.watering = data.wateringCan === true;
   return 'loaded';
 }
 

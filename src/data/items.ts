@@ -7,8 +7,8 @@
  *     并把「单个节气稳定耕种 8 格的收益不足以跨过 500 文门槛」作为调参依据。
  */
 
-/** 物品类别：种子（买入）、收成（卖出）、鱼饵（钓鱼的消耗品，买入） */
-export type ItemKind = 'seed' | 'produce' | 'bait';
+/** 物品类别：种子（买入）、收成（卖出）、鱼饵（钓鱼消耗品）、物资（制造原料） */
+export type ItemKind = 'seed' | 'produce' | 'bait' | 'material';
 
 export interface ItemConfig {
   /** 物品编号，形如 seed:C01 / produce:C01 / bait:bait */
@@ -33,6 +33,16 @@ export const BAIT_ID = 'bait:bait';
 
 /** 鱼的物品编号（钓鱼的产出，可卖给货郎） */
 export const FISH_ID = 'produce:fish';
+
+/** 制造物资（需求 13）：清理院子里的杂物即得，是「捡到的回报」的一部分 */
+export const MATERIAL_IDS = {
+  /** 纤维：割杂草得到 */
+  fiber: 'material:fiber',
+  /** 石料：搬石块得到 */
+  stone: 'material:stone',
+  /** 木料：拾枯枝得到 */
+  wood: 'material:wood',
+} as const;
 
 function seed(cropId: string, name: string, price: number): ItemConfig {
   return { id: seedId(cropId), kind: 'seed', cropId, name: `${name}种子`, price };
@@ -80,6 +90,12 @@ const MISC_ITEMS: readonly ItemConfig[] = [
   { id: BAIT_ID, kind: 'bait', cropId: 'bait', name: '鱼饵', price: 5 },
   // 鲜鱼：钓鱼的产出，货郎按牌价收 —— 种田之外的第二条收入线
   { id: FISH_ID, kind: 'produce', cropId: 'fish', name: '鲜鱼', price: 12 },
+
+  // 三种制造物资（需求 13）。price 只用于文案展示与保险卖出，
+  // 它们的主用途是「留着造东西」——制造系统按它们结算配方
+  { id: MATERIAL_IDS.fiber, kind: 'material', cropId: 'material', name: '纤维', price: 3 },
+  { id: MATERIAL_IDS.stone, kind: 'material', cropId: 'material', name: '石料', price: 4 },
+  { id: MATERIAL_IDS.wood, kind: 'material', cropId: 'material', name: '木料', price: 5 },
 ];
 
 /** 全部物品（作物对 + 鱼饵/鱼）。 */

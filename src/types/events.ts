@@ -115,8 +115,11 @@ export interface GameEventMap {
   /** 界面提示：操作反馈与场景化引导共用（对应交互设计决策 D1） */
   'ui:message': { text: string; kind: 'info' | 'success' | 'warn' };
 
-  /** 清除杂物（杂草/石块）成功 */
-  'debris:cleared': { x: number; y: number; kind: 'weed' | 'rock' };
+  /** 清除杂物（杂草/石块/枯枝）成功 */
+  'debris:cleared': { x: number; y: number; kind: 'weed' | 'rock' | 'branch' };
+
+  /** 制造完成（需求 13） */
+  'craft:done': { recipeId: string; itemId?: string; qty?: number; capacity?: number; upgrade?: string };
 
   /** 音量变更（设置面板 → 播放器刷新各通道增益，需求 9） */
   'audio:volumeChanged': { channel: string; value: number };

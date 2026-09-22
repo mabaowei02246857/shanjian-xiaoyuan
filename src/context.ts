@@ -20,7 +20,8 @@ import {
   takeSnapshot,
 } from './session';
 import { AudioSettings } from './systems/audioSettings';
-import { flags } from './session';
+import { CraftSystem } from './systems/craftSystem';
+import { flags, upgrades } from './session';
 import type { GameWorld } from './session';
 
 /**
@@ -66,9 +67,12 @@ bus.on('inventory:changed', () => hotbar.ensureValid(inventory));
 /** 音量设置（需求 9）：跨场景持久，界面与播放器都读它 */
 const audio = new AudioSettings(bus, store);
 
+/** 制造系统（需求 13）：材料校验 + 原子结算，界面只调它的 check/craft */
+const craft = new CraftSystem({ bus, inventory, upgrades });
+
 const world: GameWorld = { bus, time, inventory, economy, relation, hotbar, farm, save, analytics };
 
-export { analytics, audio, bus, economy, farm, flags, hotbar, inventory, relation, save, store, time, world };
+export { analytics, audio, bus, craft, economy, farm, flags, hotbar, inventory, relation, save, store, time, upgrades, world };
 
 /** 开始新的一局（发放初始种子） */
 export const startNewGame = (): void => sessionStartNewGame(world);

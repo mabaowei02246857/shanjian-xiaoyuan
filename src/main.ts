@@ -79,6 +79,11 @@ const game = new Phaser.Game(config);
       const view = scene.cameras.main.worldView;
       return { x: view.x, y: view.y, w: view.width, h: view.height };
     },
+    // 背包容量与物品（制造/扩容验证用，只读）
+    bag: () => ({ used: inventory.usedSlots, capacity: inventory.capacity }),
+    count: (itemId: string) => inventory.countOf(itemId),
+    // 测试专用：直接发放材料，免得为了验一次制造要先清半小时杂物
+    give: (itemId: string, qty = 1) => inventory.add(itemId, qty).ok,
     // 钓鱼线的只读计数
     bait: () => inventory.countOf(BAIT_ID),
     // 场景里所有可见文字的包围盒（世界坐标），供测试检测「文字重叠」

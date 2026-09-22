@@ -16,6 +16,9 @@ import type { ItemConfig } from '../data/items';
 /** 背包格数（等于工具栏格数，见上文设计取舍） */
 export const INVENTORY_SLOTS = 8;
 
+/** 一个木箱带来的额外格数（需求 13：制造木箱可扩容） */
+export const CRATE_SLOTS = 8;
+
 /** 单格堆叠上限 */
 export const STACK_LIMIT = 99;
 
@@ -41,6 +44,31 @@ export class InventorySystem {
   constructor(private readonly bus: EventBus) {}
 
   /** 当前占用的格数 */
+  /** 额外格数（木箱扩容）；容量 = 基础格 + 额外格 */
+  private bonusSlots = 0;
+
+  /** 当前容量（基础 8 格 + 木箱扩容） */
+  get capacity(): number {
+    return INVENTORY_SLOTS + this.bonusSlots;
+  }
+
+  /** 已用的额外格数（供存档读写） */
+  get bonusSlotsUsed(): number {
+    return this.bonusSlots;
+  }
+
+  /** 读档：恢复扩容格数 */
+  restoreBonus(slots: number): void {
+    this.bonusSlots = Number.isFinite(slots) && slots > 0 ? slots : 0;
+  }
+
+  /** 扩容（制造木箱后调用）。返回新的容量 */
+  expand(extra = CRATE_SLOTS): number {
+    this.bonusSlots += extra;
+    this.bus.emit('inventory:changed', { slots: this.entries().map((e) => ({ ...e })) });
+    return this.capacity;
+  }
+
   get usedSlots(): number {
     return this.counts.size;
   }
@@ -94,8 +122,8 @@ export class InventorySystem {
     if (!item) return { ok: false, reason: `未知物品：${itemId}` };
 
     const current = this.countOf(itemId);
-    if (current === 0 && this.usedSlots >= INVENTORY_SLOTS) {
-      return { ok: false, reason: `背包只有 ${INVENTORY_SLOTS} 格，装不下新东西了` };
+    if (current === 0 && this.usedSlots >= this.capacity) {
+      return { ok: false, reason: `背包满了（${this.capacity} 格）—— 去货郎那儿卖点东西吧` };
     }
     if (current + n > STACK_LIMIT) {
       return { ok: false, reason: `${item.name}最多堆叠 ${STACK_LIMIT} 份` };

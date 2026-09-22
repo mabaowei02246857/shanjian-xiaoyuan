@@ -29,10 +29,22 @@ export const FARM_ROWS = 13;
 export type MessageKind = 'info' | 'success' | 'warn';
 
 /** 杂物类型：点击清除后给少量金钱，是「低门槛即时反馈」的来源 */
-export type DebrisKind = 'weed' | 'rock';
+export type DebrisKind = 'weed' | 'rock' | 'branch';
 
 /** 清除杂物给的金钱。杂草 1 文、石块 3 文 —— 石块更稀、更值钱 */
-export const DEBRIS_REWARD: Record<DebrisKind, number> = { weed: 1, rock: 3 };
+export const DEBRIS_REWARD: Record<DebrisKind, number> = { weed: 1, rock: 3, branch: 2 };
+
+/**
+ * 清理杂物同时产出的制造物资（需求 13 的原料来源）。
+ *
+ * 为什么把物资挂在「清理杂物」而不是新开一套采集交互：清杂物本来就有的动作，
+ * 现在除了给钱还给材料 —— 玩家的实际收益变厚了，但没有多一步操作。
+ */
+export const DEBRIS_MATERIAL: Record<DebrisKind, { itemId: string; qty: number }> = {
+  weed: { itemId: 'material:fiber', qty: 1 },
+  rock: { itemId: 'material:stone', qty: 1 },
+  branch: { itemId: 'material:wood', qty: 1 },
+};
 
 export interface FarmActionResult {
   ok: boolean;
@@ -307,6 +319,7 @@ export class FarmSystem {
         if (row < 3 && col < 3) continue; // 入口 3×3 保持干净
         const r = rnd();
         if (r < 0.1) this.debris.set(`${col},${row}`, 'rock');
+        else if (r < 0.2) this.debris.set(`${col},${row}`, 'branch');
         else if (r < 0.55) this.debris.set(`${col},${row}`, 'weed');
       }
     }

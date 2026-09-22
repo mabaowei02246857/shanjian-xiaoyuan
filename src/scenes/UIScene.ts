@@ -4,7 +4,8 @@ import { bus } from '../bus';
 import { FONT_FAMILY, GRID_ORIGIN_Y, HOTBAR_SLOT, HUD_BAR_HEIGHT, MESSAGE_Y, TILE, VIEW_WIDTH } from '../config';
 import { DOORS, NPC_SPOTS } from './FarmScene';
 import { playerPos } from '../session';
-import { audio, economy, flags, hotbar, inventory, relation, restartGame, time } from '../context';
+import { audio, craft, economy, flags, hotbar, inventory, relation, restartGame, time, upgrades } from '../context';
+import { RECIPES } from '../data/recipes';
 import { AUDIO_CHANNELS, CHANNEL_LABELS, formatVolume } from '../systems/audioSettings';
 import type { AudioChannel } from '../systems/audioSettings';
 import { ITEM_BY_ID } from '../data/items';
@@ -82,6 +83,15 @@ export class UIScene extends Phaser.Scene {
   /** 需要随摊位开合整体禁用的一批可点对象 */
   private clickables: Phaser.GameObjects.Rectangle[] = [];
 
+  // ---- 制造面板（需求 13）----
+  private craftPanel?: Phaser.GameObjects.Container;
+  private craftRows: Array<{
+    id: string;
+    cost: Phaser.GameObjects.Text;
+    button: Phaser.GameObjects.Rectangle;
+    buttonLabel: Phaser.GameObjects.Text;
+  }> = [];
+
   // ---- 音量设置面板（需求 9）----
   private volumePanel?: Phaser.GameObjects.Container;
   private volumeTexts = new Map<AudioChannel, Phaser.GameObjects.Text>();
@@ -111,6 +121,7 @@ export class UIScene extends Phaser.Scene {
     this.createToolBar();
     this.createMinimap();
     this.createVolumeControl();
+    this.createCraftPanel();
     this.createSpeedControl();
     this.bindShortcuts();
 
@@ -123,6 +134,11 @@ export class UIScene extends Phaser.Scene {
       bus.on('inventory:changed', () => this.renderHotbar()),
       bus.on('selection:changed', () => this.renderHotbar()),
       bus.on('audio:volumeChanged', () => this.renderVolumePanel()),
+      bus.on('inventory:changed', () => this.renderCraftPanel()),
+      bus.on('craft:done', () => {
+        this.renderCraftPanel();
+        this.renderHotbar();
+      }),
       // 手持农具变化：本场景发出后自己也要刷新高亮（测试探针同样走这个事件）
       bus.on('tool:changed', (p) => {
         this.selectedTool = p.tool;
@@ -375,6 +391,128 @@ export class UIScene extends Phaser.Scene {
   }
 
   /**
+   * 制造面板（需求 13）：顶栏「制造」按钮（或按 C）打开。
+   *
+   * 每一行显示配方的材料需求与当前库存，材料够了按钮才亮 —— 玩家一眼知道
+   * 「还差什么」，而不是点了才被告知。材料本身来自清理杂物（见 farmSystem）。
+   */
+  private createCraftPanel(): void {
+    const btnX = 680;
+    const btn = this.add.rectangle(btnX, 22, 76, 24, SLOT_BG, 0.92);
+    btn.setStrokeStyle(1, SLOT_STROKE, 0.9);
+    btn.setInteractive({ useHandCursor: true });
+    btn.on('pointerdown', () => this.toggleCraftPanel());
+    addText(this, btnX, 22, '制造 C', {
+      fontFamily: FONT_FAMILY,
+      fontSize: '12px',
+      color: '#dfeedd',
+    }).setOrigin(0.5, 0.5);
+
+    const panel = this.add.container(0, 0).setVisible(false);
+    const px = 400;
+    const py = 44;
+    const pw = 330;
+    const rowH = 54;
+
+    const bg = this.add.rectangle(px, py, pw, 24 + rowH * RECIPES.length, COLOR_PANEL_UI, 0.97).setOrigin(0, 0);
+    bg.setStrokeStyle(1, SLOT_STROKE, 0.9);
+    panel.add(bg);
+    panel.add(addText(this, px + 12, py + 6, '制造 · 用杂物里捡到的材料', {
+      fontFamily: FONT_FAMILY,
+      fontSize: '11px',
+      color: '#9ccc9c',
+    }));
+
+    RECIPES.forEach((recipe, i) => {
+      const ry = py + 26 + i * rowH;
+      panel.add(addText(this, px + 12, ry, recipe.name, {
+        fontFamily: FONT_FAMILY,
+        fontSize: '13px',
+        color: '#ffe9a8',
+      }));
+      panel.add(addText(this, px + 12, ry + 17, recipe.desc, {
+        fontFamily: FONT_FAMILY,
+        fontSize: '10px',
+        color: '#8fae88',
+      }));
+
+      const cost = addText(this, px + 12, ry + 32, '', {
+        fontFamily: FONT_FAMILY,
+        fontSize: '11px',
+        color: '#cfe3cd',
+      });
+      panel.add(cost);
+
+      const bw = 62;
+      const bx = px + pw - bw / 2 - 10;
+      const by = ry + 20;
+      const button = this.add.rectangle(bx, by, bw, 24, SLOT_BG_EMPTY, 0.95);
+      button.setStrokeStyle(1, SLOT_STROKE, 0.9);
+      button.setInteractive({ useHandCursor: true });
+      button.on('pointerdown', () => this.doCraft(recipe.id));
+      panel.add(button);
+
+      const buttonLabel = addText(this, bx, by, '制造', {
+        fontFamily: FONT_FAMILY,
+        fontSize: '12px',
+        color: '#dfeedd',
+      }).setOrigin(0.5, 0.5);
+      panel.add(buttonLabel);
+
+      this.craftRows.push({ id: recipe.id, cost, button, buttonLabel });
+    });
+
+    this.craftPanel = panel;
+    this.renderCraftPanel();
+  }
+
+  private toggleCraftPanel(): void {
+    if (!this.craftPanel) return;
+    const next = !this.craftPanel.visible;
+    this.craftPanel.setVisible(next);
+    if (next) this.renderCraftPanel();
+  }
+
+  /** 按当前库存刷新每行的材料文字与按钮可用状态 */
+  private renderCraftPanel(): void {
+    for (const row of this.craftRows) {
+      const recipe = RECIPES.find((r) => r.id === row.id);
+      if (!recipe) continue;
+
+      // 已升级过的能力不再可造（避免材料白花）
+      const done = recipe.outcome.kind === 'toolUpgrade' && upgrades[recipe.outcome.upgrade];
+      const check = craft.check(recipe);
+
+      row.cost.setText(
+        recipe.cost
+          .map((c) => {
+            const have = inventory.countOf(c.itemId);
+            const name = c.itemId === 'material:fiber' ? '纤维' : c.itemId === 'material:stone' ? '石料' : c.itemId === 'material:wood' ? '木料' : '材料';
+            return `${name} ${have}/${c.qty}`;
+          })
+          .join('  '),
+      );
+      row.cost.setColor(check.ok ? '#a5d6a7' : '#e8a87c');
+
+      const usable = check.ok && !done;
+      row.button.setFillStyle(usable ? SLOT_BG : SLOT_BG_EMPTY, usable ? 1 : 0.6);
+      row.buttonLabel.setText(done ? '已完成' : '制造');
+      row.buttonLabel.setColor(usable ? '#dfeedd' : '#6f7f6c');
+    }
+  }
+
+  private doCraft(recipeId: string): void {
+    const result = craft.craft(recipeId);
+    if (result.ok) {
+      this.showMessage(result.message ?? '造好了', 'success');
+      this.renderHotbar();
+    } else {
+      this.showMessage(result.reason ?? '造不了', 'warn');
+    }
+    this.renderCraftPanel();
+  }
+
+  /**
    * 音量控制（需求 9）：顶栏一个「音量」按钮，点开是四条通道的档位面板。
    *
    * 用「−/+ 档位」而不是连续滑块：档位只有 0/25/50/75/100 五级，
@@ -582,6 +720,8 @@ export class UIScene extends Phaser.Scene {
     const kb = this.input.keyboard;
     if (!kb) return;
     kb.on('keydown-E', () => this.toggleShop());
+    // C 打开制造面板（需求 13）
+    kb.on('keydown-C', () => this.toggleCraftPanel());
 
     // 数字键 1–5 切换农具 —— 与工具条上的角标一一对应。
     // 用通用 keydown 判 event.key，而不是 keydown-ONE 这类派生事件名：
