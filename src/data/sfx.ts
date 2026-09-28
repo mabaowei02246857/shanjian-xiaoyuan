@@ -89,17 +89,23 @@ export const SFX: Record<string, SfxMapping> = {
  * 三组对应三种地面：屋里木地板、河岸沙石、其余（院子/村子）草地。
  * 每组给多个变体是有意的 —— 脚步是全场最高频的音效，
  * 只用一个采样会立刻听出机械感。
+ *
+ * **数组顺序 = 轮换顺序**，所以第一个就是进游戏最先听到的那个。
+ * 下面的首选是玩家逐条试听后定的（2026-09-28）：草地与木地板选 2#、沙石保持 1#。
  */
 export const STEP_FILES: Record<'grass' | 'wood' | 'sand', readonly string[]> = {
-  grass: ['step-grass', 'step-grass-2', 'step-grass-3'],
-  wood: ['step-wood', 'step-wood-2'],
+  grass: ['step-grass-2', 'step-grass', 'step-grass-3'],
+  wood: ['step-wood-2', 'step-wood'],
   sand: ['step-sand', 'step-sand-2', 'step-sand-3'],
 };
 
-/** 开关门：进门是推门的吱呀、出门是带门的闷响 —— 两个音不同，不用看画面就知道进出 */
+/**
+ * 开关门：进门是推门的吱呀、出门是带门的闷响 —— 两个音不同，不用看画面就知道进出。
+ * 数组顺序即轮换顺序；出门的首选是玩家试听后选的 2#。
+ */
 export const DOOR_FILES: Record<'enter' | 'leave', readonly string[]> = {
   enter: ['door-open', 'door-open-2'],
-  leave: ['door-close', 'door-close-2'],
+  leave: ['door-close-2', 'door-close'],
 };
 
 /** 割草（镰刀割杂草）：高频「唰」，与锄地的闷响区分开 */
