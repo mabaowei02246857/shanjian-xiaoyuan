@@ -562,6 +562,22 @@ async function main() {
   const problems = client.consoleEvents.filter((e) => e.level === 'error' || e.level === 'exception');
   check('运行期间无 JS 异常或 error 级日志', problems.length === 0, problems.map((p) => p.text).join(' | ') || '无');
 
+  // 音频素材完整性：**声明了却没加载到**的文件 = 那个动作会彻底静音。
+  // 这道检查来自一次事故 —— 单文件版（file://）加载不到 mp3，所有动作音效
+  // 都是哑的，而因为开发时跑的是 localhost（文件齐全），一直没人发现。
+  // 探针由 SfxScene 在 create 时挂上，读的是真实的 audio cache。
+  const sfxMissingRaw = await evaluate(client, `JSON.stringify(window.__SFX_MISSING__ ?? null)`);
+  const sfxMissing = sfxMissingRaw ? JSON.parse(sfxMissingRaw) : null;
+  check(
+    '音效素材全部加载（含各变体）',
+    Array.isArray(sfxMissing) && sfxMissing.length === 0,
+    sfxMissing === null
+      ? '探针未就绪'
+      : sfxMissing.length
+        ? `缺失 ${sfxMissing.length} 个：${sfxMissing.slice(0, 4).join(', ')}`
+        : '无缺失',
+  );
+
   const analyticsRaw = await evaluate(client, `localStorage.getItem('sjy.analytics.v1')`);
   check('埋点已写入本地存储（第 2 周闸门 M2 第三项）', typeof analyticsRaw === 'string' && analyticsRaw.length > 2, `${analyticsRaw ? JSON.parse(analyticsRaw).length : 0} 条记录`);
 

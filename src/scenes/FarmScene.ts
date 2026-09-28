@@ -15,12 +15,23 @@ import { CROP_BY_ID } from '../data/crops';
 import { BAIT_ID, FISH_ID } from '../data/items';
 import { FISHING_TOOL, type ToolId } from '../data/tools';
 import {
+  CAST_CHARGE_MS,
+  CAST_FAR,
+  CAST_MID,
+  CAST_ZONE_LABELS,
+  castDoubleChance,
+  castHitRate,
+  castZone,
+} from '../systems/fishingSystem';
+import {
   DOORS,
   DOOR_ROOM,
   DOOR_YARD,
   FARM_TILE_X,
   FARM_TILE_Y,
   NPC_SPOTS,
+  RIVERBANK_RECT,
+  ROOM_RECT,
   WATER_RECT,
   isWalkableTile,
 } from '../data/worldMap';
@@ -74,6 +85,20 @@ const MOVE_SPEED = 170;
 
 /** 切换地图的过渡总时长（淡出 + 淡入）。需求 10 的「小小停顿」 */
 const TRANSITION_MS = 380;
+
+/** 走多远算「一步」（世界像素）。TILE=32 时约一格一步，脚步声跟着路程响 */
+const STEP_DISTANCE = 30;
+
+/**
+ * 抛竿落点离岸线的最近 / 最远距离（世界像素）。最远约 4.6 格。
+ * 这两个留在场景里而不是 fishingSystem：它们是「画面上的距离」，
+ * 与 TILE、河宽绑定；而档位门槛、命中率那些纯数值规则在 fishingSystem。
+ */
+const CAST_MIN_DIST = 26;
+const CAST_MAX_DIST = 148;
+/** 咬钩前的等待（毫秒）：基础 + 力度系数 + 随机抖动 —— 随机会让「下一竿」有盼头 */
+const BITE_DELAY_BASE = 700;
+const BITE_DELAY_RANGE = 1200;
 
 // 光标色。角色与作物的配色统一在 art.ts 的 PALETTE 里，
 // 那里也说明了「作物状态色不随节气变」的理由。
@@ -176,6 +201,27 @@ export class FarmScene extends Phaser.Scene {
   /** 「过渡中但黑幕已透明」持续了多久（毫秒）——状态不一致的兜底计时 */
   private stuckMs = 0;
 
+  /** 自上次脚步音以来走过的路程（世界像素）。脚步按路程触发，不按帧 */
+  private walked = STEP_DISTANCE;
+
+  // ---- 钓鱼（蓄力抛竿） ----
+  /** 状态机：闲置 / 蓄力中 / 等咬钩 */
+  private fishing: 'idle' | 'charging' | 'waiting' = 'idle';
+  /** 蓄力开始时刻（毫秒） */
+  private chargeStart = 0;
+  /** 蓄力力度 0..1 —— 它决定抛多远、也决定渔获档位 */
+  private chargePower = 0;
+  /** 按下鼠标时指向的世界横坐标：决定落点的左右位置（远近由力度决定） */
+  private aimX = 0;
+  /** 浮标落点（世界坐标），null = 水里没有东西 */
+  private bobber: { x: number; y: number } | null = null;
+  /** 抛竿的临时图形（力度条、落点预览），每帧重绘 */
+  private castGfx!: Phaser.GameObjects.Graphics;
+  /** 水面上的浮标 */
+  private bobberSprite?: Phaser.GameObjects.Arc;
+  /** 咬钩定时器 —— 切地图/收竿时要能取消，否则会在别的场景里响 */
+  private biteTimer?: Phaser.Time.TimerEvent;
+
   /**
    * 是否正在切换地图的过渡中（淡出→落位→淡入）。过渡期间冻结移动与交互，
    * 避免「淡出到一半又被走回门格」这类竞态。
@@ -262,7 +308,10 @@ export class FarmScene extends Phaser.Scene {
     this.createCursor();
     this.createPlayer();
     this.createCurtain();
+    // 抛竿的临时图形层（力度条、落点预览）：只建一次，每帧 clear 后重画
+    this.castGfx = this.add.graphics().setDepth(DEPTH_CURSOR + 2);
     this.bindRightClick();
+    this.bindFishing();
     this.bindInput();
 
     // 大地图：相机限定在世界范围内、每帧手动跟随角色（见 followPlayer）。
@@ -367,6 +416,15 @@ export class FarmScene extends Phaser.Scene {
 
     if (this.transitioning) return;
 
+    // 蓄力抛竿中：只更新力度与落点预览，**冻结移动**。
+    // 抛竿本来就是需要站定的动作；冻结之后落点不会跟着角色乱跑，
+    // 玩家也不必一边按住鼠标一边稳住方向。
+    if (this.fishing === 'charging') {
+      this.chargePower = Math.min(1, (this.time.now - this.chargeStart) / CAST_CHARGE_MS);
+      this.drawCastPreview();
+      return;
+    }
+
     const left = this.cursors.left.isDown || this.keyA.isDown;
     const right = this.cursors.right.isDown || this.keyD.isDown;
     const up = this.cursors.up.isDown || this.keyW.isDown;
@@ -398,6 +456,13 @@ export class FarmScene extends Phaser.Scene {
     const len = Math.hypot(vx, vy);
     this.tryMove((vx / len) * dist, 0);
     this.tryMove(0, (vy / len) * dist);
+
+    // 脚步声：走满一步的路程就响一声。放在移动之后 —— 位置已经更新，
+    // 读到的是落脚后的地面（从草地跨进屋门那一步，响的就该是木地板）
+    if (this.walked >= STEP_DISTANCE) {
+      this.walked = 0;
+      bus.emit('player:stepped', { surface: this.surfaceUnderPlayer() });
+    }
 
     this.player.setPosition(this.px, this.py);
     playerPos.x = this.tx;
@@ -497,7 +562,32 @@ export class FarmScene extends Phaser.Scene {
     if (this.canStand(nx, ny)) {
       this.px = nx;
       this.py = ny;
+      // 累计走过的路程：脚步声按「走过的距离」触发，而不是按帧 ——
+      // 按帧的话帧率一变步频就变，而且站着不动也在响
+      this.walked += Math.hypot(dx, dy);
     }
+  }
+
+  /**
+   * 脚下的地面类型 —— 决定脚步声的质感。
+   * 屋里是木地板、河岸是沙石，其余（院子、村子）都是草地。
+   */
+  private surfaceUnderPlayer(): 'grass' | 'wood' | 'sand' {
+    if (this.isInsideRoom(this.tx, this.ty)) return 'wood';
+    if (
+      this.tx >= RIVERBANK_RECT.x1 &&
+      this.tx <= RIVERBANK_RECT.x2 &&
+      this.ty >= RIVERBANK_RECT.y1 &&
+      this.ty <= RIVERBANK_RECT.y2
+    ) {
+      return 'sand';
+    }
+    return 'grass';
+  }
+
+  /** 某格是否在屋内（用来判断脚步声材质与门的进/出方向） */
+  private isInsideRoom(x: number, y: number): boolean {
+    return x >= ROOM_RECT.x1 && x <= ROOM_RECT.x2 && y >= ROOM_RECT.y1 && y <= ROOM_RECT.y2;
   }
 
   /**
@@ -682,16 +772,9 @@ export class FarmScene extends Phaser.Scene {
     g.fillStyle(0xb5a37e, 0.7);
     g.fillRect(96, 2352, 768, 10);
 
-    // 水面 hit 区：每格可点（钓鱼），透明
-    for (let y = WATER_RECT.y1; y <= WATER_RECT.y2; y += 1) {
-      for (let x = WATER_RECT.x1; x <= WATER_RECT.x2; x += 1) {
-        const hit = this.add
-          .rectangle(this.tileCenterX(x), this.tileCenterY(y), TILE - 2, TILE - 2, 0xffffff, 0.001)
-          .setDepth(DEPTH_CURSOR - 1);
-        hit.setInteractive({ useHandCursor: true });
-        hit.on('pointerdown', () => this.deferAction(() => this.onWaterClicked(x, y)));
-      }
-    }
+    // 水面不再需要 Phaser 的 hit 区：钓鱼改成「按住蓄力、松手抛竿」，
+    // 输入由 bindFishing 的原生 DOM 事件承担（理由见那里的注释）。
+    // 这样也顺带少了一整片参与命中测试的对象。
 
     // 回村路牌
     this.makeSign(4, 68, '回村里');
@@ -720,38 +803,298 @@ export class FarmScene extends Phaser.Scene {
     });
   }
 
+  // ---------------------------------------------------------------------------
+  // 钓鱼：按住蓄力 → 松手抛竿 → 入水 → 咬钩 → 收竿
+  // （蓄力越久抛得越远，越远的水域渔获越好）
+  // ---------------------------------------------------------------------------
+
   /**
-   * 钓鱼：站在岸上（距离 ≤1），手持鱼竿、消耗一包鱼饵点水面。
-   * 七成钓到鲜鱼（可卖 12 文），三成空手 —— 小随机让「下一竿」有盼头。
+   * 钓鱼输入：**原生 DOM 事件**，不用 Phaser 的输入系统。
+   *
+   * 理由与右键切地图一致（那条链路曾在某些机器上整片卡死）：这里要的是
+   * 「按住 → 拖动 → 松开」三段连续状态，原生事件简单、可预测，代价只是
+   * 自己做一次「屏幕坐标 → 世界坐标」的换算，而那两个量（canvas 的 CSS 尺寸
+   * 与 camera.worldView）都已经在别处验证过。
+   *
+   * 只有真正进入蓄力时才 preventDefault —— 否则农田的左键点击（走 Phaser）
+   * 会被这里干扰。
    */
-  private onWaterClicked(wx: number, wy: number): void {
-    if (Math.abs(wx - this.tx) > 1 || Math.abs(wy - this.ty) > 1) {
-      bus.emit('ui:message', { text: '太远了，走近水面再抛竿', kind: 'warn' });
-      return;
-    }
-    if (this.tool !== FISHING_TOOL) {
-      bus.emit('ui:message', { text: '钓鱼要用鱼竿（按 6 切换）', kind: 'warn' });
-      return;
-    }
+  private bindFishing(): void {
+    const canvas = this.game.canvas;
+
+    const toWorld = (e: MouseEvent): { x: number; y: number } | null => {
+      const rect = canvas.getBoundingClientRect();
+      if (rect.width === 0 || rect.height === 0) return null;
+      const dx = ((e.clientX - rect.left) / rect.width) * VIEW_WIDTH;
+      const dy = ((e.clientY - rect.top) / rect.height) * VIEW_HEIGHT;
+      const view = this.cameras.main.worldView;
+      return { x: view.x + dx, y: view.y + dy };
+    };
+
+    const onDown = (e: MouseEvent): void => {
+      if (e.button !== 0 || this.transitioning || this.fishing !== 'idle') return;
+      const w = toWorld(e);
+      if (!w || !this.canStartCast(w.x, w.y)) return;
+      e.preventDefault();
+      this.fishing = 'charging';
+      this.chargeStart = this.time.now;
+      this.chargePower = 0;
+      this.aimX = w.x;
+    };
+
+    const onMove = (e: MouseEvent): void => {
+      if (this.fishing !== 'charging') return;
+      const w = toWorld(e);
+      if (!w) return;
+      this.aimX = w.x;
+    };
+
+    const onUp = (e: MouseEvent): void => {
+      if (e.button !== 0 || this.fishing !== 'charging') return;
+      e.preventDefault();
+      this.releaseCast();
+    };
+
+    // 鼠标划出画布 = 放弃这一竿（比「松手时已经找不到指针」更可预期）
+    const onLeave = (): void => {
+      if (this.fishing === 'charging') this.cancelFishing();
+    };
+
+    canvas.addEventListener('mousedown', onDown);
+    canvas.addEventListener('mousemove', onMove);
+    canvas.addEventListener('mouseup', onUp);
+    canvas.addEventListener('mouseleave', onLeave);
+    this.events.once(Phaser.Scenes.Events.SHUTDOWN, () => {
+      canvas.removeEventListener('mousedown', onDown);
+      canvas.removeEventListener('mousemove', onMove);
+      canvas.removeEventListener('mouseup', onUp);
+      canvas.removeEventListener('mouseleave', onLeave);
+    });
+  }
+
+  /**
+   * 这一下按下算不算「要抛竿」。
+   *
+   * 三个条件缺一不可，且每个都给出理由：手持鱼竿（否则这是农田操作，
+   * 交给 Phaser 那一路处理，这里什么都不做）、点在水面上、人站在岸边。
+   */
+  private canStartCast(wx: number, wy: number): boolean {
+    if (this.tool !== FISHING_TOOL) return false;
     if (!inventory.has(BAIT_ID)) {
-      bus.emit('ui:message', { text: '没有鱼饵了 —— 去村里找小满买', kind: 'warn' });
-      return;
+      bus.emit('ui:message', { text: '没有鱼饵了 —— 去村里找小满买（5 文一包）', kind: 'warn' });
+      return false;
     }
 
-    const taken = inventory.remove(BAIT_ID, 1);
-    if (!taken.ok) return;
+    const gx = Math.floor(wx / TILE);
+    const gy = Math.floor(wy / TILE);
+    const inWater =
+      gx >= WATER_RECT.x1 && gx <= WATER_RECT.x2 && gy >= WATER_RECT.y1 && gy <= WATER_RECT.y2;
+    if (!inWater) return false;
 
+    if (Math.abs(gx - this.tx) > 4 || Math.abs(gy - this.ty) > 3) {
+      bus.emit('ui:message', { text: '站到岸边再抛竿', kind: 'warn' });
+      return false;
+    }
+    return true;
+  }
+
+  /**
+   * 力度 → 落点。
+   *
+   * x 由鼠标指向决定（只夹在水面范围内），y 由力度决定远近。河流是横着的一条，
+   * 玩家永远在它北岸，所以「抛得远」就是「往南推得更深」—— 方向不需要玩家操心，
+   * 只需要控制力度这一件事。
+   */
+  private castSpotFor(power: number): { x: number; y: number } {
+    const shoreY = WATER_RECT.y1 * TILE;
+    const dist = CAST_MIN_DIST + power * (CAST_MAX_DIST - CAST_MIN_DIST);
+    const x = Phaser.Math.Clamp(
+      this.aimX,
+      (WATER_RECT.x1 + 0.5) * TILE,
+      (WATER_RECT.x2 + 0.5) * TILE,
+    );
+    const y = Phaser.Math.Clamp(shoreY + dist, shoreY + 6, (WATER_RECT.y2 + 1) * TILE - 8);
+    return { x, y };
+  }
+
+  /** 蓄力中：力度条 + 落点预览（每帧重画，成本只是几个矩形与圆） */
+  private drawCastPreview(): void {
+    const g = this.castGfx;
+    if (!g) return;
+    g.clear();
+
+    const power = this.chargePower;
+    const spot = this.castSpotFor(power);
+
+    // 落点预览：水面上的两圈圆环，随力度变大 —— 玩家能看着它「推远」
+    g.lineStyle(2, 0x9ed4ea, 0.9);
+    g.strokeCircle(spot.x, spot.y, 9 + power * 6);
+    g.lineStyle(1, 0xdff3ff, 0.45);
+    g.strokeCircle(spot.x, spot.y, 15 + power * 9);
+
+    // 力度条：跟角色头顶
+    const bw = 46;
+    const bx = this.player.x - bw / 2;
+    const by = this.player.y - 50;
+
+    g.fillStyle(0x0f1a0c, 0.78);
+    g.fillRect(bx - 2, by - 2, bw + 4, 11);
+
+    // 三档配色 + 档位分隔线：让玩家看得见「还差多远到深水区」
+    const zone = castZone(power);
+    const color = zone === 'shallow' ? 0x8ecae6 : zone === 'mid' ? 0x4dd0c1 : 0xffd54f;
+    g.fillStyle(color, 0.95);
+    g.fillRect(bx, by, bw * power, 7);
+    g.lineStyle(1, 0xffffff, 0.4);
+    g.lineBetween(bx + bw * CAST_MID, by, bx + bw * CAST_MID, by + 7);
+    g.lineBetween(bx + bw * CAST_FAR, by, bx + bw * CAST_FAR, by + 7);
+  }
+
+  /** 力度 → 档位文案（即时反馈，也解释了为什么渔获会变） */
+  private castZoneLabel(power: number): string {
+    return CAST_ZONE_LABELS[castZone(power)];
+  }
+
+  /** 松手：扣鱼饵、把线抛出去，0.35 秒后入水 */
+  private releaseCast(): void {
+    const power = this.chargePower;
+    this.fishing = 'idle';
+    this.castGfx?.clear();
+
+    if (!inventory.remove(BAIT_ID, 1).ok) return;
+
+    const spot = this.castSpotFor(power);
+    this.bobber = spot;
     this.showTool('rod');
+    bus.emit('fishing:cast', { power });
+    this.floatTextAt(this.player.x, this.player.y - 56, this.castZoneLabel(power), '#dff3ff');
 
-    if (Math.random() < 0.7) {
-      inventory.add(FISH_ID, 1);
-      this.floatTextAt(this.tileCenterX(wx), this.tileCenterY(wy) - 12, '钓到鲜鱼！', '#8ecae6');
-      bus.emit('ui:message', { text: '钓到一条鲜鱼，货郎按 12 文收', kind: 'success' });
-    } else {
-      this.floatTextAt(this.tileCenterX(wx), this.tileCenterY(wy) - 12, '鱼跑了…', '#b9bec4');
-      bus.emit('ui:message', { text: '鱼跑了 —— 再试一竿', kind: 'info' });
+    this.time.delayedCall(350, () => {
+      // 这期间可能已经切了地图（cancelFishing 会把 bobber 清掉）
+      if (!this.bobber) return;
+      bus.emit('fishing:splash', { power });
+      this.spawnRipple(this.bobber.x, this.bobber.y);
+      this.showBobber();
+
+      this.fishing = 'waiting';
+      const wait = BITE_DELAY_BASE + power * BITE_DELAY_RANGE + Math.random() * 400;
+      this.biteTimer = this.time.delayedCall(wait, () => this.resolveCast(power));
+    });
+  }
+
+  /**
+   * 咬钩 → 收竿。
+   *
+   * 力度决定这一竿的质量：命中率从 45% 提到 87%，深水还有机会双尾。
+   * 「抛得远收获更好」必须能在数值上被验证，不能只是一句文案。
+   */
+  private resolveCast(power: number): void {
+    const spot = this.bobber;
+    this.fishing = 'idle';
+    if (!spot) return;
+
+    bus.emit('fishing:bite', {});
+    if (this.bobberSprite) this.bobberSprite.setFillStyle(0xff5252, 1);
+    // 轻微震屏：咬钩那一下要让人「手里一沉」
+    this.cameras.main.shake(90, 0.0022);
+
+    // 收竿动画的窗口。复用 biteTimer 字段 —— 上一个定时器（就是它调用了本方法）
+    // 已经触发完毕，这里存进去后 cancelFishing 仍能把它取消掉
+    this.biteTimer = this.time.delayedCall(420, () => {
+      const hitRate = castHitRate(power);
+      const doubleChance = castDoubleChance(power);
+
+      if (Math.random() < hitRate) {
+        const qty = Math.random() < doubleChance ? 2 : 1;
+        inventory.add(FISH_ID, qty);
+        bus.emit('fishing:reel', {});
+        this.floatTextAt(
+          spot.x,
+          spot.y - 16,
+          qty > 1 ? `双尾鲜鱼 ×${qty}！` : '钓到鲜鱼！',
+          '#8ecae6',
+        );
+        bus.emit('ui:message', {
+          text:
+            qty > 1
+              ? `一竿双尾！${qty} 条鲜鱼，共 ${qty * 12} 文`
+              : '钓到一条鲜鱼，货郎按 12 文收',
+          kind: 'success',
+        });
+      } else {
+        this.floatTextAt(spot.x, spot.y - 16, '鱼跑了…', '#b9bec4');
+        bus.emit('ui:message', { text: '鱼跑了 —— 再试一竿', kind: 'info' });
+      }
+
+      this.clearBobber();
+      saveNow();
+    });
+  }
+
+  /** 收竿 / 取消后把浮标收起来 */
+  private clearBobber(): void {
+    this.bobber = null;
+    if (this.bobberSprite) {
+      this.tweens.killTweensOf(this.bobberSprite);
+      this.bobberSprite.setVisible(false);
     }
-    saveNow();
+  }
+
+  /**
+   * 取消钓鱼（鼠标划出画布、切地图、重开）。
+   *
+   * 必须把**尚未触发的咬钩定时器**一起取消 —— 否则它会在别的地图、
+   * 甚至下一局里响一声，看起来像灵异事件。
+   */
+  private cancelFishing(): void {
+    this.fishing = 'idle';
+    this.chargePower = 0;
+    this.castGfx?.clear();
+    this.biteTimer?.remove();
+    this.biteTimer = undefined;
+    this.clearBobber();
+  }
+
+  /** 水面上的浮标：红白小点，轻轻上下浮动（静止的红点会让人以为画面卡住了） */
+  private showBobber(): void {
+    if (!this.bobber) return;
+    if (!this.bobberSprite) {
+      this.bobberSprite = this.add
+        .circle(0, 0, 5, 0xff5252, 1)
+        .setStrokeStyle(2, 0xffffff, 0.9)
+        .setDepth(DEPTH_CURSOR + 1);
+    }
+    this.bobberSprite
+      .setPosition(this.bobber.x, this.bobber.y)
+      .setVisible(true)
+      .setFillStyle(0xff5252, 1);
+
+    // 同一个精灵上只留一个浮动 tween，否则重复呼叫会叠出一串互相打架的动画
+    this.tweens.killTweensOf(this.bobberSprite);
+    this.tweens.add({
+      targets: this.bobberSprite,
+      y: this.bobber.y + 3,
+      duration: 700,
+      yoyo: true,
+      repeat: -1,
+    });
+  }
+
+  /** 入水的水花：两圈扩散的环 */
+  private spawnRipple(x: number, y: number): void {
+    for (let i = 0; i < 2; i += 1) {
+      const ring = this.add
+        .circle(x, y, 6, 0xffffff, 0)
+        .setStrokeStyle(2, 0xdff3ff, 0.9)
+        .setDepth(DEPTH_CURSOR);
+      this.tweens.add({
+        targets: ring,
+        scale: 3 + i * 1.8,
+        alpha: 0,
+        duration: 620 + i * 180,
+        onComplete: () => ring.destroy(),
+      });
+    }
   }
 
   private createScenery(): void {
@@ -1076,7 +1419,15 @@ export class FarmScene extends Phaser.Scene {
     // 这是键盘玩家的完整操作路径：移动 + Space + 工具条，全程不用碰鼠标。
     kb.on('keydown-SPACE', () => {
       const cell = this.farmCellUnderPlayer() ?? this.farmCellFacing();
-      if (cell) this.act(cell.col, cell.row);
+      if (!cell) return;
+      // 与鼠标点击走**同一条**路径：杂物优先于农活。
+      // 两条路径必须一致 —— 否则键盘玩家割不掉草、搬不走石头，
+      // 会以为「键盘少了一块功能」（F 键与右键当初的差异就是这么来的）。
+      this.deferAction(() => {
+        const kind = farm.debrisAt(cell.col, cell.row);
+        if (kind) this.clearDebris(cell.col, cell.row);
+        else this.act(cell.col, cell.row);
+      });
     });
     // 说明：这里刻意**不再绑定**远处按键。
     // 「下一天」改由底部工具栏按钮触发（鼠标即可走完全流程），
@@ -1372,6 +1723,16 @@ export class FarmScene extends Phaser.Scene {
       return;
     }
     this.transitioning = true;
+
+    // 切地图时先收起钓具：鱼线、浮标、以及**尚未触发的咬钩定时器**都不能跟着走
+    // ——否则它会在新地图上（甚至下一局里）响一声，看起来像灵异事件
+    this.cancelFishing();
+
+    // 门的听感分两种：落点在屋里 = 推开门的吱呀；否则 = 把门带上。
+    // 两个音不同，玩家不用看画面就知道自己进还是出（分派在 SfxScene）
+    bus.emit('door:used', {
+      kind: this.isInsideRoom(door.to.x, door.to.y) ? 'enter' : 'leave',
+    });
 
     const half = TRANSITION_MS / 2;
     const finish = () => {

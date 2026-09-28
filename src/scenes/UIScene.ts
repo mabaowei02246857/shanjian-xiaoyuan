@@ -263,7 +263,9 @@ export class UIScene extends Phaser.Scene {
    */
   private createGoalBar(): void {
     // 目标提示与操作说明都在农田外框下方（顶部横带留给「家」的场景绘制）
-    this.goalText = addText(this, 150, 536, '', {
+    // 目标行紧贴网格下沿（外框底 = 96 + 13×32 = 512），
+    // 给下面的提示条（MESSAGE_Y=532）让路 —— 两行都在工具栏上方
+    this.goalText = addText(this, 150, 514, '', {
       fontFamily: FONT_FAMILY,
       fontSize: '12px',
       color: '#cfe3cd',

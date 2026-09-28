@@ -121,6 +121,28 @@ export interface GameEventMap {
   /** 制造完成（需求 13） */
   'craft:done': { recipeId: string; itemId?: string; qty?: number; capacity?: number; upgrade?: string };
 
+  /**
+   * 走路落脚（脚步音效的驱动）。
+   * surface 由场景按角色所在区域判定 —— 屋里是木板、河岸是沙石、
+   * 其余是草地，同一步在不同地面上应该听起来不一样。
+   */
+  'player:stepped': { surface: 'grass' | 'wood' | 'sand' };
+
+  /** 使用了门 / 路牌（进屋、出门、切地图）。kind 区分「进门」与「出门」的听感 */
+  'door:used': { kind: 'enter' | 'leave' };
+
+  /** 钓鱼：蓄力结束、抛竿出手。power 0..1 = 蓄力力度（决定落点远近） */
+  'fishing:cast': { power: number };
+
+  /** 钓鱼：鱼线入水 */
+  'fishing:splash': { power: number };
+
+  /** 钓鱼：咬钩（提示玩家收竿） */
+  'fishing:bite': Record<string, never>;
+
+  /** 钓鱼：收竿有收获 */
+  'fishing:reel': Record<string, never>;
+
   /** 音量变更（设置面板 → 播放器刷新各通道增益，需求 9） */
   'audio:volumeChanged': { channel: string; value: number };
 

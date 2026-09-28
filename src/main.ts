@@ -125,8 +125,44 @@ const game = new Phaser.Game(config);
     count: (itemId: string) => inventory.countOf(itemId),
     // 测试专用：直接发放材料，免得为了验一次制造要先清半小时杂物
     give: (itemId: string, qty = 1) => inventory.add(itemId, qty).ok,
+    // 杂物清单（测试用）：找出杂草/石块所在的格。
+    // 直接扫农田网格而不是读存档 —— 存档只在特定操作时落盘，开局前还没有。
+    debris: () => {
+      const out: Array<{ col: number; row: number; kind: string }> = [];
+      for (let row = 0; row < farm.height; row += 1) {
+        for (let col = 0; col < farm.width; col += 1) {
+          const kind = farm.debrisAt(col, row);
+          if (kind) out.push({ col, row, kind });
+        }
+      }
+      return out;
+    },
     // 钓鱼线的只读计数
     bait: () => inventory.countOf(BAIT_ID),
+    // 钓鱼状态（蓄力抛竿的验证用）：状态机 / 力度 / 浮标落点
+    fishing: () => {
+      const scene = game.scene.getScene('FarmScene') as unknown as {
+        fishing: string;
+        chargePower: number;
+        bobber: { x: number; y: number } | null;
+      };
+      return { state: scene.fishing, power: scene.chargePower, bobber: scene.bobber };
+    },
+    // 音效播放留痕（由 SfxScene 挂到 globalThis，供「这一步真的响了吗」的断言）
+    sfxLog: () => (globalThis as unknown as { __SFX_LOG__?: string[] }).__SFX_LOG__ ?? [],
+    // 背景音乐是否在跑。无头环境听不到声，能验证的只有「调度器活着、没抛异常」
+    bgm: () => {
+      const scene = game.scene.getScene('SfxScene') as unknown as {
+        bgm?: { isPlaying: boolean } | null;
+      };
+      return { playing: scene.bgm?.isPlaying ?? false };
+    },
+    // 清空音效留痕：每次断言前调用，避免读到上一步的残留
+    clearSfxLog: () => {
+      const log = (globalThis as unknown as { __SFX_LOG__?: string[] }).__SFX_LOG__;
+      if (log) log.length = 0;
+      return true;
+    },
     // 场景里所有可见文字的包围盒（世界坐标），供测试检测「文字重叠」
     texts: () => {
       const out: Array<{ scene: string; t: string; x: number; y: number; w: number; h: number }> = [];

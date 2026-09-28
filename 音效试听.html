@@ -1,0 +1,198 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<title>《山间小院》音效试听</title>
+<style>
+  :root {
+    --bg: #12180f;
+    --panel: #1c2418;
+    --line: #33402c;
+    --text: #e6efe3;
+    --muted: #93a68c;
+    --gold: #ffd54f;
+    --green: #8ecae6;
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0;
+    padding: 32px 24px 64px;
+    background: var(--bg);
+    color: var(--text);
+    font: 14px/1.7 "Microsoft YaHei", "PingFang SC", system-ui, sans-serif;
+  }
+  .wrap { max-width: 880px; margin: 0 auto; }
+  h1 { font-size: 22px; margin: 0 0 6px; color: var(--gold); }
+  .note {
+    color: var(--muted);
+    font-size: 13px;
+    margin: 0 0 24px;
+    padding: 12px 14px;
+    background: var(--panel);
+    border-left: 3px solid var(--gold);
+    border-radius: 4px;
+  }
+  .note b { color: var(--text); }
+  .tools { margin: 0 0 22px; display: flex; gap: 10px; flex-wrap: wrap; }
+  .tools button {
+    background: #2a3624; color: var(--text); border: 1px solid var(--line);
+    padding: 8px 14px; border-radius: 6px; cursor: pointer; font-size: 13px;
+  }
+  .tools button:hover { background: #38462f; border-color: var(--gold); }
+  h2 {
+    font-size: 15px; margin: 26px 0 10px; color: var(--green);
+    padding-bottom: 6px; border-bottom: 1px solid var(--line);
+  }
+  .row {
+    display: flex; align-items: center; gap: 10px;
+    padding: 7px 0; border-bottom: 1px dashed #26301f;
+  }
+  .label { width: 128px; flex: none; }
+  .hint { width: 168px; flex: none; color: var(--muted); font-size: 12px; }
+  .beats { display: flex; gap: 6px; flex-wrap: wrap; }
+  .beat {
+    background: #2a3624; border: 1px solid var(--line); color: var(--text);
+    min-width: 34px; padding: 5px 10px; border-radius: 5px;
+    cursor: pointer; font-size: 12px; font-family: ui-monospace, Consolas, monospace;
+  }
+  .beat:hover { background: #3d4d33; border-color: var(--gold); }
+  .beat:active { transform: translateY(1px); }
+  .dur { color: #6f7f68; font-size: 11px; }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <h1>《山间小院》音效试听</h1>
+  <p class="note">
+    全部素材来自 <b>freesound.org</b>，授权均为 <b>CC0 1.0</b>（可商用、无需署名），
+    来源登记见 <code>public/audio/ATTRIBUTION.md</code>。<br>
+    每类给多个变体是有意的：脚步一秒可能响五次，<b>同一个采样反复播会听出"复读机"感</b>，
+    游戏里按组轮换播放。点同一行的几个按钮连着听，就能感受差别。<br>
+    <b>背景音乐不在这里</b>——它是代码实时合成的（五声音阶 + 按节气变调），进游戏听。
+  </p>
+
+  <div class="tools">
+    <button onclick="playFootsteps()">▶ 模拟走路（草地 6 步）</button>
+    <button onclick="playAll()">▶ 按游戏顺序连播一遍</button>
+  </div>
+
+  <div id="groups"></div>
+</div>
+
+<script>
+const BASE = 'public/audio/';
+
+// 与 src/data/sfx.ts 的清单一致
+const GROUPS = [
+  { title: '脚步（按地面材质分三组）', items: [
+    { label: '草地脚步', hint: '院子 / 村子', files: ['step-grass', 'step-grass-2', 'step-grass-3'] },
+    { label: '木地板脚步', hint: '自己屋里', files: ['step-wood', 'step-wood-2'] },
+    { label: '沙石脚步', hint: '河岸', files: ['step-sand', 'step-sand-2', 'step-sand-3'] },
+  ]},
+  { title: '门与路牌', items: [
+    { label: '进门', hint: '推开门的吱呀', files: ['door-open', 'door-open-2'] },
+    { label: '出门', hint: '把门带上', files: ['door-close', 'door-close-2'] },
+  ]},
+  { title: '农活', items: [
+    { label: '割草', hint: '镰刀割杂草', files: ['grass-cut', 'grass-cut-2'] },
+    { label: '锄地', hint: '原素材', files: ['till'] },
+    { label: '播种', hint: '原素材', files: ['sow'] },
+    { label: '浇水', hint: '原素材', files: ['water'] },
+    { label: '收获', hint: '原素材', files: ['success'] },
+  ]},
+  { title: '钓鱼（蓄力抛竿）', items: [
+    { label: '抛竿', hint: '响度随蓄力变化', files: ['cast', 'cast-2'] },
+    { label: '入水', hint: '', files: ['splash', 'splash-2'] },
+    { label: '咬钩', hint: '提示该收竿了', files: ['bite', 'bite-2'] },
+    { label: '收线', hint: '', files: ['reel'] },
+  ]},
+  { title: '交易与界面', items: [
+    { label: '货币', hint: '原素材', files: ['coin'] },
+    { label: '买卖成交', hint: '原素材', files: ['trade'] },
+    { label: '界面点击', hint: '提示条', files: ['click'] },
+  ]},
+  { title: '环境声（循环，随节气换）', items: [
+    { label: '鸟鸣', hint: '芒种', files: ['birds'] },
+    { label: '虫鸣', hint: '小暑 / 大暑', files: ['crickets'] },
+    { label: '风', hint: '立秋 / 处暑', files: ['wind'] },
+    { label: '雨', hint: '白露 / 秋分', files: ['rain'] },
+  ]},
+];
+
+const durCache = new Map();
+function play(name) {
+  const a = new Audio(BASE + name + '.mp3');
+  a.volume = 0.9;
+  a.play().catch((e) => console.warn('播放失败', name, e));
+  return a;
+}
+
+function makeBeat(name) {
+  const b = document.createElement('button');
+  b.className = 'beat';
+  // 有多个变体时按钮显示 #1 #2 的序号，单个的显示 ▶
+  const n = name.match(/-(\d)$/);
+  b.textContent = n ? '#' + n[1] : '▶';
+  b.title = name;
+  b.onclick = () => {
+    play(name);
+    b.style.borderColor = '#ffd54f';
+    setTimeout(() => (b.style.borderColor = ''), 200);
+  };
+  // 载入后把时长标在按钮右边，方便判断"这个音是不是太长了"
+  const probe = new Audio(BASE + name + '.mp3');
+  probe.addEventListener('loadedmetadata', () => {
+    durCache.set(name, Math.round(probe.duration * 1000));
+    const d = document.createElement('span');
+    d.className = 'dur';
+    d.textContent = Math.round(probe.duration * 1000) + 'ms';
+    b.after(d);
+  });
+  return b;
+}
+
+function render() {
+  const root = document.getElementById('groups');
+  for (const g of GROUPS) {
+    const h = document.createElement('h2');
+    h.textContent = g.title;
+    root.appendChild(h);
+    for (const it of g.items) {
+      const row = document.createElement('div');
+      row.className = 'row';
+      const l = document.createElement('div');
+      l.className = 'label';
+      l.textContent = it.label;
+      const hint = document.createElement('div');
+      hint.className = 'hint';
+      hint.textContent = it.hint || '';
+      const beats = document.createElement('div');
+      beats.className = 'beats';
+      for (const f of it.files) beats.appendChild(makeBeat(f));
+      row.append(l, hint, beats);
+      root.appendChild(row);
+    }
+  }
+}
+
+/** 模拟走路：按游戏里的顺序连播 6 步，用来判断"变体轮换是否自然" */
+function playFootsteps() {
+  const seq = ['step-grass', 'step-grass-2', 'step-grass-3', 'step-grass', 'step-grass-2', 'step-grass-3'];
+  seq.forEach((n, i) => setTimeout(() => play(n), i * 230));
+}
+
+/** 按游戏里一次完整交互的顺序连播 */
+function playAll() {
+  const seq = [
+    'step-grass', 'step-grass-2', 'step-wood', 'door-open',
+    'grass-cut', 'grass-cut-2',
+    'cast', 'splash', 'bite', 'reel',
+    'coin', 'success',
+  ];
+  seq.forEach((n, i) => setTimeout(() => play(n), i * 620));
+}
+
+render();
+</script>
+</body>
+</html>

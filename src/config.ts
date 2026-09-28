@@ -67,8 +67,15 @@ export const GRID_ORIGIN_Y = 96;
 /** 场景标题基线 y */
 export const TITLE_Y = 46;
 
-/** 提示条顶端 y（在网格与工具栏之间的空档） */
-export const MESSAGE_Y = 560;
+/**
+ * 提示条顶端 y（在网格与工具栏之间的空档）。
+ *
+ * ⚠️ 算这个值时必须用**提示条的实际渲染高度**（含背景 padding）而不是字号：
+ * 它带着半透明底色与 padding，实测高 33px。此前按「14px 字号」估算写成 560，
+ * 实际占到 593 —— 直接压进工具栏（HOTBAR_Y=574）里 19px，
+ * 表现为提示文字被工具格挡住。现在 532 + 33 = 565，给工具栏留了 9px。
+ */
+export const MESSAGE_Y = 532;
 
 /** 工具栏顶端 y */
 export const HOTBAR_Y = 574;
