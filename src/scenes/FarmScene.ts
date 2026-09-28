@@ -1790,6 +1790,61 @@ export class FarmScene extends Phaser.Scene {
   }
 
   /**
+   * **仅测试用**：把农田里所有已播种的地块推进到成熟，并刷新外观。
+   *
+   * 为什么必须有它：可用性测试的**任务二（把作物收下来换成钱）**需要一块
+   * 成熟的田，而正常生长要 6–12 个游戏日、且**每个游戏日都得浇水**
+   * （见 cropSystem 的 effectiveGrowthDays —— 只有浇过水的日子才累计生长）。
+   * 现场测试等不起，必须由主持人预先布置前置状态。这是可用性测试的标准做法：
+   * 隔离变量，只测目标交互本身（"收获 → 卖出"），而不是顺带测"等待"。
+   *
+   * 实现上刻意**补齐浇水记录**，而不是直接把阶段写成成熟 ——
+   * 于是作物仍然走正常的阶段判定函数，测试状态与真实状态不会分叉
+   * （否则测试里能收获的地，在真实规则下可能其实还没熟）。
+   *
+   * 返回被推进的地块数。
+   */
+  debugRipen(): number {
+    const today = time.currentDay;
+    let target = today;
+    let n = 0;
+
+    for (let row = 0; row < farm.height; row += 1) {
+      for (let col = 0; col < farm.width; col += 1) {
+        const plot = farm.plotAt(col, row);
+        if (plot.cropId === null || plot.plantedDay === null) continue;
+        const crop = CROP_BY_ID.get(plot.cropId);
+        if (!crop) continue;
+        target = Math.max(target, plot.plantedDay + Math.ceil(crop.growDays) + 1);
+        n += 1;
+      }
+    }
+    if (n === 0) return 0;
+
+    // 先把「播种日 → 目标日」的每一天都标为已浇水。
+    // **顺序是关键**：effectiveGrowthDays 只统计浇过水的日子，
+    // 而它从 plantedDay 循环到 today —— 所以「只补浇水、不推日期」是不够的
+    // （今天不变的话，循环仍只跑到今天，果实永远不会熟）。
+    // 反过来先推日期又会因为连续 3 天没浇水而枯萎，所以必须先把水补上。
+    for (let row = 0; row < farm.height; row += 1) {
+      for (let col = 0; col < farm.width; col += 1) {
+        const plot = farm.plotAt(col, row);
+        if (plot.cropId === null || plot.plantedDay === null) continue;
+        for (let d = plot.plantedDay; d <= target; d += 1) {
+          if (!plot.wateredDays.includes(d)) plot.wateredDays.push(d);
+        }
+      }
+    }
+
+    // 再用正式的「过一天」接口把日期推到目标日 —— 于是季节、光照、水车
+    // 等状态都跟着真实推进，而不是走后门直接改日期（测试状态不会与真实分叉）
+    while (time.currentDay < target) advanceOneDay();
+
+    this.refreshAllPlots();
+    return n;
+  }
+
+  /**
    * 仅测试用：走一次真实过渡，然后立刻打断 tween（模拟回调丢失），
    * 用来验证看门狗真的能把黑屏救回来 —— 防御机制本身也要被验证过。
    */

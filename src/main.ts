@@ -137,6 +137,13 @@ const game = new Phaser.Game(config);
       }
       return out;
     },
+    // 测试专用：把已播种的地块推进到成熟。
+    // 可用性测试的「任务二（收获换钱）」需要一块成熟的田，而正常生长要
+    // 6–12 个游戏日且每天得浇水 —— 现场等不起，必须预先布置前置状态
+    ripen: () => {
+      const scene = game.scene.getScene('FarmScene') as unknown as { debugRipen: () => number };
+      return scene.debugRipen();
+    },
     // 钓鱼线的只读计数
     bait: () => inventory.countOf(BAIT_ID),
     // 钓鱼状态（蓄力抛竿的验证用）：状态机 / 力度 / 浮标落点
