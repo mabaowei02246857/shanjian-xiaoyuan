@@ -2,15 +2,17 @@ import { describe, expect, it } from 'vitest';
 
 import { FACILITIES, facilityById } from '../src/data/facilities';
 import { BAIT_ID, FISH_ID, WILD_IDS, produceId } from '../src/data/items';
+import { TOOLS_BY_ID, toolHotkey, type ToolId } from '../src/data/tools';
 import { makeWorld } from './helpers';
 
 /**
- * 东侧六处设施的结算 —— 对应用户那句「新添加的建筑要有具体的实际的用途」。
+ * 六处设施的结算 —— 对应「新添加的建筑要有具体的实际的用途」。
  *
- * 这一组用例守的是三件事：
+ * 这一组用例守的是四件事：
  *   1. **每天限次真的拦得住**（无限产出会把经济系统直接压垮）；
  *   2. **换日真的重置**（否则「明天再来」是句空话）；
- *   3. **失败路径没有副作用**（点了不成功却扣了东西，是这类交互最招骂的地方）。
+ *   3. **失败路径没有副作用**（点了不成功却扣了东西，是这类交互最招骂的地方）；
+ *   4. **工具前置有效**（设施不是「工具规则之外的例外」）。
  */
 
 const f = (id: string) => {
@@ -18,6 +20,16 @@ const f = (id: string) => {
   if (!found) throw new Error(`没有这个设施：${id}`);
   return found;
 };
+
+/**
+ * 拿着该设施需要的工具去用它。
+ *
+ * 绝大多数用例想测的是结算本身（产出、限次、失败无副作用），
+ * 不该被工具前置挡在门外；因此这里统一带上正确的工具。
+ * 专门验证工具校验的用例如在 `工具前置` 一组里显式传工具。
+ */
+const use = (w: ReturnType<typeof makeWorld>, id: string, tool?: ToolId) =>
+  w.facility.use(f(id), tool ?? f(id).tool);
 
 describe('设施表本身', () => {
   it('六处设施齐备，且 id 不重复', () => {
@@ -32,6 +44,60 @@ describe('设施表本身', () => {
       expect(x.radius).toBeGreaterThan(0);
     }
   });
+
+  it('看得见的产出物个数等于每日次数（否则牌子和树上的果子对不上）', () => {
+    // 牌子说「今日 3/3」而树上只挂 2 颗果子，是比没有产出物更糟的状态：
+    // 玩家会以为是显示 bug，进而不再相信界面上任何数字
+    for (const x of FACILITIES) {
+      if (!x.visual) continue;
+      expect(
+        x.visual.spots.length,
+        `${x.name} 画了 ${x.visual.spots.length} 个产出物，但每日 ${x.dailyUses} 次`,
+      ).toBe(x.dailyUses);
+    }
+  });
+
+  it('声明的工具都真实存在（拼错会让玩家永远做不了这件事）', () => {
+    for (const x of FACILITIES) {
+      if (!x.tool) continue;
+      expect(TOOLS_BY_ID.has(x.tool), `${x.name} 指了不存在的工具 ${x.tool}`).toBe(true);
+    }
+  });
+});
+
+describe('工具前置 —— 拿错工具就干不了活', () => {
+  it('拿错工具会被拦下，并给出「按几号键换成哪一件」', () => {
+    const w = makeWorld();
+    const orchard = f('orchard');
+    const r = w.facility.use(orchard, 'hoe');
+
+    expect(r.ok).toBe(false);
+    expect(r.reason).toBe('wrong-tool');
+    // 提示必须可执行：说清是哪一件、按哪个键 —— 「工具不对」四个字让人只能去猜
+    expect(r.message).toContain('篮子');
+    expect(r.message).toContain(String(toolHotkey('basket')));
+    expect(w.inventory.countOf(WILD_IDS.berry), '被拒绝时不该产出').toBe(0);
+    expect(w.facility.remaining(orchard), '被拒绝时不该消耗次数').toBe(orchard.dailyUses);
+  });
+
+  it('换成对的工具就能做', () => {
+    const w = makeWorld();
+    expect(use(w, 'orchard', 'basket').ok).toBe(true);
+  });
+
+  it('没声明工具的设施（集市 / 晒场）空手也能用', () => {
+    const w = makeWorld();
+    w.inventory.add(produceId('C03'), 1);
+    expect(f('workshop').tool, '晒场要的是原料，不是农具').toBeUndefined();
+    expect(w.facility.use(f('workshop')).ok).toBe(true);
+  });
+
+  it('工具校验排在材料校验之前（先说更靠前的那件事）', () => {
+    const w = makeWorld();
+    // 渡口既缺鱼饵又拿错工具 —— 应当报工具，因为换工具是玩家马上能做的一步
+    const r = w.facility.use(f('dock'), 'hoe');
+    expect(r.reason).toBe('wrong-tool');
+  });
 });
 
 describe('每日限次与换日重置', () => {
@@ -39,11 +105,11 @@ describe('每日限次与换日重置', () => {
     const w = makeWorld();
     const orchard = f('orchard');
     for (let i = 0; i < orchard.dailyUses; i += 1) {
-      expect(w.facility.use(orchard).ok, `第 ${i + 1} 次应当成功`).toBe(true);
+      expect(use(w, 'orchard').ok, `第 ${i + 1} 次应当成功`).toBe(true);
     }
     const before = JSON.stringify(w.inventory.toJSON());
 
-    const over = w.facility.use(orchard);
+    const over = use(w, 'orchard');
     expect(over.ok).toBe(false);
     expect(over.reason).toBe('daily-limit');
     expect(JSON.stringify(w.inventory.toJSON()), '被拒绝时不该动背包').toBe(before);
@@ -53,8 +119,8 @@ describe('每日限次与换日重置', () => {
   it('换日之后次数回满', () => {
     const w = makeWorld();
     const coop = f('coop');
-    w.facility.use(coop);
-    w.facility.use(coop);
+    use(w, 'coop');
+    use(w, 'coop');
     expect(w.facility.remaining(coop)).toBe(0);
 
     w.time.advanceDayManually();
@@ -66,7 +132,7 @@ describe('每日限次与换日重置', () => {
 describe('采集类：果园 / 鸡舍 / 林间 / 渡口', () => {
   it('果园采摘把山果放进背包', () => {
     const w = makeWorld();
-    const r = w.facility.use(f('orchard'));
+    const r = use(w, 'orchard');
     expect(r.ok).toBe(true);
     expect(w.inventory.countOf(WILD_IDS.berry)).toBe(1);
   });
@@ -76,7 +142,7 @@ describe('采集类：果园 / 鸡舍 / 林间 / 渡口', () => {
     const woods = f('woods');
     const got: string[] = [];
     for (let i = 0; i < woods.dailyUses; i += 1) {
-      const r = w.facility.use(woods);
+      const r = use(w, 'woods');
       expect(r.ok).toBe(true);
       expect(r.gained).toBeDefined();
       got.push(r.gained!.itemId);
@@ -86,8 +152,7 @@ describe('采集类：果园 / 鸡舍 / 林间 / 渡口', () => {
 
   it('渡口要鱼饵：没有时失败并给出可执行的提示，且不产出鱼', () => {
     const w = makeWorld();
-    const dock = f('dock');
-    const r = w.facility.use(dock);
+    const r = use(w, 'dock');
     expect(r.ok).toBe(false);
     expect(r.reason).toBe('missing-item');
     // 提示里要写清「去哪儿弄」，不能只说「不能这样做」
@@ -98,7 +163,7 @@ describe('采集类：果园 / 鸡舍 / 林间 / 渡口', () => {
   it('渡口有鱼饵时消耗 1 个换 1 条鱼', () => {
     const w = makeWorld();
     w.inventory.add(BAIT_ID, 2);
-    const r = w.facility.use(f('dock'));
+    const r = use(w, 'dock');
     expect(r.ok).toBe(true);
     expect(w.inventory.countOf(FISH_ID)).toBe(1);
     expect(w.inventory.countOf(BAIT_ID)).toBe(1);
@@ -113,7 +178,7 @@ describe('采集类：果园 / 鸡舍 / 林间 / 渡口', () => {
     expect(w.inventory.usedSlots).toBe(w.inventory.capacity);
 
     const orchard = f('orchard');
-    const r = w.facility.use(orchard);
+    const r = use(w, 'orchard');
 
     expect(r.ok).toBe(false);
     expect(r.reason).toBe('bag-full');
@@ -125,7 +190,7 @@ describe('晒场：把收成加工成酱菜', () => {
   it('消耗一份收成产出一份酱菜', () => {
     const w = makeWorld();
     w.inventory.add(produceId('C03'), 2);
-    const r = w.facility.use(f('workshop'));
+    const r = use(w, 'workshop');
     expect(r.ok).toBe(true);
     expect(w.inventory.countOf(WILD_IDS.preserve)).toBe(1);
     expect(w.inventory.countOf(produceId('C03'))).toBe(1);
@@ -133,7 +198,7 @@ describe('晒场：把收成加工成酱菜', () => {
 
   it('背包里没有收成时失败，并提示先去收菜', () => {
     const w = makeWorld();
-    const r = w.facility.use(f('workshop'));
+    const r = use(w, 'workshop');
     expect(r.ok).toBe(false);
     expect(r.reason).toBe('no-material');
     expect(r.message).toContain('收');
@@ -142,7 +207,7 @@ describe('晒场：把收成加工成酱菜', () => {
   it('不会拿酱菜去腌酱菜（自产自销的循环）', () => {
     const w = makeWorld();
     w.inventory.add(WILD_IDS.preserve, 3);
-    const r = w.facility.use(f('workshop'));
+    const r = use(w, 'workshop');
     expect(r.ok).toBe(false);
     expect(w.inventory.countOf(WILD_IDS.preserve)).toBe(3);
   });
@@ -155,7 +220,7 @@ describe('集市：把收成一次卖光', () => {
     w.inventory.add(WILD_IDS.egg, 1); // 14 文/份
     const before = w.economy.money;
 
-    const r = w.facility.use(f('market'));
+    const r = use(w, 'market');
 
     expect(r.ok).toBe(true);
     expect(r.earned).toBe(16 * 2 + 14);
@@ -166,7 +231,7 @@ describe('集市：把收成一次卖光', () => {
   it('背包里没有收成时失败，且不算用掉当日那一次机会', () => {
     const w = makeWorld();
     const market = f('market');
-    const r = w.facility.use(market);
+    const r = use(w, 'market');
     expect(r.ok).toBe(false);
     expect(r.reason).toBe('nothing-to-sell');
     // 空跑一趟不该消耗次数 —— 否则玩家会因为「先看了一眼」白白损失一次出货
@@ -184,15 +249,15 @@ describe('按位置找设施', () => {
   it('远离所有设施时找不到', () => {
     const w = makeWorld();
     // 自家屋内，离所有设施都很远
-    expect(w.facility.at(16, 31)).toBeUndefined();
+    expect(w.facility.at(16, 30)).toBeUndefined();
   });
 });
 
 describe('存档往返', () => {
   it('存下的当日次数读回来还在', () => {
     const w = makeWorld();
-    w.facility.use(f('coop'));
-    w.facility.use(f('coop'));
+    use(w, 'coop');
+    use(w, 'coop');
     const saved = JSON.parse(JSON.stringify(w.facility.toJSON()));
 
     w.facility.reset(w.time.currentDay);

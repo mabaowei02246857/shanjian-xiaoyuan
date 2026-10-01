@@ -1,6 +1,7 @@
 import type { EventBus } from '../bus';
 import { FACILITIES, type Facility } from '../data/facilities';
 import { ITEM_BY_ID, WILD_IDS } from '../data/items';
+import { TOOLS_BY_ID, toolHotkey, type ToolId } from '../data/tools';
 import type { EconomySystem } from './economySystem';
 import type { InventorySystem } from './inventorySystem';
 import type { TimeSystem } from './timeSystem';
@@ -101,10 +102,26 @@ export class FacilitySystem {
    * 所有失败路径都返回 ok=false 且**不产生任何副作用** ——
    * 「点一下扣了东西却没给结果」是这类交互最容易被骂的地方，
    * 因此校验全部前置，结算放到最后。
+   *
+   * @param heldTool 当前手持的工具。由场景层传入而不是让系统自己去问 ——
+   *                 「玩家手里拿着什么」是场景状态，系统层不该依赖它。
+   *                 不传 = 不做工具校验（只在测试里这样用）。
    */
-  use(f: Facility): FacilityUseResult {
+  use(f: Facility, heldTool?: ToolId): FacilityUseResult {
     if (this.remaining(f) <= 0) {
       return { ok: false, reason: 'daily-limit', message: `${f.name}今天已经${f.verb}过了，明天再来` };
+    }
+
+    // 工具前置。与地块操作同一套模型：工具不对，活就干不了，
+    // 且提示必须**可执行**（告诉玩家按哪个键换成哪一件），
+    // 而不是一句「工具不对」让人自己去猜
+    if (f.tool && f.tool !== heldTool) {
+      const name = TOOLS_BY_ID.get(f.tool)?.name ?? f.tool;
+      return {
+        ok: false,
+        reason: 'wrong-tool',
+        message: `${f.name}${f.verb}要拿着${name} —— 按 ${toolHotkey(f.tool)} 换过来`,
+      };
     }
 
     // 前置物品（渡口要鱼饵）

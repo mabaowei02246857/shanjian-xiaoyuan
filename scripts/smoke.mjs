@@ -733,12 +733,15 @@ async function main() {
     list0.map((x) => `${x.name}${x.remaining}/${x.dailyUses}`).join(' '),
   );
 
-  // 走到果园里，按空格采摘 —— 走真实链路（站对地方 + 按键），不走探针捷径
+  // 走到果园里，按空格采摘 —— 走真实链路（站对地方 + 按键），不走探针捷径。
+  // 先换成篮子：设施与工具挂钩，拿错工具干不了活（下一条断言验的就是它）
   await evaluate(client, `window.__SJY__.debug.warp(35, 8)`);
   await sleep(700);
   const hereBefore = await evaluate(client, `window.__SJY__.debug.facilityHere()`);
   check('站到果园范围内 → 判定到设施', hereBefore === 'orchard', `facilityHere=${hereBefore}`);
 
+  await useTool('basket');
+  await sleep(250);
   const berriesBefore = await evaluate(client, `window.__SJY__.debug.count('produce:berry')`);
   await pressKey(client, ' ', 'Space', 32);
   await sleep(400);
@@ -750,6 +753,16 @@ async function main() {
     '按空格采摘 → 背包多了一份山果，且当日次数少了一次',
     berriesAfter === berriesBefore + 1 && orchardLeft.remaining === orchardLeft.dailyUses - 1,
     `山果 ${berriesBefore} → ${berriesAfter}，果园剩余 ${orchardLeft.remaining}/${orchardLeft.dailyUses}`,
+  );
+
+  // 设施与工具挂钩：拿错工具时拦住，并说清该换哪一件
+  const wrongTool = JSON.parse(
+    await evaluate(client, `JSON.stringify(window.__SJY__.debug.facilityUse('woods', 'hoe'))`),
+  );
+  check(
+    '拿错工具时被拦下，并告诉玩家换成哪一件',
+    wrongTool.ok === false && String(wrongTool.reason) === 'wrong-tool' && /镰刀/.test(String(wrongTool.message)),
+    wrongTool.message ?? '',
   );
 
   // 次数用尽后被拒绝。刻意「一直点到底再点一次」而不是点固定次数 ——

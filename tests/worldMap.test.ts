@@ -2,7 +2,8 @@ import { describe, expect, it } from 'vitest';
 
 import { PLAYER_SPAWN } from '../src/session';
 import { FARM_COLS, FARM_ROWS } from '../src/systems/farmSystem';
-import { GRID_ORIGIN_Y, TILE, VIEW_WIDTH, WORLD_HEIGHT, WORLD_WIDTH } from '../src/config';
+import { GRID_ORIGIN_Y, REGION_ROWS, TILE, VIEW_HEIGHT, VIEW_WIDTH, WORLD_HEIGHT, WORLD_WIDTH } from '../src/config';
+import { FACILITIES } from '../src/data/facilities';
 import {
   COOP_RECT,
   DOCK_RECT,
@@ -17,6 +18,9 @@ import {
   ORCHARD_RECT,
   ORIGIN_X,
   REGION_BANDS,
+  REGION_HEIGHT,
+  REGION_ORDER,
+  REGIONS,
   RIVERBANK_RECT,
   ROOM_RECT,
   VILLAGE_RECT,
@@ -27,6 +31,7 @@ import {
   YARD_RECT,
   gridOfPixel,
   isWalkableTile,
+  regionAtPlayer,
   tileCenter,
 } from '../src/data/worldMap';
 
@@ -102,9 +107,11 @@ describe('世界骨架 —— 关键位置必须可走', () => {
     expect(isWalkableTile(14, 1), '自家农舍的格子不该可走').toBe(false);
     // 但门口那一格是门户触发点，必须放行（否则进不去屋）
     expect(isWalkableTile(DOOR_YARD.x, DOOR_YARD.y)).toBe(true);
-    // 村屋所在的 44–45 行也已从可走区内移除
-    expect(isWalkableTile(7, 45), '村屋所在格不该可走').toBe(false);
-    expect(isWalkableTile(7, 46), '村屋门前那一行应当可走').toBe(true);
+    // 村屋所在的那几行（第 40–43 行）也已从可走区内移除
+    expect(isWalkableTile(7, 43), '村屋所在格不该可走').toBe(false);
+    expect(isWalkableTile(7, 44), '村屋门前那一行应当可走').toBe(true);
+    // 村屋之间留有空隙 —— 玩家可以从旁边绕到这一屏的最北那一行
+    expect(isWalkableTile(11, 40), '村屋之间应当能走到区域最北行').toBe(true);
   });
 
   it('户外三区横向铺满整个世界 —— 这样才走得到屏幕边缘', () => {
@@ -242,5 +249,92 @@ describe('世界骨架 —— 区域连通性', () => {
     const backward = DOORS.filter((d) => d.to.y < d.at.y);
     expect(forward.length).toBeGreaterThan(0);
     expect(backward.length).toBeGreaterThan(0);
+  });
+});
+
+/**
+ * 「一屏一区」的结构约束。
+ *
+ * 背景：用户反馈「院子、村子都走不到屏幕顶端」。根因是四个区域拼成一张
+ * 2688 高的大地图时，每一区里都留着一段**可走区之外的边**（屋舍、区域间隙），
+ * 相机贴住世界边界被夹住之后，角色还能往外走多远，就只取决于可走区离区域边界
+ * 还有几格 —— 于是每一区都走不到屏幕的上/下边缘，看起来像被隐形的墙挡住。
+ *
+ * 修法是把每个区域做成**恰好一屏**，可走区铺满本区。下面这几条把那个前提
+ * 钉死：谁以后把区域高度改得不是一屏、或者把可走区缩回去，测试立刻失败。
+ */
+describe('一屏一区 —— 每个区域都要走得到屏幕的四条边', () => {
+  it('区域高度恰好等于一屏（不等就必然留下走不到的边）', () => {
+    expect(
+      REGION_HEIGHT,
+      '区域高度必须等于视口高度 —— 否则相机在该区内仍能纵向滚动，上下边就有死区',
+    ).toBe(VIEW_HEIGHT);
+  });
+
+  it('世界由四个区域首尾相接而成，没有重叠也没有缝', () => {
+    expect(WORLD_HEIGHT).toBe(REGION_HEIGHT * 4);
+    REGION_ORDER.forEach((id, i) => {
+      expect(REGIONS[id].top, `${REGIONS[id].name} 的起点不对`).toBe(i * REGION_HEIGHT);
+      expect(REGIONS[id].row, `${REGIONS[id].name} 的首行不对`).toBe(i * REGION_ROWS);
+    });
+  });
+
+  it('户外各区的可走区顶行等于本区首行（否则走不到屏幕顶边）', () => {
+    expect(YARD_RECT.y1, '院子没铺到本区第 0 行').toBe(REGIONS.yard.row);
+    expect(VILLAGE_RECT.y1, '邻居村没铺到本区首行 —— 北边那条街会走不到').toBe(REGIONS.village.row);
+    expect(RIVERBANK_RECT.y1, '河岸没铺到本区首行').toBe(REGIONS.river.row);
+  });
+
+  it('院子与邻居村的可走区铺满本区全部 20 行', () => {
+    expect(YARD_RECT.y2 - YARD_RECT.y1 + 1).toBe(REGION_ROWS);
+    expect(VILLAGE_RECT.y2 - VILLAGE_RECT.y1 + 1).toBe(REGION_ROWS);
+  });
+
+  it('户外各区的可走区横向铺满整个世界（否则走不到屏幕左右边）', () => {
+    const cases: Array<[string, { x1: number; x2: number }]> = [
+      ['院子', YARD_RECT],
+      ['邻居村', VILLAGE_RECT],
+      ['河岸', RIVERBANK_RECT],
+    ];
+    for (const [name, r] of cases) {
+      expect(r.x1, `${name}没铺到世界西边缘`).toBe(0);
+      expect(r.x2, `${name}没铺到世界东边缘`).toBe(WORLD_TILES.cols - 1);
+    }
+  });
+
+  it('屋内的可走区只比本区小一圈墙（房间本来就该有边界）', () => {
+    // 本区占 row .. row+19，四面墙各占最外一圈，可走区因此是 [row+1, row+18]
+    expect(ROOM_RECT.y1).toBe(REGIONS.room.row + 1);
+    expect(ROOM_RECT.y2).toBe(REGIONS.room.row + REGION_ROWS - 2);
+    expect(ROOM_RECT.x1).toBe(1);
+    expect(ROOM_RECT.x2).toBe(WORLD_TILES.cols - 2);
+  });
+
+  it('由角色纵坐标能推出所在区域', () => {
+    expect(regionAtPlayer(tileCenter(PLAYER_SPAWN.y))).toBe('room');
+    expect(regionAtPlayer(tileCenter(2))).toBe('yard');
+    expect(regionAtPlayer(tileCenter(43))).toBe('village');
+    expect(regionAtPlayer(tileCenter(78))).toBe('river');
+  });
+
+  it('设施都落在自己声明的那类地块里（不是悬在草上的假牌子）', () => {
+    // 每处设施都有一个「所在区块」矩形。设施点必须落在其中 ——
+    // 否则就是「牌子立在这儿，可这块地根本不是它的」，玩家会以为采集点没生效
+    const home: Record<string, { x1: number; x2: number; y1: number; y2: number }> = {
+      orchard: ORCHARD_RECT,
+      coop: COOP_RECT,
+      workshop: WORKSHOP_RECT,
+      woods: WOODS_RECT,
+      market: MARKET_RECT,
+      dock: DOCK_RECT,
+    };
+    for (const f of FACILITIES) {
+      const r = home[f.id];
+      expect(r, `设施 ${f.id} 没有对应的区块`).toBeDefined();
+      expect(
+        f.x >= r.x1 && f.x <= r.x2 && f.y >= r.y1 && f.y <= r.y2,
+        `设施「${f.name}」的牌子 (${f.x},${f.y}) 不在自己的区块内`,
+      ).toBe(true);
+    }
   });
 });

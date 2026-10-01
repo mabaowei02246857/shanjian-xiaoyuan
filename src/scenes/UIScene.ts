@@ -13,7 +13,7 @@ import {
   WORLD_WIDTH,
 } from '../config';
 import { onViewportChange, viewportWidth } from '../layout';
-import { DOORS, NPC_SPOTS, ORIGIN_X } from '../data/worldMap';
+import { DOORS, NPC_SPOTS, ORIGIN_X, REGIONS, REGION_BANDS, regionAtPlayer } from '../data/worldMap';
 import { playerPos } from '../session';
 import { audio, craft, economy, flags, hotbar, inventory, relation, restartGame, time, upgrades } from '../context';
 import { RECIPES } from '../data/recipes';
@@ -121,6 +121,10 @@ export class UIScene extends Phaser.Scene {
 
   // ---- 小地图（需求 15）----
   private minimapPlayer?: Phaser.GameObjects.Arc;
+  /** 右上角的「山间小院 · 某区域」标签（「一屏一区」后的所在地提示） */
+  private regionText!: Phaser.GameObjects.Text;
+  /** 上一次写进去的区域名，用来避免每帧 setText（那会重建文字纹理） */
+  private regionLabel = '';
 
   // ---- 工具条（左侧竖排：干不同的活用不同的工具） ----
   private toolRects: Phaser.GameObjects.Rectangle[] = [];
@@ -312,7 +316,10 @@ export class UIScene extends Phaser.Scene {
   }
 
   private createTopBar(): void {
-    this.stretch(this.add.rectangle(0, 0, VIEW_WIDTH, HUD_BAR_HEIGHT, BAR_BG, 0.9).setOrigin(0, 0));
+    // 顶栏刻意做成**半透明**：玩家走到屏幕最上面一行时，角色正处在顶栏后面。
+    // 不透明的话那里看起来就是「走到一半被人盖住了」，而半透明时角色仍透得出来，
+    // 「已经到达边界」这件事才成立 —— 这也是把可走区铺到区域边界的前提
+    this.stretch(this.add.rectangle(0, 0, VIEW_WIDTH, HUD_BAR_HEIGHT, BAR_BG, 0.68).setOrigin(0, 0));
 
     this.seasonText = addText(this, 20, 14, '', {
       fontFamily: FONT_FAMILY,
@@ -744,15 +751,20 @@ export class UIScene extends Phaser.Scene {
     g.lineStyle(1, 0x8fae88, 0.7);
     g.strokeRect(-0.5, -0.5, w + 1, h + 1);
 
-    // 四个区域的色带（世界 y：院子 / 屋内 / 村庄 / 河边）
-    const band = (y1: number, y2: number, color: number) => {
-      g.fillStyle(color, 0.95);
-      g.fillRect(0, y1 * scale, w, (y2 - y1) * scale);
+    // 四个区域的色带。**用 REGION_BANDS 而不是手写数字** ——
+    // 区域的划分与高度是变过的（这次就从 4×672 改成了 4×640），
+    // 手写的数字不会跟着变，小地图于是画成一张与现实对不上的图，
+    // 而画面上看不出任何异常，只是「位置好像有点偏」
+    const bandColor: Record<string, number> = {
+      yard: 0x5b7a4a,
+      room: 0x6b5238,
+      village: 0x7d6a3a,
+      river: 0x2f6f8f,
     };
-    band(0, 672, 0x5b7a4a); // 院子
-    band(672, 1344, 0x6b5238); // 屋内
-    band(1344, 2016, 0x7d6a3a); // 邻居村
-    band(2016, 2688, 0x2f6f8f); // 河边
+    for (const b of REGION_BANDS) {
+      g.fillStyle(bandColor[b.id] ?? 0x5b7a4a, 0.95);
+      g.fillRect(0, b.from * scale, w, (b.to - b.from) * scale);
+    }
 
     // 自家农田：按**世界坐标**画（ORIGIN_X），不是按视口居中 ——
     // 世界加宽后两者不再相等，按视口居中画出来的农田会偏到东边去
@@ -773,13 +785,15 @@ export class UIScene extends Phaser.Scene {
     // 玩家点（每帧更新位置）
     this.minimapPlayer = this.add.circle(0, 0, 2.8, 0xffffff, 1).setStrokeStyle(1, 0x1a2a12, 0.9);
     box.add(this.minimapPlayer);
-    box.add(
-      addText(this, 3, -16, '小地图', {
-        fontFamily: FONT_FAMILY,
-        fontSize: '10px',
-        color: '#8fae88',
-      }),
-    );
+    // 区域名（把原来写的「小地图」三个字换掉 —— 那块图自己说明了用途，
+    // 而「我现在在哪一屏」才是玩家需要确认的信息）。
+    // 右对齐到小地图右边缘，名字长一点也不会戳出屏幕
+    this.regionText = addText(this, w, -16, '', {
+      fontFamily: FONT_FAMILY,
+      fontSize: '10px',
+      color: '#cfe3c6',
+    }).setOrigin(1, 0);
+    box.add(this.regionText);
     this.updateMinimap();
   }
 
@@ -791,6 +805,15 @@ export class UIScene extends Phaser.Scene {
       (playerPos.x + 0.5) * TILE * MINIMAP.scale,
       (playerPos.y + 0.5) * TILE * MINIMAP.scale,
     );
+
+    // 区域名跟着玩家走。**直接由 playerPos 推出，不另设一个「当前区域」状态** ——
+    // 两份状态就要同步，而这份标签是最不需要独立状态的东西
+    const region = playerPos.y * TILE;
+    const spec = REGIONS[regionAtPlayer(region)];
+    if (spec.name !== this.regionLabel) {
+      this.regionLabel = spec.name;
+      this.regionText.setText(`山间小院 · ${spec.name}`);
+    }
   }
 
   /** 选中工具：统一走这一个事件 —— 场景层与高亮都由它驱动 */

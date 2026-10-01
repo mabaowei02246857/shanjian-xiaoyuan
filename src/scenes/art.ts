@@ -1184,3 +1184,73 @@ export function makeHouseVariant(
   return key;
 }
 
+/**
+ * 采集物的图标（2026-10-01）。
+ *
+ * 用途见 data/facilities.ts 的 `visual` 字段：果园树上要**看得见挂着果子**、
+ * 鸡舍门口要看得见蛋、林间地上要看得见蘑菇。原先这些设施只有一块写着
+ * 「果园 · 采摘 今日 3/3」的木牌 —— 玩家得先读懂牌子才知道这里有东西可拿；
+ * 把产出物本身画出来之后，「走过去把果子摘下来」这件事一眼就成立，
+ * 不需要任何文字解释（这也是《游戏设定》里「无文字引导」那条主张的落点）。
+ *
+ * 统一画成 20×20 的小图，origin 居中 —— 尺寸一致才好在同一套定位逻辑里排布。
+ */
+export function makePickupTextures(scene: Phaser.Scene): Record<string, string> {
+  const make = (id: string, draw: (g: Phaser.GameObjects.Graphics) => void): string => {
+    const key = `sjy-pick-${id}`;
+    if (scene.textures.exists(key)) return key;
+    const g = offscreen(scene);
+    draw(g);
+    g.generateTexture(key, 20, 20);
+    g.destroy();
+    return key;
+  };
+
+  return {
+    // 山果：一颗红果 + 一小片叶
+    berry: make('berry', (g) => {
+      g.fillStyle(0xc0392b);
+      g.fillCircle(10, 12, 6);
+      g.fillStyle(0xe05a48);
+      g.fillCircle(8, 10, 2.4);
+      g.fillStyle(0x4a7a3a);
+      g.fillEllipse(13, 5, 8, 4);
+    }),
+    // 蘑菇：褐伞 + 白柄
+    mushroom: make('mushroom', (g) => {
+      g.fillStyle(0xf0e6d0);
+      g.fillRect(8, 11, 4, 7);
+      g.fillStyle(0x8d5a3e);
+      g.fillEllipse(10, 9, 16, 10);
+      g.fillStyle(0xd9c9a3);
+      g.fillCircle(7, 8, 1.4);
+      g.fillCircle(12, 7, 1.2);
+    }),
+    // 鸡蛋：白椭圆 + 一点高光
+    egg: make('egg', (g) => {
+      g.fillStyle(0xf5efe0);
+      g.fillEllipse(10, 11, 11, 14);
+      g.fillStyle(0xffffff);
+      g.fillEllipse(8, 9, 4, 6);
+    }),
+    // 酱菜：一坛子，坛口扎布
+    preserve: make('preserve', (g) => {
+      g.fillStyle(0x6b5238);
+      g.fillRoundedRect(5, 7, 10, 11, 3);
+      g.fillStyle(0x8a6a45);
+      g.fillRoundedRect(6, 9, 8, 8, 2);
+      g.fillStyle(0xd9c9a3);
+      g.fillRect(4, 5, 12, 3);
+    }),
+    // 鲜鱼：灰身 + 尾鳍
+    fish: make('fish', (g) => {
+      g.fillStyle(0x6f8fa3);
+      g.fillEllipse(11, 10, 14, 8);
+      g.fillStyle(0x5b7a8f);
+      g.fillTriangle(4, 10, 1, 6, 1, 14);
+      g.fillStyle(0x22301f);
+      g.fillCircle(15, 8, 1.2);
+    }),
+  };
+}
+

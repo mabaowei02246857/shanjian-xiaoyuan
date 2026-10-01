@@ -373,11 +373,17 @@ game.events.once(Phaser.Core.Events.READY, () => {
     // ---- 东侧设施（2026-10-01）----
     /** 六处设施今日的剩余次数 */
     facilityStatus: () => facility.status(),
-    /** 直接使用一处设施（绕开走位，用于二分定位交互链路） */
-    facilityUse: (id: string) => {
+    /**
+     * 直接使用一处设施（绕开走位，用于二分定位交互链路）。
+     *
+     * @param tool 手持工具。不传 = 拿该设施需要的那件 ——
+     *             「结算对不对」的断言不该被工具前置挡住；
+     *             传 'hoe' 这类错工具可以显式验证工具前置是否生效。
+     */
+    facilityUse: (id: string, tool?: ToolId) => {
       const f = FACILITIES.find((x) => x.id === id);
       if (!f) return { ok: false, reason: 'not-found', message: `没有这个设施：${id}` };
-      return facility.use(f);
+      return facility.use(f, tool ?? f.tool);
     },
     /** 玩家所在格附近可交互的设施 id（判定「站对了地方没有」） */
     facilityHere: () => {

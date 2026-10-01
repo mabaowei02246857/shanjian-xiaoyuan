@@ -1,8 +1,8 @@
 import { FARM_COLS, FARM_ROWS } from '../systems/farmSystem';
-import { GRID_ORIGIN_Y, TILE, VIEW_HEIGHT, VIEW_WIDTH, WORLD_HEIGHT, WORLD_WIDTH } from '../config';
+import { GRID_ORIGIN_Y, REGION_ROWS, TILE, VIEW_HEIGHT, VIEW_WIDTH, WORLD_HEIGHT, WORLD_WIDTH } from '../config';
 
 /**
- * 世界地图的**唯一**定义处（区域矩形、门户、邻居站位、农田偏移）。
+ * 世界地图的**唯一**定义处（区域划分、区域矩形、门户、邻居站位、农田偏移）。
  *
  * 为什么从 FarmScene 里抽出来：这些数字是「地图的骨架」，而骨架必须能被
  * **单测**校验 —— 此前它们散在场景文件里，于是踩过一次真实的坑：
@@ -17,6 +17,76 @@ import { GRID_ORIGIN_Y, TILE, VIEW_HEIGHT, VIEW_WIDTH, WORLD_HEIGHT, WORLD_WIDTH
  *
  * 本模块不依赖 Phaser。
  */
+
+// ---------------------------------------------------------------------------
+// 区域
+// ---------------------------------------------------------------------------
+
+/** 每个区域的高度（像素）= 一屏。见 config.ts 的 REGION_ROWS */
+export const REGION_HEIGHT = REGION_ROWS * TILE;
+
+export const REGION_IDS = ['yard', 'room', 'village', 'river'] as const;
+export type RegionId = (typeof REGION_IDS)[number];
+
+export interface RegionSpec {
+  id: RegionId;
+  name: string;
+  /** 该区第一行的世界行号 */
+  row: number;
+  /** 该区顶部在世界里的像素 y */
+  top: number;
+}
+
+/**
+ * 四个区域 —— 上下相接，每个正好一屏。
+ *
+ * 为什么是四个而不是「一张大地图」：见 config.ts 里 WORLD_HEIGHT 的注释。
+ * 一句话：拼接会让每一区都留下一段走不到的边，看起来像被隐形的墙挡住。
+ */
+export const REGIONS: Record<RegionId, RegionSpec> = {
+  yard: { id: 'yard', name: '院子', row: 0, top: 0 },
+  room: { id: 'room', name: '屋内', row: 20, top: 640 },
+  village: { id: 'village', name: '邻居村', row: 40, top: 1280 },
+  river: { id: 'river', name: '河边', row: 60, top: 1920 },
+};
+
+/** 遍历顺序（小地图与测试用它） */
+export const REGION_ORDER: readonly RegionId[] = REGION_IDS;
+
+/** 某一行属于哪个区域。每区恰好 20 行，因此一次整除即可 */
+export function regionOfRow(row: number): RegionId {
+  const clamped = Math.max(0, Math.min(REGION_IDS.length - 1, Math.floor(row / REGION_ROWS)));
+  return REGION_IDS[clamped];
+}
+
+/** 某个世界像素 y 属于哪个区域 */
+export function regionOfPixel(y: number): RegionId {
+  return regionOfRow(Math.floor(y / TILE));
+}
+
+/** 区域顶部在世界里的像素 y */
+export function regionTop(id: RegionId): number {
+  return REGIONS[id].top;
+}
+
+/** 区域第一行的世界行号 */
+export function regionFirstRow(id: RegionId): number {
+  return REGIONS[id].row;
+}
+
+/**
+ * 角色所在的世界像素 y 落在哪个区域。
+ *
+ * 只按纵向判定：四个区域是上下相接的条带，横向没有分区
+ * （每一区都横跨整个世界宽度）。
+ */
+export function regionAtPlayer(py: number): RegionId {
+  return regionOfPixel(py);
+}
+
+// ---------------------------------------------------------------------------
+// 农田
+// ---------------------------------------------------------------------------
 
 /**
  * 农田格 → 世界格的偏移。
@@ -35,10 +105,113 @@ export const FARM_TILE_Y = GRID_ORIGIN_Y / TILE;
 /** 世界的横向格数。区域边界与「走到屏幕边缘」都以它为准 */
 export const WORLD_TILES_COLS = WORLD_WIDTH / TILE;
 
+// ---------------------------------------------------------------------------
+// 区域矩形（全部用世界格坐标）
+//
+// 约定：**每个区域的可走区纵向铺满该区的 20 行** —— 这样玩家走到区域边界
+// 就是走到屏幕的上/下边缘。横向铺满 50 列同理，相机会在两端被夹住。
+// 唯一的例外是屋内的四面墙（房间本来就该有墙），以及被屋舍占据的格子。
+// ---------------------------------------------------------------------------
+
+interface Rect {
+  x1: number;
+  y1: number;
+  x2: number;
+  y2: number;
+}
+
+const COLS = WORLD_TILES_COLS - 1;
+
+/** 院子：可走区**铺满整区**，横向铺满世界 */
+export const YARD_RECT: Rect = { x1: 0, y1: 0, x2: COLS, y2: 19 };
+/**
+ * 屋内：四周留一圈墙（第 0/19 行、第 0/49 列）。
+ *
+ * 这是四个区域里唯一**不铺满**的一个，而且是有意的：室内本来就该有边界，
+ * 四面墙就是「这个房间有多大」的答案。铺满反而会让玩家觉得在露天。
+ */
+export const ROOM_RECT: Rect = { x1: 1, y1: 21, x2: COLS - 1, y2: 38 };
+/** 邻居村：铺满整区，被三座村屋占掉的格子另由 BLOCKED_RECTS 挖掉 */
+export const VILLAGE_RECT: Rect = { x1: 0, y1: 40, x2: COLS, y2: 59 };
+/** 河岸（含东侧码头）：铺满整区 */
+export const RIVERBANK_RECT: Rect = { x1: 0, y1: 60, x2: COLS, y2: 69 };
+/** 屋门前走廊（门垫所在那行） */
+export const PORCH_RECT: Rect = { x1: 14, y1: 2, x2: 17, y2: 2 };
+/** 河面：不可走，但可点击钓鱼。占据河边区域的下半屏 */
+export const WATER_RECT: Rect = { x1: 0, y1: 70, x2: COLS, y2: 79 };
+
+/**
+ * 各区块——「这块地是干什么的」在代码里可查，而不是靠一堆 px 数字去猜。
+ * 它们不是独立的可走区，都落在上面几个矩形之内。区域语义见《游戏设定》第六、八章。
+ */
+export const ORCHARD_RECT: Rect = { x1: 31, y1: 4, x2: 40, y2: 12 }; // 果园（院子东）
+export const COOP_RECT: Rect = { x1: 31, y1: 14, x2: 38, y2: 19 }; // 鸡舍外的空地
+export const WORKSHOP_RECT: Rect = { x1: 41, y1: 14, x2: 47, y2: 19 }; // 晒场 / 作坊
+export const WOODS_RECT: Rect = { x1: 30, y1: 41, x2: 44, y2: 54 }; // 林间采集地（村东）
+export const MARKET_RECT: Rect = { x1: 30, y1: 55, x2: 44, y2: 58 }; // 集市
+export const DOCK_RECT: Rect = { x1: 30, y1: 63, x2: 40, y2: 69 }; // 渡口（河岸东）
+
+const WALKABLE_RECTS: readonly Rect[] = [
+  YARD_RECT,
+  ROOM_RECT,
+  VILLAGE_RECT,
+  RIVERBANK_RECT,
+  PORCH_RECT,
+];
+
+/** 自家农舍的占地：屋宽 112、高 100，底面在 y=118 → 格 13..16、0..3 */
+const HOME_BLOCK: Rect = { x1: 13, y1: 0, x2: 16, y2: 3 };
+
+/**
+ * 村屋的横向位置（地格）。
+ *
+ * 屋与 NPC 都按它定位，避免两处各写一个数 —— 一旦对不上，
+ * 表现是「人站在自家墙外」，而这种偏差在画面上很难一眼看出来。
+ * 定义在这里（而不是门户那一节）是因为下面的阻挡矩形要在模块初始化时就用到它，
+ * 放到后面会踩 const 的暂时性死区。
+ */
+export const NPC_HOUSE_COLUMNS: readonly number[] = [7, 16, 23];
+
+/** 村屋占用的行：房子高 100、底面在 y=1396 → 格 40..43 */
+const VILLAGE_HOUSE_ROWS = { y1: 40, y2: 43 };
+
+/**
+ * 可走区里要**挖掉的洞**：屋舍本体。
+ *
+ * 户外各区的可走范围已经铺到区域边界（这是「走到屏幕边缘」的前提），
+ * 而自家农舍与三座村屋正好压在这些格子上面。不加这层阻挡，
+ * 角色会从屋顶直接穿过去 —— 那在视觉上比「走不到边缘」更糟。
+ *
+ * 村屋的宽度按「格中心落在屋身之内」来定：房子宽 112 px（3.5 格），
+ * 这里取 houseX±2（5 格宽）略宽于实际 —— 宁可多挡一格，也不要穿模。
+ * 两屋之间因此仍有 4 格空隙，玩家可以从旁边绕到区域最北那行。
+ */
+const BLOCKED_RECTS: readonly Rect[] = [
+  HOME_BLOCK,
+  ...NPC_HOUSE_COLUMNS.map((hx) => ({ x1: hx - 2, y1: VILLAGE_HOUSE_ROWS.y1, x2: hx + 2, y2: VILLAGE_HOUSE_ROWS.y2 })),
+];
+
+const inRect = (r: Rect, x: number, y: number): boolean =>
+  x >= r.x1 && x <= r.x2 && y >= r.y1 && y <= r.y2;
+
+/**
+ * 某一格能不能站。
+ * 判定顺序：门格单列放行 → 屋舍挡住的不行 → 落在任一可走区内才行。
+ */
+export function isWalkableTile(x: number, y: number): boolean {
+  if (DOORS.some((d) => d.at.x === x && d.at.y === y)) return true;
+  if (BLOCKED_RECTS.some((r) => inRect(r, x, y))) return false;
+  return WALKABLE_RECTS.some((r) => inRect(r, x, y));
+}
+
+// ---------------------------------------------------------------------------
+// 门户与邻居
+// ---------------------------------------------------------------------------
+
 /** 自家屋门前的门垫（院子顶部中央、农舍正下方），右键点它进屋 */
 export const DOOR_YARD = { x: 16, y: 2 };
-/** 屋内北墙的门（格 (16,26)），走到这里出门 */
-export const DOOR_ROOM = { x: 16, y: 26 };
+/** 屋内北墙的门（屋内区域的第 0 行），走到这里出门 */
+export const DOOR_ROOM = { x: 16, y: REGIONS.room.row };
 
 export interface DoorSpec {
   /** 触发格：右键点击这里切地图（出屋则是走到这里） */
@@ -53,6 +226,9 @@ export interface DoorSpec {
 /**
  * 门户表。进屋必须右键点门垫；**出屋方式不变**（走到屋内门口即回院子）；
  * 村庄与河边的路牌统一右键切换（需求 10 与 17）。
+ *
+ * 重排到「一屏一区」之后，落点全部改成**新区划里的对应格**。
+ * 落点必须可走，否则传送过去就卡住 —— worldMap.test.ts 有断言守着。
  */
 export const DOORS: readonly DoorSpec[] = [
   {
@@ -67,14 +243,18 @@ export const DOORS: readonly DoorSpec[] = [
     face: 'down',
     msg: '来到院子里。地块就在眼前',
   },
-  { at: { x: 4, y: 17 }, to: { x: 14, y: 47 }, face: 'down', msg: '走到村里了。邻居们都在各自门口' },
-  { at: { x: 14, y: 46 }, to: { x: 4, y: 18 }, face: 'down', msg: '回到自家院子' },
-  { at: { x: 26, y: 59 }, to: { x: 14, y: 69 }, face: 'down', msg: '来到河边。带上鱼竿和鱼饵' },
-  { at: { x: 4, y: 68 }, to: { x: 25, y: 59 }, face: 'left', msg: '回到村里' },
+  // 院子 ↔ 村子：村口路牌在院子西南，另一头落在三座村屋前方的村道上。
+  // ⚠️ 落点特意避开 (14,44) —— 那是「回院子」路牌的触发格，
+  // 落点若与它重合，玩家一落地就会被立刻再传送一次（测试里有一条守着）
+  { at: { x: 4, y: 17 }, to: { x: 14, y: 46 }, face: 'down', msg: '走到村里了。邻居们都在各自门口' },
+  { at: { x: 14, y: 44 }, to: { x: 4, y: 18 }, face: 'down', msg: '回到自家院子' },
+  // 村子 ↔ 河边
+  { at: { x: 26, y: 56 }, to: { x: 14, y: 64 }, face: 'down', msg: '来到河边。带上鱼竿和鱼饵' },
+  { at: { x: 4, y: 64 }, to: { x: 25, y: 56 }, face: 'left', msg: '回到村里' },
 ];
 
-/** 村屋底面在世界像素里的 y。屋与 NPC 都按它定位，避免两处各写一个数 */
-export const VILLAGE_HOUSE_BASE_Y = 1452;
+/** 村屋底面在世界像素里的 y。屋与 NPC 都按它定位 */
+export const VILLAGE_HOUSE_BASE_Y = 1396;
 
 /** 村屋的半宽（像素）。三座屋同尺寸，只为摆放服务 */
 export const VILLAGE_HOUSE_HALF_W = 56;
@@ -96,107 +276,18 @@ export interface NpcSpot {
  * 玩家走到门前那一格交谈 —— 从「路边偶遇三个人」变成「挨家挨户串门」，
  * 与《游戏设定》里「专程走访让社交有来往成本」是同一个取向。
  *
- * y = 45：门洞所在的格。注意它**本身不可走**（村村可走区从 46 行起），
- * 玩家站在第 46 行与它相邻 —— 走不进屋，也就不存在穿模。
+ * y = 43：门洞所在的格。注意它**本身被村屋的阻挡覆盖**，
+ * 玩家站在第 44 行与它相邻 —— 走不进屋，也就不存在穿模。
  */
 export const NPC_SPOTS: ReadonlyArray<NpcSpot> = [
-  { npcId: 'N01', x: 7, y: 45, houseX: 7 },
-  { npcId: 'N02', x: 16, y: 45, houseX: 16 },
-  { npcId: 'N03', x: 23, y: 45, houseX: 23 },
+  { npcId: 'N01', x: 7, y: 43, houseX: 7 },
+  { npcId: 'N02', x: 16, y: 43, houseX: 16 },
+  { npcId: 'N03', x: 23, y: 43, houseX: 23 },
 ];
 
-interface Rect {
-  x1: number;
-  y1: number;
-  x2: number;
-  y2: number;
-}
-
-/**
- * 可走区域。边界都按**绘制出来的地面**标定（需求 14「可视即可达」）：
- * 草地画到哪里，玩家就该能走到哪里。
- */
-/*
- * 区域边界**只往东扩**（2026-10-01 世界加宽）。
- * 西部旧边界一格没动，因此所有既有坐标、门户、站位、单测断言全部继续成立。
- */
-
-/*
- * 户外三区**横向铺满整个世界**（x1=0 .. x2=WORLD_TILES.cols-1），
- * 纵向到各自台地为止。这是「人物走不到屏幕的边缘」的修法：
- *
- * 相机在贴住世界边界时会被夹住，此后角色还能继续往外走多远，
- * 就取决于**可走区离世界边界还有多少格**。之前户外从第 2/3 格起、
- * 到第 27 格止，于是走到头时角色停在离屏幕边几十像素的地方，
- * 看起来像「被一堵看不见的墙挡住」。世界加宽之后这个偏差更明显。
- *
- * 院子还额外把上边界放到第 0 行 —— 顶边同理，否则往上走也会提前停住。
- * 屋内的 ROOM_RECT 保持原样：那是房子内部，四面有墙，
- * 走不到屏幕边是设计而不是缺陷。
- */
-export const YARD_RECT: Rect = { x1: 0, y1: 0, x2: WORLD_TILES_COLS - 1, y2: 19 };
-/** 屋内 —— 农舍内部，不随世界加宽而变化 */
-export const ROOM_RECT: Rect = { x1: 8, y1: 27, x2: 22, y2: 38 };
-/**
- * 邻居村（含东侧的林间与集市）。
- * 上边界从 44 收到 46：44–45 两行被三座村屋占据，
- * 之前玩家可以走进屋子里面（角色直接从屋顶穿过去），这是一处既有的穿帮。
- */
-export const VILLAGE_RECT: Rect = { x1: 0, y1: 46, x2: WORLD_TILES_COLS - 1, y2: 61 };
-/** 河岸（含东侧码头） */
-export const RIVERBANK_RECT: Rect = { x1: 0, y1: 65, x2: WORLD_TILES_COLS - 1, y2: 74 };
-/** 屋门前走廊（门垫所在那行） */
-export const PORCH_RECT: Rect = { x1: 14, y1: 2, x2: 17, y2: 2 };
-/** 河面：不可走，但可点击钓鱼 */
-export const WATER_RECT: Rect = { x1: 5, y1: 75, x2: WORLD_TILES_COLS - 1, y2: 80 };
-
-/**
- * 世界东部新开的几块地（2026-10-01）。
- *
- * 它们不是新的可走区域 —— 都落在上面几个矩形之内，只是**在绘制与玩法上
- * 有了名字**。取名字的用处是让「这块地是干什么的」在代码里可查，
- * 而不是靠一堆 px 数字去猜。区域语义见《游戏设定》第六章。
- */
-export const ORCHARD_RECT: Rect = { x1: 31, y1: 4, x2: 40, y2: 12 }; // 果园（院子东）
-export const COOP_RECT: Rect = { x1: 31, y1: 14, x2: 38, y2: 19 }; // 鸡舍外的空地
-export const WORKSHOP_RECT: Rect = { x1: 41, y1: 14, x2: 47, y2: 19 }; // 晒场 / 作坊
-export const WOODS_RECT: Rect = { x1: 30, y1: 45, x2: 44, y2: 58 }; // 林间采集地（村东）
-export const MARKET_RECT: Rect = { x1: 30, y1: 59, x2: 44, y2: 61 }; // 集市
-export const DOCK_RECT: Rect = { x1: 30, y1: 66, x2: 40, y2: 73 }; // 渡口（河岸东）
-
-const WALKABLE_RECTS: readonly Rect[] = [
-  YARD_RECT,
-  ROOM_RECT,
-  VILLAGE_RECT,
-  RIVERBANK_RECT,
-  PORCH_RECT,
-];
-
-/**
- * 可走区里要**挖掉的洞**：房子本体。
- *
- * 为什么现在需要它：户外三区为了「走到屏幕边缘」已经铺到世界边界，
- * 而自家农舍正好压在北侧那几行上。不加这层阻挡，角色会从屋顶直接穿过去
- * ——这在视觉上比「走不到边缘」更糟。村屋那边靠把可走区上边界收到第 46 行解决，
- * 不需要重复列（见 VILLAGE_RECT 的注释）。
- */
-const BLOCKED_RECTS: readonly Rect[] = [
-  // 自家农舍：屋宽 112、高 100，底面在 y=118 → 格 13..16、0..3
-  { x1: 13, y1: 0, x2: 16, y2: 3 },
-];
-
-const inRect = (r: Rect, x: number, y: number): boolean =>
-  x >= r.x1 && x <= r.x2 && y >= r.y1 && y <= r.y2;
-
-/**
- * 某一格能不能站。
- * 判定顺序：门格单列放行 → 房子挡住的不行 → 落在任一可走区内才行。
- */
-export function isWalkableTile(x: number, y: number): boolean {
-  if (DOORS.some((d) => d.at.x === x && d.at.y === y)) return true;
-  if (BLOCKED_RECTS.some((r) => inRect(r, x, y))) return false;
-  return WALKABLE_RECTS.some((r) => inRect(r, x, y));
-}
+// ---------------------------------------------------------------------------
+// 杂项
+// ---------------------------------------------------------------------------
 
 /** 世界格范围（供测试断言「区域不越界」） */
 export const WORLD_TILES = {
@@ -204,13 +295,13 @@ export const WORLD_TILES = {
   rows: WORLD_HEIGHT / TILE,
 };
 
-/** 四个区域的高度分界（世界像素），供小地图与绘制使用 */
-export const REGION_BANDS = [
-  { from: 0, to: 672, name: '院子' },
-  { from: 672, to: 1344, name: '屋内' },
-  { from: 1344, to: 2016, name: '邻居村' },
-  { from: 2016, to: WORLD_HEIGHT, name: '河边' },
-] as const;
+/** 四个区域在世界里的纵向分界，供小地图与绘制使用 */
+export const REGION_BANDS = REGION_ORDER.map((id) => ({
+  id,
+  name: REGIONS[id].name,
+  from: REGIONS[id].top,
+  to: REGIONS[id].top + REGION_HEIGHT,
+}));
 
 /** 世界像素 → 格（与 FarmScene 的 gridOf 同一套换算） */
 export function gridOfPixel(p: number): number {

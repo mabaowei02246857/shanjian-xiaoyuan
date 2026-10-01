@@ -5,7 +5,6 @@ import {
   FONT_FAMILY,
   GRID_ORIGIN_Y,
   TILE,
-  TITLE_Y,
   WORLD_HEIGHT,
   WORLD_WIDTH,
 } from '../config';
@@ -14,7 +13,7 @@ import { advanceOneDay, economy, facility, farm, hotbar, inventory, loadOrStartN
 import { FACILITIES, type Facility } from '../data/facilities';
 import { CROP_BY_ID } from '../data/crops';
 import { BAIT_ID, FISH_ID } from '../data/items';
-import { FISHING_TOOL, type ToolId } from '../data/tools';
+import { FISHING_TOOL, TOOLS_BY_ID, type ToolId } from '../data/tools';
 import {
   CAST_CHARGE_MS,
   CAST_FAR,
@@ -35,6 +34,7 @@ import {
   MARKET_RECT,
   ORCHARD_RECT,
   ORIGIN_X as FARM_ORIGIN_X,
+  REGION_HEIGHT,
   VILLAGE_HOUSE_BASE_Y,
   WOODS_RECT,
   WORKSHOP_RECT,
@@ -43,7 +43,11 @@ import {
   ROOM_RECT,
   WATER_RECT,
   isWalkableTile,
+  regionAtPlayer,
+  regionFirstRow,
+  regionTop,
 } from '../data/worldMap';
+import type { RegionId } from '../data/worldMap';
 import type { SeasonColors } from '../data/seasons';
 import { SEASONS } from '../data/seasons';
 import { flags } from '../session';
@@ -60,6 +64,7 @@ import {
   makeGrassTexture,
   makeHouseVariant,
   makeNpcTextures,
+  makePickupTextures,
   makeRockTexture,
   makeSceneryTextures,
   makeSignTexture,
@@ -178,6 +183,15 @@ export class FarmScene extends Phaser.Scene {
 
   /** 六处设施木牌上的文字（今日剩余次数随使用与换日变化） */
   private facilityLabels: Array<{ id: string; text: Phaser.GameObjects.Text }> = [];
+
+  /**
+   * 每处设施**看得见的产出物**（果子 / 蛋 / 蘑菇…），按当日剩余次数点亮。
+   *
+   * 与牌子分工明确：牌子回答「今天还能做几次」，产出物回答「这里有什么」。
+   * 两处都由 renderFacilityState() 统一刷新，不会出现「牌子说还能采 3 次、
+   * 树上只挂着 2 颗果子」这种自相矛盾。
+   */
+  private facilityPickups = new Map<string, Phaser.GameObjects.Image[]>();
   /** 河里的水车（修好后出现并转动） */
   private waterwheelSprite?: Phaser.GameObjects.Image;
 
@@ -310,9 +324,9 @@ export class FarmScene extends Phaser.Scene {
     this.cropKeys = makeCropTextures(this);
     this.toolKeys = makeToolTextures(this);
 
-    this.drawTitle();
     this.createScenery();
     this.createGround();
+    this.createYardFixtures();
     this.createRoom();
     this.createVillage();
     this.createRiver();
@@ -330,20 +344,17 @@ export class FarmScene extends Phaser.Scene {
     this.bindFishing();
     this.bindInput();
 
-    // 大地图：相机限定在世界范围内、每帧手动跟随角色（见 followPlayer）。
+    // 相机限定在**角色所在的那个区域**内、每帧手动跟随角色（见 followPlayer）。
     // 不用 Phaser 的 startFollow —— 它的 lerp 中间值会越界且单位含混
     // （camera.width 是画布宽而非视野宽），表现为「画面正常但点击整体偏移」。
-    // 相机可滚动的范围 = 整个世界。世界比视口大，因此两个方向都能滚
-    this.cameras.main.setBounds(0, 0, WORLD_WIDTH, WORLD_HEIGHT);
-    this.snapCamera();
+    this.syncCameraRegion();
 
     // 窗口尺寸变了要重算相机缩放 —— 漏掉这一步的话，拉伸窗口之后
     // 世界会按旧缩放渲染，屏幕上多出来的那一块露的是背景色
     this.unsubscribers.push(
       onViewportChange(() => {
         applyRenderScale(this);
-        this.cameras.main.setBounds(0, 0, WORLD_WIDTH, WORLD_HEIGHT);
-        this.snapCamera();
+        this.syncCameraRegion();
       }),
     );
 
@@ -407,6 +418,8 @@ export class FarmScene extends Phaser.Scene {
         this.cameras.main.setBackgroundColor(SEASONS[time.currentSeasonIndex].colors.sky);
         this.applyTreeTint();
         this.refreshAllPlots();
+        // 设施次数也归零了（FacilitySystem 跟着 time 一起重置）
+        this.renderFacilityState();
       }),
     );
 
@@ -644,16 +657,6 @@ export class FarmScene extends Phaser.Scene {
   // 绘制
   // -------------------------------------------------------------------------
 
-  private drawTitle(): void {
-    addText(this, ORIGIN_X, TITLE_Y, '山间小院', {
-      fontFamily: FONT_FAMILY,
-      fontSize: '15px',
-      color: '#e8f5e9',
-    }).setDepth(1);
-
-    // 操作说明挪到农田外框下方（目标提示旁）—— 顶部横带留给「家」
-  }
-
   /**
    * 环境装饰：左侧一棵树、右侧一间农舍。
    *
@@ -681,95 +684,162 @@ export class FarmScene extends Phaser.Scene {
   }
 
   /**
-   * 房间内部（世界下半区）。
+   * 屋内 —— 独占一屏的那个区域。
    *
-   * 「初始设在房间内部，出房间换到小院」—— 一天的开始有自己的屋子，
-   * 这是农场游戏「家」的感觉的来源。房间与院子在同一张世界大地图上，
-   * 门口一格踩上去即传送（useDoor），相机跟着滚过去。
+   * 重排之前，屋内只是那张 2688 高大地图里的一段（第 27–38 行），
+   * 上下都是走不到的邻居区域，玩家站在屋里时会看到半屏「别处的风景」。
+   * 「一屏一区」之后，屋内**就是一整屏**：四面墙贴着屏幕的四条边，
+   * 走到门口那一行就是走到屏幕顶边。
    *
-   * 布局（世界格坐标）：屋内可走 x 5..14 / y 18..24；
-   * 北墙在第 17 行、第 10 列开门口；家什全画在可走区之外/贴边，不挡路。
+   * 四个区域里只有它不铺满可走区 —— 房间本来就该有边界，
+   * 四面墙就是「这个房间有多大」的答案。
    */
   private createRoom(): void {
     const g = this.add.graphics().setDepth(DEPTH_SCENERY);
 
-    // 墙（包围屋内可走区）
+    const top = regionFirstRow('room') * TILE; // 640
+    const bottom = top + REGION_HEIGHT; // 1280
+    const right = WORLD_WIDTH;
+
+    // 四面墙：贴区域边缘，围出「室内」
     g.fillStyle(0x5d4a33);
-    g.fillRect(192, 816, 576, 48); // 北墙（第 17 行）
-    g.fillRect(192, 864, 48, 384); // 西墙
-    g.fillRect(720, 864, 48, 384); // 东墙
-    g.fillRect(192, 1232, 576, 48); // 南墙
+    g.fillRect(0, top, WORLD_WIDTH, TILE); // 北墙（第 0 行，门开在这里）
+    g.fillRect(0, bottom - TILE, WORLD_WIDTH, TILE); // 南墙
+    g.fillRect(0, top + TILE, TILE, REGION_HEIGHT - 2 * TILE); // 西墙
+    g.fillRect(right - TILE, top + TILE, TILE, REGION_HEIGHT - 2 * TILE); // 东墙
 
-    // 地板（木地板：底色 + 拼缝）
+    // 木地板：底色 + 拼缝（拼缝取 TILE 的整数倍，格子感与农田一致）
     g.fillStyle(0x8a6a45);
-    g.fillRect(240, 864, 480, 368);
+    g.fillRect(TILE, top + TILE, WORLD_WIDTH - 2 * TILE, REGION_HEIGHT - 2 * TILE);
     g.lineStyle(1, 0x74593a, 1);
-    for (let y = 912; y < 1232; y += 48) {
-      g.lineBetween(240, y, 720, y);
+    for (let x = TILE * 4; x < right - TILE; x += TILE * 4) {
+      g.lineBetween(x, top + TILE, x, bottom - TILE);
     }
-    for (let x = 288; x < 720; x += 96) {
-      g.lineBetween(x, 864, x, 1232);
+    for (let y = top + TILE * 2; y < bottom - TILE; y += TILE * 2) {
+      g.lineBetween(TILE, y, right - TILE, y);
     }
 
-    // 门口：北墙在格 (16,26) 处开缺口，铺一块亮色门垫（与 DOOR_ROOM 对应）
+    // 门口：北墙在格 (16,0) 处开缺口，铺一块亮色门槛（与 DOOR_ROOM 对应）
+    const doorX = DOOR_ROOM.x * TILE;
     g.fillStyle(0x8a6a45);
-    g.fillRect(512, 832, 32, 32);
+    g.fillRect(doorX, top, TILE, TILE);
     g.fillStyle(0xc9a54a, 0.9);
-    g.fillRect(516, 836, 24, 24);
+    g.fillRect(doorX + 4, top + 4, TILE - 8, TILE - 8);
 
-    // 家什：一张床（左）、一张桌（右）、一块地毯（中）
+    // 家什：床（西侧）、桌（门右）、书架（北墙）、木箱与水缸（南侧）、地毯（中央）。
+    // 房间占满一屏之后，只摆两件会显得空 —— 玩家在屋里能看到四面墙，
+    // 陈设的分量得配得上这个面积。位置都避开门口到中央的主通道
+    const bedX = TILE * 2;
+    const bedY = top + TILE * 2;
     g.fillStyle(0x7a4a33);
-    g.fillRect(252, 880, 96, 144);
+    g.fillRect(bedX, bedY, 96, 144);
     g.fillStyle(0xd9c9a3);
-    g.fillRect(258, 886, 84, 132);
+    g.fillRect(bedX + 6, bedY + 6, 84, 132);
     g.fillStyle(0xf0e6d0);
-    g.fillRect(258, 886, 84, 34);
+    g.fillRect(bedX + 6, bedY + 6, 84, 34);
+
+    // 桌：门的右侧，与门留出一格多，进出不别扭
     g.fillStyle(0x6f5442);
-    g.fillRect(588, 952, 116, 64);
+    g.fillRect(TILE * 20, top + TILE * 3, 116, 64);
     g.fillStyle(0x8a6a45);
-    g.fillRect(594, 958, 104, 52);
+    g.fillRect(TILE * 20 + 6, top + TILE * 3 + 6, 104, 52);
+
+    // 书架：贴北墙。x 刻意避开右上角的小地图（它是 HUD，会盖住世界，
+    // 摆在那底下等于没摆）
+    const shelfX = right - TILE * 22;
+    g.fillStyle(0x6f5442);
+    g.fillRect(shelfX, top + TILE, 120, 74);
+    g.fillStyle(0x4a3826);
+    g.fillRect(shelfX + 6, top + TILE + 6, 108, 26);
+    g.fillRect(shelfX + 6, top + TILE + 40, 108, 26);
+    // 书脊：一排小色块，远看就是「有书」
+    const spine = [0xa45252, 0x4e6b58, 0xd9c9a3, 0x8d5a3e, 0x5b6b72];
+    spine.forEach((c, i) => {
+      g.fillStyle(c, 1);
+      g.fillRect(shelfX + 10 + i * 20, top + TILE + 9, 14, 20);
+      g.fillRect(shelfX + 10 + i * 20, top + TILE + 43, 14, 20);
+    });
+
+    // 木箱（西南）与水缸（南墙中部）
+    g.fillStyle(0x6f5442);
+    g.fillRect(TILE * 2, bottom - TILE * 4, 56, 56);
+    g.fillStyle(0x8a6a45);
+    g.fillRect(TILE * 2 + 5, bottom - TILE * 4 + 5, 46, 46);
+    g.lineStyle(2, 0x5b3d26, 1);
+    g.strokeRect(TILE * 2 + 5, bottom - TILE * 4 + 5, 46, 46);
+
+    g.fillStyle(0x5b6b72);
+    g.fillEllipse(TILE * 22, bottom - TILE * 2, 64, 68);
+    g.fillStyle(0x6f8189);
+    g.fillEllipse(TILE * 22, bottom - TILE * 2 - 12, 56, 22);
+
     g.fillStyle(0xa45252, 0.45);
-    g.fillEllipse(480, 1090, 210, 110);
+    g.fillEllipse(WORLD_WIDTH / 2, top + REGION_HEIGHT / 2, 240, 120);
 
-    addText(this, 504, 900, '出门 → 院子', {
+    addText(this, doorX + TILE / 2, top + TILE + 6, '出门 → 院子', {
       fontFamily: FONT_FAMILY,
-      fontSize: '11px',
-      color: '#e8dcc0',
-    }).setOrigin(0.5, 0).setDepth(DEPTH_SCENERY + 1);
+      fontSize: '12px',
+      color: '#3d2f18',
+    })
+      .setOrigin(0.5, 0)
+      .setDepth(DEPTH_SCENERY + 1);
 
-    // 院里的门垫：自家屋门前（世界第 10 列、第 1 行，与 DOOR_YARD 对应——
-    // 屋子已挪到院子顶部中央，门垫就在其正下方、农田外框之上）
+    this.makeDoorHotspot(DOOR_ROOM.x, DOOR_ROOM.y);
+  }
+
+  /**
+   * 院子里的入户门与村口路牌。
+   *
+   * 从 createRoom 里拆出来：这两样长在院子里，却一度跟着「屋内」的绘制函数走，
+   * 于是改屋内布局时会连带动到院子。按所在区域归位之后，
+   * 改哪个区域就只动哪个函数。
+   */
+  private createYardFixtures(): void {
+    const g = this.add.graphics().setDepth(DEPTH_SCENERY);
+
+    // 门垫：自家屋门前（DOOR_YARD 那一格）
+    const padX = DOOR_YARD.x * TILE;
+    const padY = DOOR_YARD.y * TILE;
     g.fillStyle(0x7a5a38, 0.9);
-    g.fillRect(510, 62, 36, 36);
+    g.fillRect(padX, padY, TILE, TILE);
     g.fillStyle(0xc9a54a, 0.85);
-    g.fillRect(515, 67, 26, 26);
-    addText(this, 556, 64, '家（右键 / F）', {
+    g.fillRect(padX + 5, padY + 5, TILE - 10, TILE - 10);
+    addText(this, padX + TILE + 10, padY - 6, '家（右键 / F）', {
       fontFamily: FONT_FAMILY,
       fontSize: '12px',
       color: '#5b3d26',
-    }).setOrigin(0, 0).setDepth(DEPTH_SCENERY + 1);
-    // 门垫右键热区：进屋改为「走到门口右键点击」（需求 10）
+    })
+      .setOrigin(0, 0)
+      .setDepth(DEPTH_SCENERY + 1);
     this.makeDoorHotspot(DOOR_YARD.x, DOOR_YARD.y);
 
-    // 村口路牌：院子西南角（世界第 2 列、第 11 行，与 DOORS 的传送点对应）——
-    // 此前只画了村/河侧的牌子，院子这侧漏了，玩家根本找不到进村的入口
+    // 村口路牌：院子西南角（与 DOORS 的传送点对应）
     this.makeSign(4, 17, '村口 · 去村里');
   }
 
   /**
-   * 邻居村（世界第三区）：三座小屋 + 一条贯穿南北的土路。
+   * 邻居村 —— 独占一屏。
+   *
+   * 三座小屋齐刷刷贴着**屏幕顶边**排开，门洞朝下；玩家从村道上来，
+   * 走到屋前那一行就是走到了这一屏的北端。屋与屋之间留出四格空隙，
+   * 于是「走到屏幕最上面那一条」也是可能的 —— 而不是像重排之前那样，
+   * 顶部永远压着一段走不到的空白（那时区域边界离可走区还差 128 px）。
    *
    * 邻居聚居在一个村而不是散在玩家的田里 —— 「专程走访」让社交有了来往成本，
    * 服务交易（修水车/代卖/鱼饵）也自然落在各家门口。
-   * 小屋只画在可走区上方（行 28..30），玩家不会走到屋子里穿帮；
-   * 门垫是装饰，真正的交互是点击门口的邻居。
    */
   private createVillage(): void {
     const g = this.add.graphics().setDepth(DEPTH_SCENERY);
 
-    // 贯穿南北的土路（连接村口与河边的视觉线索）
+    const top = regionFirstRow('village') * TILE; // 1280
+    const bottom = top + REGION_HEIGHT; // 1920
+
+    // 贯穿南北的土路：从村屋门前的横街一直铺到村南口
     g.fillStyle(0xa58a5e, 0.55);
-    g.fillRect(448, 1344, 32, 672);
+    g.fillRect(14 * TILE + TILE / 2 - 16, top + 4 * TILE, 32, bottom - (top + 4 * TILE));
+
+    // 村屋门前的一条横街，把三户人家连起来
+    g.fillRect(3 * TILE, VILLAGE_HOUSE_BASE_Y + 10, 24 * TILE, 22);
 
     // 三座小屋：同一结构、不同主色 —— 靠颜色认出「这是谁家」。
     // x 与各自 NPC 的 houseX 对齐（格中心 = (g+0.5)*TILE），门洞才不会偏
@@ -792,37 +862,36 @@ export class FarmScene extends Phaser.Scene {
       g.fillRect((spot.houseX + 0.5) * TILE - 13, VILLAGE_HOUSE_BASE_Y + 2, 26, 14);
     }
 
-    // 村口（北）与河路（东）的路牌
-    this.makeSign(14, 46, '回院子');
-    this.makeSign(26, 59, '去河边');
+    // 村口（北）与河路（南）的路牌 —— 位置与 DOORS 里的传送格一致
+    this.makeSign(14, 44, '回院子');
+    this.makeSign(26, 56, '去河边');
   }
 
   /**
-   * 河边（世界第四区）：上部草岸可走，下部河面 —— 种田之外的第二条收入线。
+   * 河边 —— 独占一屏：上半屏是草岸，下半屏是河面。
    *
    * 水面不可走但可点击：手持鱼竿、身边有鱼饵，点水面即垂钓。
    * 水车立在河面西端 —— 修好前不存在，修好后缓缓转动（500 文买来的实物）。
+   *
+   * 上岸那一行（第 0 行）就是屏幕顶边，玩家从村里过来一眼能把整条河看全。
    */
   private createRiver(): void {
     const waterKey = makeWaterTexture(this);
 
-    // 河面：只铺水域（行 50 起）—— 岸上保持草地，否则整个区域看起来都是河
-    // 河面横贯整个世界（加宽后东侧也要有水，否则渡口那一带会露出草地）
+    const waterTop = WATER_RECT.y1 * TILE; // 河面顶端（第 10 行）
+    const waterH = (WATER_RECT.y2 - WATER_RECT.y1 + 1) * TILE;
+
     this.add
-      .tileSprite(WORLD_WIDTH / 2, (2400 + WORLD_HEIGHT) / 2, WORLD_WIDTH, WORLD_HEIGHT - 2400, waterKey)
+      .tileSprite(WORLD_WIDTH / 2, waterTop + waterH / 2, WORLD_WIDTH, waterH, waterKey)
       .setDepth(DEPTH_SCENERY);
 
-    // 岸线：一圈浅色沙石描出「这里可以站」
+    // 岸线：一条浅色沙石描出「这里可以站」
     const g = this.add.graphics().setDepth(DEPTH_SCENERY);
     g.fillStyle(0xb5a37e, 0.7);
-    g.fillRect(96, 2352, 768, 10);
+    g.fillRect(0, waterTop - 10, WORLD_WIDTH, 10);
 
-    // 水面不再需要 Phaser 的 hit 区：钓鱼改成「按住蓄力、松手抛竿」，
-    // 输入由 bindFishing 的原生 DOM 事件承担（理由见那里的注释）。
-    // 这样也顺带少了一整片参与命中测试的对象。
-
-    // 回村路牌
-    this.makeSign(4, 68, '回村里');
+    // 回村路牌（与 DOORS 的传送格一致）
+    this.makeSign(4, 64, '回村里');
 
     // 水车：修好后立在水面上缓缓转动 —— 花出去的 500 文的实物
     if (flags.waterwheel) this.placeWaterwheel();
@@ -907,7 +976,10 @@ export class FarmScene extends Phaser.Scene {
         .setScale(0.8)
         .setDepth(DEPTH_SCENERY);
     }
-    this.makeSign(WOODS_RECT.x1 + 1, WOODS_RECT.y1 - 1, '林间 · 拾取');
+    // ⚠️ 路牌的下标不能贴着区域的第一行：makeSign 会把文字挂在牌子上方 54 px 处，
+    // 贴边放的话标签会越过区域边界、画到**上一屏**去（林间这块牌子就曾经
+    // 出现在「屋内」那一屏的右下角）。一屏一区之后，区域内的绘制必须自觉待在区内。
+    this.makeSign(WOODS_RECT.x1 + 1, WOODS_RECT.y1 + 2, '林间 · 拾取');
 
     // ---- 村东：集市 ----
     g.fillStyle(0xb8a06a, 0.6);
@@ -965,6 +1037,8 @@ export class FarmScene extends Phaser.Scene {
    */
   private createFacilities(): void {
     this.facilityLabels = [];
+    this.facilityPickups.clear();
+    const picks = makePickupTextures(this);
 
     for (const f of FACILITIES) {
       const x = this.tileCenterX(f.x);
@@ -985,7 +1059,8 @@ export class FarmScene extends Phaser.Scene {
         .setDepth(DEPTH_SCENERY + 2);
       this.facilityLabels.push({ id: f.id, text: label });
 
-      // 点击热区：覆盖判定半径，远处点也给出可执行的提示
+      // 牌子热区：覆盖判定半径。这里**仍然要求玩家走到跟前** ——
+      // 牌子是一个抽象的点，允许隔空点它会让「走位」这层设计失效
       const r = f.radius * TILE;
       const hit = this.add.rectangle(x, y, r * 2, r * 2, 0xffffff, 0.001).setDepth(DEPTH_SCENERY + 3);
       hit.setInteractive({ useHandCursor: true });
@@ -994,31 +1069,80 @@ export class FarmScene extends Phaser.Scene {
         if (current?.id === f.id) this.useFacility(f);
         else bus.emit('ui:message', { text: `走到${f.name}跟前再操作（${f.verb}）`, kind: 'warn' });
       });
+
+      // 看得见的产出物 —— 点它本身就是采摘，不必先走到牌子跟前。
+      //
+      // 为什么这里**不做距离检查**：果子挂在树上、蛋落在草地上，玩家必须先
+      // 看见它才点得到，而相机是跟着角色走的 —— 「看得见」已经隐含了「就在附近」。
+      // 再叠一层距离判定，只会制造「我就点着那颗果子，它却说让我走近点」这类
+      // 说不通的反馈。牌子那条路径保留距离判定，因为它点的是一个抽象的点。
+      const spots = f.visual?.spots ?? [];
+      if (f.visual) {
+        this.facilityPickups.set(
+          f.id,
+          spots.map((s) => {
+            const img = this.add
+              .image(s.x, s.y, picks[f.visual!.icon])
+              .setDepth(DEPTH_SCENERY + 2)
+              .setInteractive({ useHandCursor: true });
+            img.on('pointerdown', () => this.useFacility(f));
+            return img;
+          }),
+        );
+      }
     }
 
-    this.renderFacilityLabels();
+    this.renderFacilityState();
 
-    // 次数会随使用与换日变化，两处都要刷新
+    // 次数会随使用与换日变化，两处都要刷新（牌子与产出物必须同步）
     this.unsubscribers.push(
-      bus.on('facility:used', () => this.renderFacilityLabels()),
-      bus.on('time:changed', () => this.renderFacilityLabels()),
+      bus.on('facility:used', () => this.renderFacilityState()),
+      bus.on('time:changed', () => this.renderFacilityState()),
+      // 换了工具要把牌子上的「需 XX」提示撤掉，否则玩家换了工具还看到它
+      bus.on('tool:changed', () => this.renderFacilityLabels()),
     );
   }
 
-  /** 刷新每块牌子上的「剩余次数」 */
+  /** 刷新设施的全部可视状态（牌子 + 产出物）。两处必须一起刷，不能分头刷 */
+  private renderFacilityState(): void {
+    this.renderFacilityLabels();
+    this.renderFacilityPickups();
+  }
+
+  /** 刷新每块牌子上的「剩余次数」，以及工具不对时的可执行提示 */
   private renderFacilityLabels(): void {
     for (const item of this.facilityLabels) {
       const f = FACILITIES.find((x) => x.id === item.id);
       if (!f) continue;
       const left = facility.remaining(f);
-      item.text.setText(`${f.name} · ${f.verb}\n今日 ${left}/${f.dailyUses}`);
-      item.text.setColor(left > 0 ? '#f4e6c8' : '#9c8f78');
+
+      // 工具不对就把提示直接写进牌子 —— 玩家不必先点一下才知道拿错了工具。
+      // 只在「还有次数」时才提 —— 次数用完的牌子已经在说「明天再来」，
+      // 再叠一句工具提示会让人以为换个工具就能继续采
+      const wrongTool = f.tool && f.tool !== this.tool;
+      const hint = wrongTool && left > 0 ? ` · 需${TOOLS_BY_ID.get(f.tool!)?.name ?? ''}` : '';
+
+      item.text.setText(`${f.name} · ${f.verb}\n今日 ${left}/${f.dailyUses}${hint}`);
+      item.text.setColor(left === 0 ? '#9c8f78' : hint ? '#ffd54f' : '#f4e6c8');
+    }
+  }
+
+  /** 按剩余次数点亮/变暗产出物。变暗而不是消失 —— 玩家据此知道明天还会有 */
+  private renderFacilityPickups(): void {
+    for (const [id, list] of this.facilityPickups) {
+      const f = FACILITIES.find((x) => x.id === id);
+      if (!f) continue;
+      const left = facility.remaining(f);
+      list.forEach((img, i) => {
+        img.setAlpha(i < left ? 1 : 0.16);
+      });
     }
   }
 
   /** 使用一处设施，把结果原样交给提示条 */
   private useFacility(f: Facility): void {
-    const r = facility.use(f);
+    // 手持工具要传进去：设施不是「工具规则之外的例外」
+    const r = facility.use(f, this.tool);
     bus.emit('ui:message', { text: r.message, kind: r.ok ? 'success' : 'warn' });
   }
 
@@ -2191,8 +2315,28 @@ export class FarmScene extends Phaser.Scene {
     this.player.setPosition(this.px, this.py);
     playerPos.x = x;
     playerPos.y = y;
-    this.snapCamera();
+    this.syncCameraRegion();
     this.updateCursor();
+  }
+
+  /** 当前所在区域 —— 由角色位置推出，不额外维护一份状态去同步 */
+  private get regionId(): RegionId {
+    return regionAtPlayer(this.py);
+  }
+
+  /**
+   * 把相机的可滚动范围限定在**角色所在的那个区域**。
+   *
+   * 这是「一屏一区」的落点：区域高度恰好等于一屏（REGION_HEIGHT === viewportHeight），
+   * 于是纵向无滚可滚 —— 玩家走到区域边界就是走到屏幕的上/下边缘；
+   * 横向世界比视口宽，保留滚动，两端同样被夹在屏幕边上。
+   *
+   * 传送之后必须重调：否则相机还卡在上一区的边界里，
+   * 表现为「人已经到村里了，画面却还停在院子」。
+   */
+  private syncCameraRegion(): void {
+    this.cameras.main.setBounds(0, regionTop(this.regionId), WORLD_WIDTH, REGION_HEIGHT);
+    this.snapCamera();
   }
 
   /** 相机立即对准角色（跟随的 lerp 平时负责平滑，这里用于传送后的确定性落位） */

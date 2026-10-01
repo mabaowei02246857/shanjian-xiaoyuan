@@ -1,21 +1,39 @@
+import { TILE } from '../config';
 import { BAIT_ID, FISH_ID, WILD_IDS } from './items';
+import type { ToolId } from './tools';
 
 /**
- * 东侧新地块上的六处设施 —— 它们是「多出来的地方有什么用」的答案。
+ * 六处设施 —— 它们是「多出来的地方有什么用」的答案。
  *
  * ## 为什么要有这张表
  *
  * 世界从 30 格加宽到 50 格、画了果园/鸡舍/林间/集市/晒场/渡口之后，
  * 如果它们只是一片画着树的草地，那这次加宽就只是「走得更久」而不是「有更多事可做」。
- * 这张表把每一处设施**能做什么、一天能做几次、给什么**写成数据，
+ * 这张表把每一处设施**能做什么、一天能做几次、给什么、要拿什么工具**写成数据，
  * 结算逻辑在 `systems/facilitySystem.ts`（纯逻辑、可单测）。
  *
- * ## 设计取向：不种地也能过活，但不如种地
+ * ## 设计取向一：不种地也能过活，但不如种地
  *
  * 六处设施的日收益都低于同面积的成规模种植。它们存在的意义是
  * **给「今天不想种地」一个可选项**，以及给几条不同的日常节奏：
  * 想动手就去林间拾菌，想攒钱就晒菜去集市出货，想换个手气就去渡口。
  * 若把设施收益做到高于种地，玩家会发现种地才是弯路 —— 那是设计事故。
+ *
+ * ## 设计取向二：产出物要**看得见**，而不是只有一块牌子
+ *
+ * 每处设施除了木牌，还会把自己能拿的东西**画在场景里**：果子挂在树上、
+ * 蛋在鸡舍门口的草地上、蘑菇散在林间。牌子上写的是「今天还能做几次」，
+ * 而产出物本身回答的是「这里有什么」——前者是信息，后者是动机。
+ *
+ * 采摘的交互因此改成**直接点那个果子**：不需要先读懂牌子、再走到某个抽象的点。
+ * 摘掉之后果子变暗而不是消失 —— 玩家据此知道「这儿明天还会有」，
+ * 而不是以为这块地废了。
+ *
+ * ## 设计取向三：设施与工具挂钩
+ *
+ * 每处设施声明的 `tool` 就是它需要的工具。工具不对时不结算、只提示
+ * 「按 4 换成篮子」，与地块操作「工具不对活就干不了」是同一套模型 ——
+ * 设施不该是这套规则之外的例外，否则玩家会以为工具栏只对农田有效。
  *
  * 本模块不依赖 Phaser，可被系统层、界面层与测试共用。
  */
@@ -25,12 +43,27 @@ export type FacilityKind = 'orchard' | 'coop' | 'workshop' | 'woods' | 'market' 
 /** 交互的种类，决定结算走哪条分支 */
 export type FacilityAction = 'gather' | 'craft' | 'sell';
 
+/** 产出物的样子（对应 art.ts 里 makePickupTextures 生成的那套图标） */
+export type PickupIcon = 'berry' | 'mushroom' | 'egg' | 'preserve' | 'fish';
+
+/** 产出物在世界里的一个摆放点（世界像素坐标） */
+export interface PickupSpot {
+  x: number;
+  y: number;
+}
+
+/** 格中心的世界像素坐标 —— 写摆放点时用它，比手算 32 的倍数可读 */
+const at = (col: number, row: number): PickupSpot => ({
+  x: (col + 0.5) * TILE,
+  y: (row + 0.5) * TILE,
+});
+
 export interface Facility {
   id: string;
   kind: FacilityKind;
   /** 显示名 */
   name: string;
-  /** 标记画在哪一格 */
+  /** 木牌画在哪一格 */
   x: number;
   y: number;
   /** 判定半径（格）：玩家与此点的切比雪夫距离 ≤ radius 即可交互 */
@@ -47,6 +80,17 @@ export interface Facility {
   craft?: { needsKind: 'produce'; outItemId: string; outQty: number };
   /** 交互需要的前置物品（如渡口要鱼饵），缺了就给一句可执行的提示 */
   requires?: { itemId: string; name: string };
+  /**
+   * 交互需要手持的工具。缺了同样只提示不结算。
+   * 不写 = 空手就能做（集市出货、晒场腌制都是「把东西交给地方」，不需要农具）。
+   */
+  tool?: ToolId;
+  /**
+   * 看得见的产出物：按当日剩余次数逐个点亮。
+   * spots 的长度应当等于 dailyUses —— 有测试守着这条，
+   * 否则会出现「牌子说还能采 3 次，树上只挂着 2 颗果子」这种自相矛盾。
+   */
+  visual?: { icon: PickupIcon; spots: ReadonlyArray<PickupSpot> };
 }
 
 export const FACILITIES: readonly Facility[] = [
@@ -61,6 +105,16 @@ export const FACILITIES: readonly Facility[] = [
     action: 'gather',
     verb: '采摘',
     yields: [{ itemId: WILD_IDS.berry, qty: 1 }],
+    tool: 'basket',
+    // 果子挂在果园最北那排三棵树的树冠上（树底在 y=192，树冠中心约在往上 56 px）
+    visual: {
+      icon: 'berry',
+      spots: [
+        { x: (32 + 0.5) * TILE, y: 192 - 56 },
+        { x: (35 + 0.5) * TILE, y: 192 - 56 },
+        { x: (38 + 0.5) * TILE, y: 192 - 56 },
+      ],
+    },
   },
   {
     id: 'coop',
@@ -73,6 +127,9 @@ export const FACILITIES: readonly Facility[] = [
     action: 'gather',
     verb: '收蛋',
     yields: [{ itemId: WILD_IDS.egg, qty: 1 }],
+    tool: 'basket',
+    // 蛋落在鸡舍两侧的草地上
+    visual: { icon: 'egg', spots: [at(30, 17), at(36, 18)] },
   },
   {
     id: 'workshop',
@@ -86,6 +143,8 @@ export const FACILITIES: readonly Facility[] = [
     verb: '腌制',
     // 一份收成 → 一份酱菜。赚的是差价，代价是一天两次的机会
     craft: { needsKind: 'produce', outItemId: WILD_IDS.preserve, outQty: 1 },
+    // 空手可做：腌菜要的是原料，不是农具
+    visual: { icon: 'preserve', spots: [at(42, 16), at(45, 18)] },
   },
   {
     id: 'woods',
@@ -104,24 +163,32 @@ export const FACILITIES: readonly Facility[] = [
       { itemId: WILD_IDS.mushroom, qty: 2 },
       { itemId: WILD_IDS.berry, qty: 2 },
     ],
+    // 林子里要开路、要割，用镰刀而不是篮子
+    tool: 'sickle',
+    visual: {
+      icon: 'mushroom',
+      spots: [at(32, 43), at(36, 45), at(40, 47), at(34, 51)],
+    },
   },
   {
     id: 'market',
     kind: 'market',
     name: '集市',
     x: 33,
-    y: 60,
+    y: 56,
     radius: 4,
     dailyUses: 1,
     action: 'sell',
     verb: '出货',
+    // 空手：出货是「把货挑来交给摊主」，需要的不是农具
+    visual: { icon: 'preserve', spots: [at(32, 56)] },
   },
   {
     id: 'dock',
     kind: 'dock',
     name: '渡口',
     x: 34,
-    y: 68,
+    y: 66,
     radius: 3,
     dailyUses: 2,
     action: 'gather',
@@ -129,6 +196,8 @@ export const FACILITIES: readonly Facility[] = [
     yields: [{ itemId: FISH_ID, qty: 1 }],
     // 要鱼饵：不是白给，但比河边抛竿省事 —— 走远路换手感，两条钓鱼路径各有取舍
     requires: { itemId: BAIT_ID, name: '鱼饵' },
+    tool: 'rod',
+    visual: { icon: 'fish', spots: [at(32, 66), at(37, 68)] },
   },
 ];
 
