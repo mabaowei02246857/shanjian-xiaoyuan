@@ -8,6 +8,7 @@ import {
   DOCK_RECT,
   DOORS,
   DOOR_ROOM,
+  DOOR_YARD,
   FARM_PIXEL_RECT,
   FARM_TILE_X,
   FARM_TILE_Y,
@@ -79,10 +80,50 @@ describe('世界骨架 —— 关键位置必须可走', () => {
     }
   });
 
-  it('邻居站位可走（否则玩家走不到他跟前说话）', () => {
+  it('每位邻居的家门口都有可走的格（否则玩家走不到他跟前说话）', () => {
+    // 邻居本人站在**门洞里**（那一格不可走，人也走不进屋），
+    // 因此守的不是「站位可走」而是「站位的邻格可走」——
+    // 交互判定允许一格距离，玩家站在门前那一行就能交谈。
     for (const spot of NPC_SPOTS) {
-      expect(isWalkableTile(spot.x, spot.y), `邻居 ${spot.npcId} 站在不可走的格上`).toBe(true);
+      const neighbours: Array<[number, number]> = [
+        [spot.x, spot.y + 1],
+        [spot.x, spot.y - 1],
+        [spot.x - 1, spot.y],
+        [spot.x + 1, spot.y],
+      ];
+      const reachable = neighbours.filter(([x, y]) => isWalkableTile(x, y));
+      expect(reachable.length, `邻居 ${spot.npcId} 家门口没有可站的格`).toBeGreaterThan(0);
     }
+  });
+
+  it('房子本体不可走（不然角色会从屋顶穿过去）', () => {
+    // 自家农舍压在院子的北侧几行上，而院子现在铺到了世界第 0 行 ——
+    // 不加这层阻挡，角色会直接穿屋而过
+    expect(isWalkableTile(14, 1), '自家农舍的格子不该可走').toBe(false);
+    // 但门口那一格是门户触发点，必须放行（否则进不去屋）
+    expect(isWalkableTile(DOOR_YARD.x, DOOR_YARD.y)).toBe(true);
+    // 村屋所在的 44–45 行也已从可走区内移除
+    expect(isWalkableTile(7, 45), '村屋所在格不该可走').toBe(false);
+    expect(isWalkableTile(7, 46), '村屋门前那一行应当可走').toBe(true);
+  });
+
+  it('户外三区横向铺满整个世界 —— 这样才走得到屏幕边缘', () => {
+    // 「人物走不到屏幕的边缘」的修法：相机贴住世界边界后被夹住，
+    // 角色还能往外走多远，取决于可走区离世界边界还有多少格。
+    const lastCol = WORLD_TILES.cols - 1;
+    for (const [name, r] of [
+      ['院子', YARD_RECT],
+      ['邻居村', VILLAGE_RECT],
+      ['河岸', RIVERBANK_RECT],
+    ] as const) {
+      expect(r.x1, `${name} 没铺到世界左边界`).toBe(0);
+      expect(r.x2, `${name} 没铺到世界右边界`).toBe(lastCol);
+    }
+    // 院子还要向上铺到第 0 行（世界最北），否则往上走也会提前停住
+    expect(YARD_RECT.y1).toBe(0);
+    // 端点确实可走（房子挡住的那几列除外）
+    expect(isWalkableTile(0, 10)).toBe(true);
+    expect(isWalkableTile(lastCol, 10)).toBe(true);
   });
 });
 

@@ -5,6 +5,7 @@ import { BAIT_PRICE, WATERWHEEL_COST } from './data/services';
 import type { ToolUpgrades } from './systems/craftSystem';
 import type { AnalyticsSystem } from './systems/analyticsSystem';
 import type { EconomySystem } from './systems/economySystem';
+import type { FacilitySystem } from './systems/facilitySystem';
 import type { FarmSystem } from './systems/farmSystem';
 import type { HotbarSystem } from './systems/hotbarSystem';
 import type { InventorySystem } from './systems/inventorySystem';
@@ -38,6 +39,8 @@ export interface GameWorld {
   farm: FarmSystem;
   save: SaveSystem;
   analytics: AnalyticsSystem;
+  /** 东侧六处设施（果园/鸡舍/晒场/林间/集市/渡口）的每日次数 */
+  facility: FacilitySystem;
 }
 
 /** 开局赠送的种子包数。太少会让玩家一上来就被迫跑商店，太多则经济压力消失 */
@@ -151,6 +154,7 @@ export function startNewGame(world: GameWorld): void {
   world.relation.reset();
   world.hotbar.reset();
   world.farm.reset();
+  world.facility.reset(world.time.currentDay);
   resetPlayerPos();
   flags.waterwheel = false;
   world.farm.autoWater = false;
@@ -176,6 +180,7 @@ export function takeSnapshot(world: GameWorld): SaveSnapshot {
     waterwheel: flags.waterwheel,
     bagSlots: world.inventory.bonusSlotsUsed,
     wateringCan: upgrades.watering,
+    facility: world.facility.toJSON(),
   };
 }
 
@@ -287,6 +292,10 @@ function loadOrStartNewInner(world: GameWorld): 'loaded' | 'new' {
   // 恢复制造成果：背包扩容与工具升级（需求 13）
   world.inventory.restoreBonus(data.bagSlots ?? 0);
   upgrades.watering = data.wateringCan === true;
+
+  // 恢复设施当日次数。**必须传当天的日期**：存档里的 day 与当前日不一致时
+  // 说明这份计数属于上一天，直接按「今天还没用过」处理
+  world.facility.load(data.facility, world.time.currentDay);
   return 'loaded';
 }
 

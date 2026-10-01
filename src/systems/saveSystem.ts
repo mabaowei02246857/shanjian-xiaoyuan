@@ -59,6 +59,11 @@ export interface SaveGame {
   bagSlots?: number;
   /** 大号水壶是否已造（需求 13）。旧档缺省未造 */
   wateringCan?: boolean;
+  /**
+   * 东侧设施的当日使用次数（2026-10-01）。
+   * 旧档缺省 = 今天还没用过，读档时可正常使用 —— 不会因为旧档而少一天的机会。
+   */
+  facility?: { day: number; used: Record<string, number> };
 }
 
 /** 一次存档所需的全部数据，由场景层从各系统汇总 */

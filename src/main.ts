@@ -3,7 +3,8 @@ import Phaser from 'phaser';
 import './style.css';
 import { GRID_ORIGIN_Y, RENDER_SCALE, TILE, VIEW_HEIGHT, WORLD_WIDTH } from './config';
 import { currentZoom, legacyOffsetX, setCanvasSize, viewportWidth } from './layout';
-import { analytics, bus, economy, farm, inventory, time } from './context';
+import { analytics, bus, economy, facility, farm, inventory, time } from './context';
+import { FACILITIES } from './data/facilities';
 import { BAIT_ID, FISH_ID } from './data/items';
 import type { ToolId } from './data/tools';
 import { ORIGIN_X } from './data/worldMap';
@@ -369,6 +370,21 @@ game.events.once(Phaser.Core.Events.READY, () => {
         w: cam.width, h: cam.height, x: cam.x, y: cam.y,
       };
     },
+    // ---- 东侧设施（2026-10-01）----
+    /** 六处设施今日的剩余次数 */
+    facilityStatus: () => facility.status(),
+    /** 直接使用一处设施（绕开走位，用于二分定位交互链路） */
+    facilityUse: (id: string) => {
+      const f = FACILITIES.find((x) => x.id === id);
+      if (!f) return { ok: false, reason: 'not-found', message: `没有这个设施：${id}` };
+      return facility.use(f);
+    },
+    /** 玩家所在格附近可交互的设施 id（判定「站对了地方没有」） */
+    facilityHere: () => {
+      const scene = game.scene.getScene('FarmScene') as unknown as { tx: number; ty: number };
+      return facility.at(scene.tx, scene.ty)?.id ?? null;
+    },
+
     /** 开合货郎摊位（测试用；等价于按 E） */
     shopToggle: (open: boolean) => {
       if (open) {

@@ -10,7 +10,8 @@ import {
   WORLD_WIDTH,
 } from '../config';
 import { onViewportChange, viewportHeight, viewportWidth } from '../layout';
-import { advanceOneDay, economy, farm, hotbar, inventory, loadOrStartNew, saveNow, time } from '../context';
+import { advanceOneDay, economy, facility, farm, hotbar, inventory, loadOrStartNew, saveNow, time } from '../context';
+import { FACILITIES, type Facility } from '../data/facilities';
 import { CROP_BY_ID } from '../data/crops';
 import { BAIT_ID, FISH_ID } from '../data/items';
 import { FISHING_TOOL, type ToolId } from '../data/tools';
@@ -34,6 +35,7 @@ import {
   MARKET_RECT,
   ORCHARD_RECT,
   ORIGIN_X as FARM_ORIGIN_X,
+  VILLAGE_HOUSE_BASE_Y,
   WOODS_RECT,
   WORKSHOP_RECT,
   NPC_SPOTS,
@@ -173,6 +175,9 @@ export class FarmScene extends Phaser.Scene {
   private readonly npcAt = new Map<string, string>();
   /** 左侧那棵树：换季时会染黄，所以需要留引用 */
   private sceneryTree!: Phaser.GameObjects.Image;
+
+  /** 六处设施木牌上的文字（今日剩余次数随使用与换日变化） */
+  private facilityLabels: Array<{ id: string; text: Phaser.GameObjects.Text }> = [];
   /** 河里的水车（修好后出现并转动） */
   private waterwheelSprite?: Phaser.GameObjects.Image;
 
@@ -312,6 +317,7 @@ export class FarmScene extends Phaser.Scene {
     this.createVillage();
     this.createRiver();
     this.createEastAreas();
+    this.createFacilities();
     this.createGrid();
     this.createDebris();
     this.createNpcs();
@@ -766,15 +772,24 @@ export class FarmScene extends Phaser.Scene {
     g.fillRect(448, 1344, 32, 672);
 
     // 三座小屋：同一结构、不同主色 —— 靠颜色认出「这是谁家」。
-    // x 与各自 NPC 的格中心对齐（格中心 = (g+0.5)*TILE），门口的门垫才不会偏
-    this.add.image((7 + 0.5) * TILE, 1452, makeHouseVariant(this, 'n01', 0x8d5a3e, 0x6d4230, 0xd9c9a3)).setOrigin(0.5, 1).setDepth(DEPTH_SCENERY);
-    this.add.image((16 + 0.5) * TILE, 1452, makeHouseVariant(this, 'n02', 0x4e6b58, 0x3a5244, 0xcfd8c2)).setOrigin(0.5, 1).setDepth(DEPTH_SCENERY);
-    this.add.image((23 + 0.5) * TILE, 1452, makeHouseVariant(this, 'n03', 0xa45252, 0x833f3f, 0xe3d2b8)).setOrigin(0.5, 1).setDepth(DEPTH_SCENERY);
+    // x 与各自 NPC 的 houseX 对齐（格中心 = (g+0.5)*TILE），门洞才不会偏
+    const houseColors: Array<[number, number, number]> = [
+      [0x8d5a3e, 0x6d4230, 0xd9c9a3],
+      [0x4e6b58, 0x3a5244, 0xcfd8c2],
+      [0xa45252, 0x833f3f, 0xe3d2b8],
+    ];
+    NPC_SPOTS.forEach((spot, i) => {
+      const [roof, roofDark, wall] = houseColors[i] ?? houseColors[0];
+      this.add
+        .image((spot.houseX + 0.5) * TILE, VILLAGE_HOUSE_BASE_Y, makeHouseVariant(this, spot.npcId.toLowerCase(), roof, roofDark, wall))
+        .setOrigin(0.5, 1)
+        .setDepth(DEPTH_SCENERY);
+    });
 
-    // 各家门口的迎客垫（装饰；交互本体是门口的邻居）
+    // 各家门口的门垫（装饰）。贴在门洞正下方 —— 邻居站在门洞里，垫子是他家地界
     for (const spot of NPC_SPOTS) {
       g.fillStyle(0xc9a54a, 0.7);
-      g.fillRect(spot.x * TILE + 8, (spot.y - 1) * TILE + 10, TILE - 16, TILE - 20);
+      g.fillRect((spot.houseX + 0.5) * TILE - 13, VILLAGE_HOUSE_BASE_Y + 2, 26, 14);
     }
 
     // 村口（北）与河路（东）的路牌
@@ -936,6 +951,75 @@ export class FarmScene extends Phaser.Scene {
       color: '#2f4a5c',
     }).setDepth(DEPTH_SCENERY + 1);
     this.makeSign(DOCK_RECT.x1, DOCK_RECT.y1, '回村里');
+  }
+
+  /**
+   * 六处设施的交互标记（果园 / 鸡舍 / 晒场 / 林间 / 集市 / 渡口）。
+   *
+   * 每个设施立一块小木牌，牌上写着**动词 + 今日剩余次数** ——
+   * 「今天还能在这儿做几次」是玩家决定行程的直接依据；
+   * 不写出来，玩家就只能靠反复试来发现有没有次数，那是纯浪费。
+   * 牌子同时也是点击热区（远处的点会提示「走过去再操作」，与 NPC 同一套反馈）。
+   *
+   * 结算全部在 FacilitySystem 里，这里只管画和转达结果。
+   */
+  private createFacilities(): void {
+    this.facilityLabels = [];
+
+    for (const f of FACILITIES) {
+      const x = this.tileCenterX(f.x);
+      const y = this.tileCenterY(f.y);
+
+      // 牌子：深木色底 + 浅色边，与路牌同一套视觉语言
+      const plate = this.add.rectangle(x, y - 26, 84, 30, 0x6b4a2a, 0.92).setDepth(DEPTH_SCENERY + 1);
+      plate.setStrokeStyle(1, 0xd9c9a3, 0.85);
+
+      const label = addText(this, x, y - 26, '', {
+        fontFamily: FONT_FAMILY,
+        fontSize: '12px',
+        color: '#f4e6c8',
+        align: 'center',
+        lineSpacing: 2,
+      })
+        .setOrigin(0.5, 0.5)
+        .setDepth(DEPTH_SCENERY + 2);
+      this.facilityLabels.push({ id: f.id, text: label });
+
+      // 点击热区：覆盖判定半径，远处点也给出可执行的提示
+      const r = f.radius * TILE;
+      const hit = this.add.rectangle(x, y, r * 2, r * 2, 0xffffff, 0.001).setDepth(DEPTH_SCENERY + 3);
+      hit.setInteractive({ useHandCursor: true });
+      hit.on('pointerdown', () => {
+        const current = facility.at(this.tx, this.ty);
+        if (current?.id === f.id) this.useFacility(f);
+        else bus.emit('ui:message', { text: `走到${f.name}跟前再操作（${f.verb}）`, kind: 'warn' });
+      });
+    }
+
+    this.renderFacilityLabels();
+
+    // 次数会随使用与换日变化，两处都要刷新
+    this.unsubscribers.push(
+      bus.on('facility:used', () => this.renderFacilityLabels()),
+      bus.on('time:changed', () => this.renderFacilityLabels()),
+    );
+  }
+
+  /** 刷新每块牌子上的「剩余次数」 */
+  private renderFacilityLabels(): void {
+    for (const item of this.facilityLabels) {
+      const f = FACILITIES.find((x) => x.id === item.id);
+      if (!f) continue;
+      const left = facility.remaining(f);
+      item.text.setText(`${f.name} · ${f.verb}\n今日 ${left}/${f.dailyUses}`);
+      item.text.setColor(left > 0 ? '#f4e6c8' : '#9c8f78');
+    }
+  }
+
+  /** 使用一处设施，把结果原样交给提示条 */
+  private useFacility(f: Facility): void {
+    const r = facility.use(f);
+    bus.emit('ui:message', { text: r.message, kind: r.ok ? 'success' : 'warn' });
   }
 
   /** 摆出水车并让它转起来（幂等：已摆过就不再摆） */
@@ -1282,12 +1366,18 @@ export class FarmScene extends Phaser.Scene {
     this.npcKeys = makeNpcTextures(this);
 
     for (const spot of NPC_SPOTS) {
-      const x = this.tileCenterX(spot.x);
-      const y = this.tileCenterY(spot.y);
+      // 角色本体画在**自家门洞里**（见 worldMap 里 NPC_SPOTS 的注释）；
+      // 交互判定仍用 spot.x / spot.y 那一格，玩家走到门前即可交谈。
+      // 门洞的相对位置取自 makeHouseVariant：门在贴图 x 48..66、y 62..92，
+      // 屋子原点在底边中点，因此门中心 ≈ 房屋中心右移 1px、脚底 ≈ 底面往上 6px。
+      const x = (spot.houseX + 0.5) * TILE + 1;
+      const y = VILLAGE_HOUSE_BASE_Y - 6;
 
-      // 脚下的影子：让 NPC「站」在地上而不是浮在格子上方
-      this.add.ellipse(x, y + 16, 22, 8, 0x000000, 0.16).setDepth(DEPTH_NPC - 0.5);
+      // 脚下的影子：让 NPC「站」在地上而不是浮在门框里
+      this.add.ellipse(x, y + 14, 20, 7, 0x000000, 0.18).setDepth(DEPTH_NPC - 0.5);
 
+      // 深度沿用 DEPTH_NPC：屋子在 DEPTH_SCENERY(-1)，本来就压不过 NPC，
+      // 改成「比屋子高一点」反而会掉到地块/光标下面去
       this.add
         .image(x, y, this.npcKeys[spot.npcId])
         .setOrigin(0.5, 0.9)
@@ -1570,6 +1660,15 @@ export class FarmScene extends Phaser.Scene {
     // Space 操作「脚下的格」；站在田埂/屋里时则操作面前一格。
     // 这是键盘玩家的完整操作路径：移动 + Space + 工具条，全程不用碰鼠标。
     kb.on('keydown-SPACE', () => {
+      // 设施优先于农活：站在果园/鸡舍/晒场这些地方按空格，
+      // 玩家的意图显然是「用这处设施」而不是「锄脚下这块地」。
+      // 设施都画在农田网格之外，两者本来也不会重叠，这里只是把意图写明确。
+      const near = facility.at(this.tx, this.ty);
+      if (near) {
+        this.deferAction(() => this.useFacility(near));
+        return;
+      }
+
       const cell = this.farmCellUnderPlayer() ?? this.farmCellFacing();
       if (!cell) return;
       // 与鼠标点击走**同一条**路径：杂物优先于农活。

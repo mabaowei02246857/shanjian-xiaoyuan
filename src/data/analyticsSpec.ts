@@ -60,6 +60,7 @@ export const EVENT_SPECS: Readonly<Record<string, EventSpec>> = {
   'door:used': { label: '进门/出门', category: 'action' },
   'npc:interact': { label: '与邻居交谈', category: 'action' },
   'waterwheel:repaired': { label: '修好水车', category: 'action' },
+  'facility:used': { label: '用设施', category: 'action' },
 
   // —— 派生状态 ——
   'plot:stateChanged': { label: '地块状态变化', category: 'state' },

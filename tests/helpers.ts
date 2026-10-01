@@ -2,6 +2,7 @@ import { EventBus } from '../src/bus';
 import { flags } from '../src/session';
 import { AnalyticsSystem } from '../src/systems/analyticsSystem';
 import { EconomySystem } from '../src/systems/economySystem';
+import { FacilitySystem } from '../src/systems/facilitySystem';
 import { FarmSystem } from '../src/systems/farmSystem';
 import { HotbarSystem } from '../src/systems/hotbarSystem';
 import { InventorySystem } from '../src/systems/inventorySystem';
@@ -37,13 +38,16 @@ export function makeWorld() {
   const save = new SaveSystem(bus, store, () => 1_700_000_000_000);
   // flushDelayMs = 0：每次记录立即写盘，测试不必等定时器
   const analytics = new AnalyticsSystem(bus, store, { flushDelayMs: 0, restore: false });
+  const facility = new FacilitySystem(bus, time, inventory, economy);
 
   bus.on('inventory:changed', () => hotbar.ensureValid(inventory));
 
   // 与 src/context.ts 装配出来的形状一致，供 session.ts 的编排函数直接使用
-  const world: GameWorld = { bus, time, inventory, economy, relation, hotbar, farm, save, analytics };
+  const world: GameWorld = {
+    bus, time, inventory, economy, relation, hotbar, farm, save, analytics, facility,
+  };
 
-  return { store, bus, time, inventory, economy, relation, hotbar, farm, save, analytics, world };
+  return { store, bus, time, inventory, economy, relation, hotbar, farm, save, analytics, facility, world };
 }
 
 export type World = ReturnType<typeof makeWorld>;

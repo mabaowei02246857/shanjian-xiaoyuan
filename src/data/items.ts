@@ -34,6 +34,24 @@ export const BAIT_ID = 'bait:bait';
 /** 鱼的物品编号（钓鱼的产出，可卖给货郎） */
 export const FISH_ID = 'produce:fish';
 
+/**
+ * 野外产出与加工品（2026-10-01，随东侧新地块一起加入）。
+ *
+ * 它们是「除了种地之外还能做什么」的物证：果园结果、鸡舍下蛋、林间拾菌、
+ * 晒场把收成加工成更值钱的成品。四者都是 `produce`，因此**可以直接卖给货郎**，
+ * 不需要为它们新增一条交易路径 —— 新内容复用既有系统，这是控制范围的前提。
+ */
+export const WILD_IDS = {
+  /** 山果：果园产出 */
+  berry: 'produce:berry',
+  /** 鸡蛋：鸡舍产出 */
+  egg: 'produce:egg',
+  /** 蘑菇：林间拾取 */
+  mushroom: 'produce:mushroom',
+  /** 酱菜：晒场把一份收成加工而成，售价明显高于原料 */
+  preserve: 'produce:preserve',
+} as const;
+
 /** 制造物资（需求 13）：清理院子里的杂物即得，是「捡到的回报」的一部分 */
 export const MATERIAL_IDS = {
   /** 纤维：割杂草得到 */
@@ -93,6 +111,15 @@ const MISC_ITEMS: readonly ItemConfig[] = [
 
   // 三种制造物资（需求 13）。price 只用于文案展示与保险卖出，
   // 它们的主用途是「留着造东西」——制造系统按它们结算配方
+  // 东侧新地块的产出（2026-10-01）。定价依据：**不种地也能过活，但不如种地**
+  // ——山果/蘑菇/鸡蛋的单价与中低档作物相当，却不需要田、不需要浇水，
+  // 是「今天不想种地」时的替代选择，而不是收益最优解。
+  // 酱菜是加工品：一份收成（16–40 文）→ 一份酱菜（45 文），赚的是差价与耐心。
+  { id: WILD_IDS.berry, kind: 'produce', cropId: 'wild', name: '山果', price: 10 },
+  { id: WILD_IDS.mushroom, kind: 'produce', cropId: 'wild', name: '蘑菇', price: 12 },
+  { id: WILD_IDS.egg, kind: 'produce', cropId: 'wild', name: '鸡蛋', price: 14 },
+  { id: WILD_IDS.preserve, kind: 'produce', cropId: 'wild', name: '酱菜', price: 45 },
+
   { id: MATERIAL_IDS.fiber, kind: 'material', cropId: 'material', name: '纤维', price: 3 },
   { id: MATERIAL_IDS.stone, kind: 'material', cropId: 'material', name: '石料', price: 4 },
   { id: MATERIAL_IDS.wood, kind: 'material', cropId: 'material', name: '木料', price: 5 },

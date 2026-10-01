@@ -135,6 +135,15 @@ export interface GameEventMap {
   /** 清除杂物（杂草/石块/枯枝）成功 */
   'debris:cleared': { x: number; y: number; kind: 'weed' | 'rock' | 'branch' };
 
+  /**
+   * 使用了一处设施（东侧新地块：果园 / 鸡舍 / 晒场 / 林间 / 集市 / 渡口）。
+   *
+   * 埋点只订阅它，玩法代码里不出现采集调用（约束三）。
+   * 载荷里带 `used` 是当日第几次 —— 有了它就能算「一处设施平均被用了几次」，
+   * 从而判断这些新内容是不是真的被玩家用起来了，而不是看一眼就走。
+   */
+  'facility:used': { facilityId: string; kind: string; used: number; day: number };
+
   /** 制造完成（需求 13） */
   'craft:done': { recipeId: string; itemId?: string; qty?: number; capacity?: number; upgrade?: string };
 

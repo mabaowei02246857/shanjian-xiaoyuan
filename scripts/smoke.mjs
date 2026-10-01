@@ -715,6 +715,76 @@ async function main() {
   const restored = await evaluate(client, `window.__SJY__.debug.inputEnabled()`);
   check('关掉面板后下层输入恢复（否则角色再也走不动）', restored === true, `FarmScene.input.enabled=${restored}`);
 
+  // ---- 场景 10：东侧设施真的有用（不是摆设）----
+  //
+  // 这组断言的由来是一句反馈：「新添加的建筑要有具体的实际的用途」。
+  // 因此这里不只验「能不能点」，而是验**点了之后背包与次数真的变了**。
+  console.log('\n[10] 东侧设施：果园 / 鸡舍 / 晒场 / 林间 / 集市 / 渡口');
+
+  await evaluate(client, `window.__SJY__.debug.metricsPanel(false)`);
+  await evaluate(client, `window.__SJY__.debug.analyticsClear()`);
+  await sleep(200);
+
+  const status0 = await evaluate(client, `JSON.stringify(window.__SJY__.debug.facilityStatus())`);
+  const list0 = JSON.parse(status0);
+  check(
+    '六处设施齐备且各自有每日次数',
+    Array.isArray(list0) && list0.length === 6 && list0.every((x) => x.dailyUses > 0),
+    list0.map((x) => `${x.name}${x.remaining}/${x.dailyUses}`).join(' '),
+  );
+
+  // 走到果园里，按空格采摘 —— 走真实链路（站对地方 + 按键），不走探针捷径
+  await evaluate(client, `window.__SJY__.debug.warp(35, 8)`);
+  await sleep(700);
+  const hereBefore = await evaluate(client, `window.__SJY__.debug.facilityHere()`);
+  check('站到果园范围内 → 判定到设施', hereBefore === 'orchard', `facilityHere=${hereBefore}`);
+
+  const berriesBefore = await evaluate(client, `window.__SJY__.debug.count('produce:berry')`);
+  await pressKey(client, ' ', 'Space', 32);
+  await sleep(400);
+  const berriesAfter = await evaluate(client, `window.__SJY__.debug.count('produce:berry')`);
+  const orchardLeft = JSON.parse(await evaluate(client, `JSON.stringify(window.__SJY__.debug.facilityStatus())`)).find(
+    (x) => x.id === 'orchard',
+  );
+  check(
+    '按空格采摘 → 背包多了一份山果，且当日次数少了一次',
+    berriesAfter === berriesBefore + 1 && orchardLeft.remaining === orchardLeft.dailyUses - 1,
+    `山果 ${berriesBefore} → ${berriesAfter}，果园剩余 ${orchardLeft.remaining}/${orchardLeft.dailyUses}`,
+  );
+
+  // 次数用尽后被拒绝。刻意「一直点到底再点一次」而不是点固定次数 ——
+  // 断言不该依赖 dailyUses 的具体数值，否则改平衡参数就要改测试
+  let refused = null;
+  let attempts = 0;
+  while (attempts < 8 && !refused) {
+    attempts += 1;
+    const r = JSON.parse(await evaluate(client, `JSON.stringify(window.__SJY__.debug.facilityUse('orchard'))`));
+    if (!r.ok) refused = r;
+  }
+  check(
+    '次数用尽后被挡下（无限采集会把经济压垮）',
+    refused !== null && String(refused.reason) === 'daily-limit',
+    refused ? `连点 ${attempts} 次后：${refused.message}` : `连点 ${attempts} 次都没被挡下`,
+  );
+
+  // 渡口要有鱼饵 —— 失败提示必须可执行
+  const dockNoBait = JSON.parse(await evaluate(client, `JSON.stringify(window.__SJY__.debug.facilityUse('dock'))`));
+  check(
+    '材料不足时给出可执行的提示，而不是只说「不能做」',
+    dockNoBait.ok === false && /小满/.test(String(dockNoBait.message)),
+    dockNoBait.message ?? '',
+  );
+
+  // 集市：卖光收成换钱
+  const moneyBeforeMarket = await evaluate(client, `window.__SJY__.debug.money()`);
+  const market = JSON.parse(await evaluate(client, `JSON.stringify(window.__SJY__.debug.facilityUse('market'))`));
+  const moneyAfterMarket = await evaluate(client, `window.__SJY__.debug.money()`);
+  check(
+    '集市把收成一次卖光，钱真的到账',
+    market.ok === true && moneyAfterMarket > moneyBeforeMarket,
+    `${moneyBeforeMarket} → ${moneyAfterMarket} 文（${market.message}）`,
+  );
+
   await saveShot(client, 'final');
   client.ws.close();
 

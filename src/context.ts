@@ -1,6 +1,7 @@
 import { bus } from './bus';
 import { AnalyticsSystem } from './systems/analyticsSystem';
 import { EconomySystem } from './systems/economySystem';
+import { FacilitySystem } from './systems/facilitySystem';
 import { FarmSystem } from './systems/farmSystem';
 import { HotbarSystem } from './systems/hotbarSystem';
 import { InventorySystem } from './systems/inventorySystem';
@@ -70,9 +71,15 @@ const audio = new AudioSettings(bus, store);
 /** 制造系统（需求 13）：材料校验 + 原子结算，界面只调它的 check/craft */
 const craft = new CraftSystem({ bus, inventory, upgrades });
 
-const world: GameWorld = { bus, time, inventory, economy, relation, hotbar, farm, save, analytics };
+/**
+ * 设施系统（2026-10-01）：东侧六处新地块的结算。
+ * 与其他系统一样在装配层创建，场景层只从这里取用。
+ */
+const facility = new FacilitySystem(bus, time, inventory, economy);
 
-export { analytics, audio, bus, craft, economy, farm, flags, hotbar, inventory, relation, save, store, time, upgrades, world };
+const world: GameWorld = { bus, time, inventory, economy, relation, hotbar, farm, save, analytics, facility };
+
+export { analytics, audio, bus, craft, economy, facility, farm, flags, hotbar, inventory, relation, save, store, time, upgrades, world };
 
 /** 开始新的一局（发放初始种子） */
 export const startNewGame = (): void => sessionStartNewGame(world);
