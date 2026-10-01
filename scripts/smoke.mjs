@@ -755,6 +755,15 @@ async function main() {
     `山果 ${berriesBefore} → ${berriesAfter}，果园剩余 ${orchardLeft.remaining}/${orchardLeft.dailyUses}`,
   );
 
+  // 点位记录：摘掉的必须是**玩家点的那一颗**。
+  // 曾经按「前 N 个亮」来画 —— 点第三颗、灭的是第一颗，玩家以为点错了地方
+  const pick = JSON.parse(await evaluate(client, `JSON.stringify(window.__SJY__.debug.facilityPick('orchard', 2))`));
+  check(
+    '点第 2 号产出物 → 灭的是第 2 号（不是按顺序补位）',
+    pick.result.ok === true && Array.isArray(pick.picked) && pick.picked.includes(2),
+    `结算 ok=${pick.result?.ok}，已摘点位 [${pick.picked}]`,
+  );
+
   // 设施与工具挂钩：拿错工具时拦住，并说清该换哪一件
   const wrongTool = JSON.parse(
     await evaluate(client, `JSON.stringify(window.__SJY__.debug.facilityUse('woods', 'hoe'))`),

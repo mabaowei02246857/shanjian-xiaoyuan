@@ -11,6 +11,7 @@ import {
 import { onViewportChange, viewportHeight, viewportWidth } from '../layout';
 import { advanceOneDay, economy, facility, farm, hotbar, inventory, loadOrStartNew, saveNow, time } from '../context';
 import { FACILITIES, type Facility } from '../data/facilities';
+import type { FacilityUseResult } from '../systems/facilitySystem';
 import { CROP_BY_ID } from '../data/crops';
 import { BAIT_ID, FISH_ID } from '../data/items';
 import { FISHING_TOOL, TOOLS_BY_ID, type ToolId } from '../data/tools';
@@ -192,6 +193,15 @@ export class FarmScene extends Phaser.Scene {
    * 树上只挂着 2 颗果子」这种自相矛盾。
    */
   private facilityPickups = new Map<string, Phaser.GameObjects.Image[]>();
+
+  /**
+   * 每处设施**今天已经被采走的点位序号**。
+   *
+   * 为什么不能直接用「剩余次数」推哪几个该暗：剩余次数是**数量**，玩家点的是**位置**。
+   * 点了第三颗果子，就该第三颗暗下去；按「前 N 个亮」来画的话，
+   * 摘第一颗和摘第三颗看起来一模一样 —— 玩家会以为点错了地方（实测反馈正是如此）。
+   */
+  private pickedSpots = new Map<string, Set<number>>();
   /** 河里的水车（修好后出现并转动） */
   private waterwheelSprite?: Phaser.GameObjects.Image;
 
@@ -405,6 +415,10 @@ export class FarmScene extends Phaser.Scene {
       // 那一下就变成一条真实的埋点 —— 测试数据里混进主持人自己的操作
       bus.on('metrics:opened', () => this.setFarmInputEnabled(false)),
       bus.on('metrics:closed', () => this.setFarmInputEnabled(true)),
+      // 操作说明面板（H）：同理。玩家多半是在「不知道该干嘛」时打开它，
+      // 那种状态下随手点在田里最容易误锄掉一块地
+      bus.on('help:opened', () => this.setFarmInputEnabled(false)),
+      bus.on('help:closed', () => this.setFarmInputEnabled(true)),
       // 清档重开：整块地图回到初始状态，需要整体重绘
       bus.on('game:restarted', () => {
         // 角色回到出生点（自己屋里）—— startNewGame 已重置 playerPos
@@ -419,6 +433,7 @@ export class FarmScene extends Phaser.Scene {
         this.applyTreeTint();
         this.refreshAllPlots();
         // 设施次数也归零了（FacilitySystem 跟着 time 一起重置）
+        this.syncPickedWithFacility();
         this.renderFacilityState();
       }),
     );
@@ -804,7 +819,7 @@ export class FarmScene extends Phaser.Scene {
     g.fillRect(padX, padY, TILE, TILE);
     g.fillStyle(0xc9a54a, 0.85);
     g.fillRect(padX + 5, padY + 5, TILE - 10, TILE - 10);
-    addText(this, padX + TILE + 10, padY - 6, '家（右键 / F）', {
+    addText(this, padX + TILE + 10, padY - 6, '家', {
       fontFamily: FONT_FAMILY,
       fontSize: '12px',
       color: '#5b3d26',
@@ -1080,24 +1095,33 @@ export class FarmScene extends Phaser.Scene {
       if (f.visual) {
         this.facilityPickups.set(
           f.id,
-          spots.map((s) => {
+          spots.map((s, i) => {
             const img = this.add
               .image(s.x, s.y, picks[f.visual!.icon])
               .setDepth(DEPTH_SCENERY + 2)
               .setInteractive({ useHandCursor: true });
-            img.on('pointerdown', () => this.useFacility(f));
+            // 带上序号：摘掉的必须**是玩家点的这一颗**（见 pickedSpots 的注释）
+            img.on('pointerdown', () => this.useFacility(f, i));
             return img;
           }),
         );
       }
     }
 
+    // 读档/场景重建后「今日已用次数」可能 > 0，先对齐一次点位记录再画
+    this.syncPickedWithFacility();
     this.renderFacilityState();
 
     // 次数会随使用与换日变化，两处都要刷新（牌子与产出物必须同步）
     this.unsubscribers.push(
+      // facility:used **不做对齐**：它在点位记录之前同步到达，此时对齐
+      // 会把玩家刚点的那颗挤掉（时序见 syncPickedWithFacility 的注释）
       bus.on('facility:used', () => this.renderFacilityState()),
-      bus.on('time:changed', () => this.renderFacilityState()),
+      bus.on('time:changed', () => {
+        // 换日：FacilitySystem 的次数清零，点位记录跟着清空
+        this.syncPickedWithFacility();
+        this.renderFacilityState();
+      }),
       // 换了工具要把牌子上的「需 XX」提示撤掉，否则玩家换了工具还看到它
       bus.on('tool:changed', () => this.renderFacilityLabels()),
     );
@@ -1127,23 +1151,80 @@ export class FarmScene extends Phaser.Scene {
     }
   }
 
-  /** 按剩余次数点亮/变暗产出物。变暗而不是消失 —— 玩家据此知道明天还会有 */
+  /**
+   * 按点位记录点亮/变暗产出物。变暗而不是消失 —— 玩家据此知道明天还会有。
+   *
+   * **这里只看记录、不做任何对齐**。对齐放在 syncPickedWithFacility 里、
+   * 只在状态被外部改写的时机跑 —— 原因见那里的注释。
+   */
   private renderFacilityPickups(): void {
     for (const [id, list] of this.facilityPickups) {
-      const f = FACILITIES.find((x) => x.id === id);
-      if (!f) continue;
-      const left = facility.remaining(f);
+      const taken = this.pickedSpots.get(id);
       list.forEach((img, i) => {
-        img.setAlpha(i < left ? 1 : 0.16);
+        const gone = taken?.has(i) ?? false;
+        img.setAlpha(gone ? 0.14 : 1);
+        // 摘过的点不再响应点击。让它还能点、点了却没反应，
+        // 比直接不响应更难理解 —— 反馈应当是「它已经不在了」
+        if (gone) img.disableInteractive();
+        else img.setInteractive({ useHandCursor: true });
       });
     }
   }
 
+  /**
+   * 把各设施的点位记录对齐到真实剩余次数。**只在状态被外部改写时调用**：
+   * 场景创建（读档）、换日、清档重开。
+   *
+   * 为什么**不能**在每次渲染时对齐：`facility:used` 是同步事件，
+   * 时序是「FacilitySystem 记完次数 → emit → 场景重绘 → useFacility 才记录点位」。
+   * 中间夹的那次渲染若做对齐，会发现「记录比次数少一个」，
+   * 于是用补位把**玩家刚点的那一颗**挤掉 —— 实测症状正是
+   * 「点第 2 颗果子、灭的是第 1 颗」。
+   *
+   * 补位时找**还没被占用的最小序号**，而不是 add(set.size)：
+   * 记录里可能有空洞（玩家摘的是第 2、0 颗），add(set.size) 会反复撞上
+   * 已存在的序号、size 永远追不上 —— 那是个死循环。
+   */
+  private syncPickedWithFacility(): void {
+    for (const f of FACILITIES) {
+      const used = f.dailyUses - facility.remaining(f);
+      let set = this.pickedSpots.get(f.id);
+      if (!set) {
+        set = new Set<number>();
+        this.pickedSpots.set(f.id, set);
+      }
+      while (set.size < used) {
+        let k = 0;
+        while (set.has(k)) k += 1;
+        set.add(k);
+      }
+      while (set.size > used) {
+        let max = -1;
+        for (const v of set) if (v > max) max = v;
+        set.delete(max);
+      }
+    }
+  }
+
   /** 使用一处设施，把结果原样交给提示条 */
-  private useFacility(f: Facility): void {
+  private useFacility(f: Facility, spotIndex?: number): FacilityUseResult {
     // 手持工具要传进去：设施不是「工具规则之外的例外」
     const r = facility.use(f, this.tool);
     bus.emit('ui:message', { text: r.message, kind: r.ok ? 'success' : 'warn' });
+
+    // 成功且是「点某个产出物」触发的：记下**是哪一颗**被摘走了。
+    // 走木牌那条路径时没有 spotIndex，alignPickedSpots 会补一个 —— 也合理，
+    // 点牌子和点果子等价，只是不知道玩家心里想的是哪一颗
+    if (r.ok && spotIndex !== undefined) {
+      let set = this.pickedSpots.get(f.id);
+      if (!set) {
+        set = new Set<number>();
+        this.pickedSpots.set(f.id, set);
+      }
+      set.add(spotIndex);
+    }
+    this.renderFacilityState();
+    return r;
   }
 
   /** 摆出水车并让它转起来（幂等：已摆过就不再摆） */
@@ -2283,8 +2364,13 @@ export class FarmScene extends Phaser.Scene {
     });
 
     this.add.image(cx, cy + 14, key).setOrigin(0.5, 1).setScale(1.4).setDepth(DEPTH_SCENERY + 0.5);
-    // 标签里带上操作方式：右键或 F —— 玩家不用猜怎么用路牌
-    addText(this, cx, cy - 54, `${label}（右键 / F）`, {
+    // 标签**只写地点**，不写操作方式。
+    //
+    // 这里原本每块牌子后面都缀着「（右键 / F）」，四块牌子就是四遍同样的话；
+    // 加上门垫的「家（右键 / F）」、屋里的「出门 → 院子」，说明文字把画面填满了。
+    // 「怎么用路牌」是**看一次就够**的信息，现在统一收在操作说明里（按 H）——
+    // 而牌子本身是块牌子，玩家自然会想点它。
+    addText(this, cx, cy - 54, label, {
       fontFamily: FONT_FAMILY,
       fontSize: '11px',
       color: '#ffe9a8',

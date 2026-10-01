@@ -229,6 +229,16 @@ export interface GameEventMap {
    */
   'metrics:opened': Record<string, never>;
   'metrics:closed': Record<string, never>;
+
+  /**
+   * 操作说明面板的开合（按 H，或点顶栏的「说明」）。
+   *
+   * 与上面几种模态同类：面板盖住画面时下层场景要冻结输入。
+   * 这个面板尤其如此 —— 玩家多半是在「不知道该干嘛」时打开它，
+   * 而那种状态下随手点在田里，很容易误锄掉一块地。
+   */
+  'help:opened': Record<string, never>;
+  'help:closed': Record<string, never>;
 }
 
 /** 全部合法事件名 */

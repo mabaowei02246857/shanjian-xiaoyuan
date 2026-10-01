@@ -4,7 +4,7 @@ import './style.css';
 import { GRID_ORIGIN_Y, RENDER_SCALE, TILE, VIEW_HEIGHT, WORLD_WIDTH } from './config';
 import { currentZoom, legacyOffsetX, setCanvasSize, viewportWidth } from './layout';
 import { analytics, bus, economy, facility, farm, inventory, time } from './context';
-import { FACILITIES } from './data/facilities';
+import { FACILITIES, type Facility } from './data/facilities';
 import { BAIT_ID, FISH_ID } from './data/items';
 import type { ToolId } from './data/tools';
 import { ORIGIN_X } from './data/worldMap';
@@ -346,6 +346,41 @@ game.events.once(Phaser.Core.Events.READY, () => {
      * 手里只有 game.scene（管理器），没有某个场景的 this.scene。
      * 二者最终走的是同一个 start，效果一致。
      */
+    /** 开合操作说明面板（H 的等价入口；headless 测试里合成按键不可靠） */
+    helpPanel: (open: boolean) => {
+      const ui = game.scene.getScene('UIScene') as unknown as { toggleHelpPanel: (o?: boolean) => void };
+      ui.toggleHelpPanel(open);
+      return true;
+    },
+
+    /**
+     * 点某个产出物（走 FarmScene 的**真实路径**，含点位记录），返回当天已摘的点位序号。
+     *
+     * 与 facilityUse 的区别：后者直接调系统层，验证的是「结算对不对」；
+     * 这个走场景层，验证的是「玩家点的那一颗是不是真的灭掉了」——
+     * 曾经按「前 N 个亮」来画，摘第三颗灭的却是第一颗，就是这类断言抓的。
+     */
+    /**
+     * 点某个产出物（走 FarmScene 的**真实路径**，含点位记录）。
+     *
+     * 与 facilityUse 的区别：后者直接调系统层，验证「结算对不对」；
+     * 这个走场景层，验证「玩家点的那一颗是不是真的灭掉了」——
+     * 曾经按「前 N 个亮」来画，摘第三颗、灭的却是第一颗，就是这类断言抓的。
+     */
+    facilityPick: (id: string, spotIndex: number) => {
+      const f = FACILITIES.find((x) => x.id === id);
+      if (!f) return { result: { ok: false, message: `没有这个设施：${id}` }, picked: [] as number[] };
+      const scene = game.scene.getScene('FarmScene') as unknown as {
+        useFacility: (f: Facility, i?: number) => { ok: boolean; reason?: string; message: string };
+        pickedSpots: Map<string, Set<number>>;
+      };
+      const result = scene.useFacility(f, spotIndex);
+      return {
+        result,
+        picked: [...(scene.pickedSpots.get(id) ?? [])].sort((a, b) => a - b),
+      };
+    },
+
     metricsPanel: (open: boolean) => {
       // 两个方向都先问一句「现在是什么状态」再动手。
       // 直接对**从未启动过**的场景调 stop 会把它的内部状态弄坏，

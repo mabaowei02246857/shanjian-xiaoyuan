@@ -12,8 +12,9 @@ import {
   WORLD_HEIGHT,
   WORLD_WIDTH,
 } from '../config';
-import { onViewportChange, viewportWidth } from '../layout';
+import { onViewportChange, viewportHeight, viewportWidth } from '../layout';
 import { DOORS, NPC_SPOTS, ORIGIN_X, REGIONS, REGION_BANDS, regionAtPlayer } from '../data/worldMap';
+import { HELP_SECTIONS } from '../data/help';
 import { playerPos } from '../session';
 import { audio, craft, economy, flags, hotbar, inventory, relation, restartGame, time, upgrades } from '../context';
 import { RECIPES } from '../data/recipes';
@@ -128,8 +129,12 @@ export class UIScene extends Phaser.Scene {
 
   // ---- 工具条（左侧竖排：干不同的活用不同的工具） ----
   private toolRects: Phaser.GameObjects.Rectangle[] = [];
-  private toolNames: Phaser.GameObjects.Text[] = [];
   private selectedTool: ToolId = 'hoe';
+
+  // ---- 操作说明面板（H，或点顶栏的「说明」）----
+  /** 压暗全屏的遮罩，点它即关闭 */
+  private helpMask!: Phaser.GameObjects.Rectangle;
+  private helpPanel!: Phaser.GameObjects.Container;
 
   private unsubscribers: Array<() => void> = [];
 
@@ -205,6 +210,7 @@ export class UIScene extends Phaser.Scene {
     this.createMinimap();
     this.createVolumeControl();
     this.createCraftPanel();
+    this.createHelpPanel();
     this.createSpeedControl();
     this.bindShortcuts();
 
@@ -375,9 +381,14 @@ export class UIScene extends Phaser.Scene {
   private renderGoal(): void {
     const r = judgeFestival(inventory, relation, flags.waterwheel, NPCS.map((n) => n.id));
     const done = r.requirements.filter((x) => x.met).length;
-    // 只显示最关键的进度，一行放下；「已达成」缩成 ✓ 减少噪声
-    const parts = r.requirements.map((x) => (x.met ? '✓' : x.progress));
-    this.goalText.setText(`丰收宴 ${done}/3  ·  ${parts.join('  ·  ')}`);
+
+    // 只留「几项达成」。
+    //
+    // 原本这一行是三段逐项进度拼起来的长句（「丰收宴 0/3 · 0/30（白菜 0） · 未达成 · 未修」），
+    // 夹在网格下沿与提示条之间，每次收获都会闪一下。它回答的问题（具体还差什么）
+    // 其实只在临近秋分时才需要 —— 那一段完整条件已经收进操作说明（H）里。
+    // 常驻的这一个数回答的是更常用的问题：**我离办成还差几件事**。
+    this.goalText.setText(done === 3 ? '丰收宴已就绪 —— 秋分见' : `丰收宴 ${done}/3`);
   }
 
   // -------------------------------------------------------------------------
@@ -472,14 +483,10 @@ export class UIScene extends Phaser.Scene {
   private createToolBar(): void {
     const icons = makeToolTextures(this);
 
+    // 这里原本挂着一个「工具」小标签，已删。理由：工具条的形态（竖排格子 +
+    // 数字角标 + 选中描边）本身已经说明它是工具条，那两个字只是在画面左上角
+    // 多占一行噪声。判据见 data/help.ts ——「看一次就够的信息进面板」
     const stripTop = 196;
-    this.toolNames.push(
-      addText(this, 26, stripTop - 16, '工具', {
-        fontFamily: FONT_FAMILY,
-        fontSize: '11px',
-        color: '#9ccc9c',
-      }).setOrigin(0.5, 0.5),
-    );
 
     TOOLS.forEach((tool, i) => {
       const cy = stripTop + 20 + i * 46;
@@ -512,7 +519,7 @@ export class UIScene extends Phaser.Scene {
    * 「还差什么」，而不是点了才被告知。材料本身来自清理杂物（见 farmSystem）。
    */
   private createCraftPanel(): void {
-    const btnX = 680;
+    const btnX = 596;
     const btn = this.anchor(this.add.rectangle(btnX, 22, 76, 24, SLOT_BG, 0.92), 'right');
     btn.setStrokeStyle(1, SLOT_STROKE, 0.9);
     btn.setInteractive({ useHandCursor: true });
@@ -593,6 +600,130 @@ export class UIScene extends Phaser.Scene {
     if (next) this.renderCraftPanel();
   }
 
+  /**
+   * 操作说明面板（按 H 或点顶栏的「说明」）。
+   *
+   * 存在的理由：在此之前这些说明是**散在场景里**的 —— 每块路牌后面缀着
+   * 「（右键 / F）」、门垫上写着「家（右键 / F）」、屋里一行「出门 → 院子」、
+   * 工具条上还挂一个「工具」标签。各自都有一点道理，叠在一起就把画面填满了。
+   *
+   * 收进面板的判据（见 data/help.ts）：**看一次就够的信息进面板，
+   * 每时每刻都要用的信息留在界面上。**
+   *
+   * 面板是模态的：打开时广播 help:opened，FarmScene 收到后冻结地块输入。
+   * 这个面板尤其需要 —— 玩家多半是在「不知道该干嘛」时打开它，
+   * 而那种状态下随手点在田里很容易误锄掉一块地。
+   */
+  private createHelpPanel(): void {
+    // 顶栏入口。音量(512) / 制造(596) / 说明(680) 排成一行贴着顶栏右侧
+    const btnX = 680;
+    const btn = this.anchor(this.add.rectangle(btnX, 22, 76, 24, SLOT_BG, 0.92), 'right');
+    btn.setStrokeStyle(1, SLOT_STROKE, 0.9);
+    btn.setInteractive({ useHandCursor: true });
+    btn.on('pointerdown', () => this.toggleHelpPanel());
+    // 深度提到遮罩之上：面板开着时它是**关闭入口**，必须点得到、看得到。
+    // ⚠️ 矩形和文字要**一起**提 —— 只提矩形的话，面板一开文字就沉进遮罩里，
+    // 看起来像按钮坏了
+    btn.setDepth(210);
+    this.anchor(
+      addText(this, btnX, 22, '说明 H', {
+        fontFamily: FONT_FAMILY,
+        fontSize: '12px',
+        color: '#dfeedd',
+      })
+        .setOrigin(0.5, 0.5)
+        .setDepth(210),
+      'right',
+    );
+
+    // 遮罩压暗全屏，点它即关
+    this.helpMask = this.stretch(
+      this.add.rectangle(0, 0, VIEW_WIDTH, viewportHeight(), 0x000000, 0.62).setOrigin(0, 0),
+    ).setVisible(false);
+    this.helpMask.setInteractive({ useHandCursor: true });
+    this.helpMask.on('pointerdown', () => this.toggleHelpPanel(false));
+
+    const pw = 620;
+    const lineH = 17;
+    const headH = 30;
+
+    // 高度按内容算，而不是写死 —— 增删条目时不必回来同步数字
+    let inner = 0;
+    for (const s of HELP_SECTIONS) inner += 22 + s.rows.length * lineH + 6;
+    const ph = headH + inner + 16;
+
+    const px = VIEW_WIDTH / 2 - pw / 2;
+    const py = Math.max(HUD_BAR_HEIGHT + 8, (viewportHeight() - ph) / 2);
+
+    const panel = this.anchor(this.add.container(0, 0).setVisible(false), 'center');
+    panel.setDepth(200);
+
+    const bg = this.add.rectangle(px, py, pw, ph, 0x101a0e, 0.96).setOrigin(0, 0);
+    bg.setStrokeStyle(1, 0x8fae88, 0.85);
+    panel.add(bg);
+
+    panel.add(
+      addText(this, px + 16, py + 8, '操作说明', {
+        fontFamily: FONT_FAMILY,
+        fontSize: '15px',
+        color: '#e8f5e9',
+      }),
+    );
+    panel.add(
+      addText(this, px + pw - 16, py + 12, '按 H 或点面板外收起', {
+        fontFamily: FONT_FAMILY,
+        fontSize: '10px',
+        color: '#8fae88',
+      }).setOrigin(1, 0),
+    );
+
+    let y = py + headH;
+    for (const sec of HELP_SECTIONS) {
+      panel.add(
+        addText(this, px + 16, y, sec.title, {
+          fontFamily: FONT_FAMILY,
+          fontSize: '12px',
+          color: '#a5d6a7',
+        }),
+      );
+      y += 20;
+
+      for (const row of sec.rows) {
+        panel.add(
+          addText(this, px + 22, y, row.keys, {
+            fontFamily: FONT_FAMILY,
+            fontSize: '11px',
+            color: '#ffe9a8',
+          }),
+        );
+        panel.add(
+          addText(this, px + 132, y, row.what, {
+            fontFamily: FONT_FAMILY,
+            fontSize: '11px',
+            color: '#dfeedd',
+          }),
+        );
+        y += lineH;
+      }
+      y += 6;
+    }
+
+    this.helpPanel = panel;
+  }
+
+  /** 开合说明面板。传值则为显式设置，不传则取反 */
+  toggleHelpPanel(open?: boolean): void {
+    const next = open ?? !this.helpPanel.visible;
+    if (next === this.helpPanel.visible) return;
+
+    this.helpPanel.setVisible(next);
+    this.helpMask.setVisible(next);
+    // 遮罩跟着面板走：后开的那个要压在上面，否则关掉再开时会被别的面板盖住
+    if (next) this.helpPanel.setDepth(200);
+
+    bus.emit(next ? 'help:opened' : 'help:closed', {});
+  }
+
   /** 按当前库存刷新每行的材料文字与按钮可用状态 */
   private renderCraftPanel(): void {
     for (const row of this.craftRows) {
@@ -640,7 +771,7 @@ export class UIScene extends Phaser.Scene {
    * 面板本身是临时层，点开后浮在画面右侧，不改变任何常驻布局。
    */
   private createVolumeControl(): void {
-    const btnX = 596;
+    const btnX = 512;
     const btn = this.anchor(this.add.rectangle(btnX, 22, 76, 24, SLOT_BG, 0.92), 'right');
     btn.setStrokeStyle(1, SLOT_STROKE, 0.9);
     btn.setInteractive({ useHandCursor: true });
@@ -879,16 +1010,23 @@ export class UIScene extends Phaser.Scene {
     kb.on('keydown-E', () => this.toggleShop());
     // C 打开制造面板（需求 13）
     kb.on('keydown-C', () => this.toggleCraftPanel());
+    // H 开合操作说明。界面上原本散落的说明文字都收进了那里（见 data/help.ts）
+    kb.on('keydown-H', () => this.toggleHelpPanel());
     // F10 开合埋点指标面板（流程表 5.6）。
     // 刻意不做成工具栏按钮：面板是给主持人看的仪表盘，出现在被试的界面上
     // 不只是干扰，还会直接泄露四张任务卡的内容 —— 任务三的测试就废了
     kb.on('keydown-F10', () => this.toggleMetrics());
 
-    // 数字键 1–5 切换农具 —— 与工具条上的角标一一对应。
-    // 用通用 keydown 判 event.key，而不是 keydown-ONE 这类派生事件名：
+    // 数字键 1–6 切换农具 —— 与工具条上的角标一一对应。
+    // ⚠️ 这里一度只列到 '5'，而工具栏有 **6** 件（第六件是鱼竿）——
+    // 于是「按 6 换鱼竿」没有任何反应，钓鱼线整条都进不去。
+    // 工具条的角标是按 TOOLS 的长度生成的，所以角标写着 6 而按键无响应，
+    // 玩家只会以为自己按错了。数量一律从 TOOLS 推，不要再手写一份。
+    //
+    // 用通用 keydown 判 event.key，而不是 keydown-SIX 这类派生事件名：
     // 后者对数字键在部分键盘布局下并不可靠
     kb.on('keydown', (event: KeyboardEvent) => {
-      const idx = ['1', '2', '3', '4', '5'].indexOf(event.key);
+      const idx = TOOLS.map((_, i) => String(i + 1)).indexOf(event.key);
       if (idx < 0) return;
       const tool = TOOLS[idx];
       if (tool) this.selectTool(tool.id);
