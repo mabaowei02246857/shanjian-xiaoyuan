@@ -17,6 +17,23 @@ export interface InventorySlotPayload {
  * 关系阶段 / 存档」五组，对应流程表 2.2、2.4、2.7、2.9 与关系模块的落地。
  */
 export interface GameEventMap {
+  /**
+   * 一局开始（进入游戏 / 读完档）。
+   *
+   * 附录 D 的第一条事件，用途写的是「会话分析」。它的实际作用是给一切
+   * 与时间有关的指标提供一个**确定的零点** —— 没有它，「首次播种耗时」
+   * 只能拿第一条埋点记录当起点，而被试还没动过手就不可能产生记录，
+   * 于是这个耗时天然偏小，H1 的基线也就不可比。
+   */
+  'session:start': {
+    /** 记录时刻（毫秒时间戳） */
+    at: number;
+    /** 这次是接着上次玩（false）还是新开一局（true） */
+    firstVisit: boolean;
+    /** 视口尺寸，供报告说明测试环境 */
+    viewport: { w: number; h: number };
+  };
+
   /** 时间推进后广播 */
   'time:changed': {
     day: number;
@@ -193,6 +210,16 @@ export interface GameEventMap {
    * 走总线之后，两个场景都只是各自订阅自己关心的信号。
    */
   'ui:dayAdvanceRequested': Record<string, never>;
+
+  /**
+   * 埋点指标面板的开合（流程表 5.6）。
+   *
+   * 与 shop:opened / dialogue:opened 同一类：面板是模态的，
+   * 它盖住画面时下层场景必须冻结输入，否则主持人点「导出」那一下
+   * 会顺带把底下的地块也点一遍 —— 凭空多出来的操作步数会污染正在采集的数据。
+   */
+  'metrics:opened': Record<string, never>;
+  'metrics:closed': Record<string, never>;
 }
 
 /** 全部合法事件名 */

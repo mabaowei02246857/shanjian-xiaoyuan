@@ -59,6 +59,31 @@ export class AnalyticsSystem {
     if (options.restore !== false) this.restoreFromStore();
 
     // 逐条显式订阅，而非遍历事件名 —— 换取完整类型推导
+    //
+    // 5.6 增补的一批：指标面板要判「四张任务卡做完了没有」，
+    // 而此前只有种植线的事件被采集，制造 / 钓鱼 / 交谈 / 进门这些
+    // 完成条件根本落不到盘上。补的都是**低频**事件，
+    // 每一步都会响的 player:stepped 刻意不收 —— 它会把流水淹没，
+    // 也会让「操作步数」这个指标失去分辨力。
+    this.bus.on('session:start', (p) => this.record('session:start', p));
+    this.bus.on('door:used', (p) => this.record('door:used', p));
+    this.bus.on('debris:cleared', (p) => this.record('debris:cleared', p));
+    this.bus.on('npc:interact', (p) => this.record('npc:interact', p));
+    this.bus.on('dialogue:opened', (p) => this.record('dialogue:opened', p));
+    this.bus.on('dialogue:closed', (p) => this.record('dialogue:closed', p));
+    this.bus.on('craft:done', (p) => this.record('craft:done', p));
+    this.bus.on('fishing:cast', (p) => this.record('fishing:cast', p));
+    this.bus.on('fishing:splash', (p) => this.record('fishing:splash', p));
+    this.bus.on('fishing:bite', (p) => this.record('fishing:bite', p));
+    this.bus.on('fishing:reel', (p) => this.record('fishing:reel', p));
+    this.bus.on('waterwheel:repaired', (p) => this.record('waterwheel:repaired', p));
+    this.bus.on('festival:begin', (p) => this.record('festival:begin', p));
+    this.bus.on('tool:changed', (p) => this.record('tool:changed', p));
+    this.bus.on('save:written', (p) => this.record('save:written', p));
+    this.bus.on('save:loaded', (p) => this.record('save:loaded', p));
+    this.bus.on('save:cleared', (p) => this.record('save:cleared', p));
+    this.bus.on('game:restarted', (p) => this.record('game:restarted', p));
+
     this.bus.on('time:changed', (p) => this.record('time:changed', p));
     this.bus.on('time:speedChanged', (p) => this.record('time:speedChanged', p));
     this.bus.on('hint:shown', (p) => this.record('hint:shown', p));

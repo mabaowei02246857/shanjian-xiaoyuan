@@ -2,16 +2,18 @@ import Phaser from 'phaser';
 
 import './style.css';
 import { GRID_ORIGIN_Y, RENDER_SCALE, TILE, VIEW_HEIGHT, VIEW_WIDTH } from './config';
-import { bus, economy, farm, inventory, time } from './context';
+import { analytics, bus, economy, farm, inventory, time } from './context';
 import { BAIT_ID, FISH_ID } from './data/items';
 import type { ToolId } from './data/tools';
 import { BOTTOM_BAR_LAYOUT } from './scenes/bottomBarLayout';
 import { DialogueScene } from './scenes/DialogueScene';
 import { FarmScene } from './scenes/FarmScene';
 import { FestivalScene } from './scenes/FestivalScene';
+import { MetricsScene } from './scenes/MetricsScene';
 import { SfxScene } from './scenes/SfxScene';
 import { ShopScene } from './scenes/ShopScene';
 import { UIScene } from './scenes/UIScene';
+import { buildExport, computeMetrics, toCsv } from './systems/metricsSystem';
 
 /**
  * 入口：装配 Phaser 游戏实例。
@@ -34,7 +36,9 @@ const config: Phaser.Types.Core.GameConfig = {
     mode: Phaser.Scale.FIT,
     autoCenter: Phaser.Scale.CENTER_BOTH,
   },
-  scene: [FarmScene, UIScene, SfxScene, ShopScene, DialogueScene, FestivalScene],
+  // 数组里只有第一个会自动启动（FarmScene），其余由它按需 launch。
+  // MetricsScene 排在最后 = 需要时画在最上层。
+  scene: [FarmScene, UIScene, SfxScene, ShopScene, DialogueScene, FestivalScene, MetricsScene],
 };
 
 // 右键是「切地图」的操作键（需求 10/17）：在页面级也拦掉浏览器右键菜单。
@@ -173,10 +177,12 @@ const game = new Phaser.Game(config);
     // 场景里所有可见文字的包围盒（世界坐标），供测试检测「文字重叠」
     texts: () => {
       const out: Array<{ scene: string; t: string; x: number; y: number; w: number; h: number }> = [];
-      for (const key of ['UIScene', 'FarmScene']) {
+      for (const key of ['UIScene', 'FarmScene', 'MetricsScene']) {
         const sc = game.scene.getScene(key) as unknown as {
-          children: { list: Array<{ type: string; visible: boolean; text?: string; getBounds: () => Phaser.Geom.Rectangle }> };
-        };
+          children?: { list: Array<{ type: string; visible: boolean; text?: string; getBounds: () => Phaser.Geom.Rectangle }> };
+        } | null;
+        // 未启动过的场景没有显示列表 —— 直接读 children.list 会抛异常
+        if (!sc?.children) continue;
         for (const c of sc.children.list) {
           if (c.type === 'Text' && c.visible && c.text && c.text.trim()) {
             const b = c.getBounds();
@@ -196,5 +202,65 @@ const game = new Phaser.Game(config);
     },
     // 直接触发一次邻居交谈（绕过点击命中），用于二分定位对话链路问题
     interact: (npcId: string) => bus.emit('npc:interact', { npcId }),
+
+    // ---- 埋点指标面板（流程表 5.6）----
+    //
+    // 面板上显示的一切都从这几个探针读得到，且走的是**同一个函数**
+    // （computeMetrics）。端到端测试因此可以断言「面板说完成率 1/4」，
+    // 而不必去认屏幕上的像素 —— 也保证了测试验的正是面板真正用的那份换算。
+    metrics: () => computeMetrics(analytics.all(), Date.now()),
+    /** 记录条数（判「这一步有没有被采集」） */
+    analyticsCount: () => analytics.all().length,
+    /** 最近若干条事件的「事件名 + 相对开局的毫秒」—— 断言采集顺序用 */
+    analyticsRecent: (n = 10) => {
+      const all = analytics.all();
+      return all.slice(-n).map((r) => ({ name: r.name, ts: r.ts }));
+    },
+    /** 与面板「导出 CSV」按钮产出的内容完全一致 */
+    analyticsCsv: () => toCsv(analytics.all(), Date.now()),
+    /** 与面板「导出 JSON」按钮产出的内容完全一致 */
+    analyticsJson: () =>
+      buildExport(
+        [...analytics.all()],
+        { participant: 'debug', exportedAt: new Date().toISOString(), appVersion: '0.1.0' },
+        Date.now(),
+      ),
+    /** 清空并重落零点，等价于面板上的「清空数据」 */
+    analyticsClear: () => {
+      analytics.clear();
+      bus.emit('session:start', {
+        at: Date.now(),
+        firstVisit: false,
+        viewport: { w: window.innerWidth, h: window.innerHeight },
+      });
+      return analytics.all().length;
+    },
+    /**
+     * 开合指标面板（F10 的等价入口）。
+     * 用 SceneManager.start 而非 ScenePlugin.launch —— 这里是模块作用域，
+     * 手里只有 game.scene（管理器），没有某个场景的 this.scene。
+     * 二者最终走的是同一个 start，效果一致。
+     */
+    metricsPanel: (open: boolean) => {
+      // 两个方向都先问一句「现在是什么状态」再动手。
+      // 直接对**从未启动过**的场景调 stop 会把它的内部状态弄坏，
+      // 之后再 start 出来的场景，文字纹理是空的（setText 时 frame.data 为 null），
+      // 表现为面板打开着、却整片是初始占位符 —— 这个坑在调试脚本里踩过一次。
+      if (open) {
+        if (!game.scene.isActive('MetricsScene')) game.scene.start('MetricsScene');
+      } else if (game.scene.isActive('MetricsScene')) {
+        game.scene.stop('MetricsScene');
+      }
+      return game.scene.isActive('MetricsScene');
+    },
+    /**
+     * FarmScene 的输入开关。
+     * 用来验证模态面板真的把下层冻住了 —— 冻不住的话，主持人在面板上点一下
+     * 就会在底下的地里留下一串真实埋点，而这种事在数据里看不出来。
+     */
+    inputEnabled: () => {
+      const scene = game.scene.getScene('FarmScene') as unknown as { input: { enabled: boolean } };
+      return scene.input.enabled;
+    },
   },
 };

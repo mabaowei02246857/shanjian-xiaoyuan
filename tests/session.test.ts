@@ -215,6 +215,36 @@ describe('restartGame —— 顺序正确性（本次修复的 bug）', () => {
     expect(names).not.toContain('plot:stateChanged');
   });
 
+  it('重开后重落一次会话零点（清空的数据需要一个新起点）', () => {
+    const w = makeWorld();
+    startNewGame(w.world);
+    w.analytics.clear();
+
+    restartGame(w.world);
+
+    const starts = w.analytics.all().filter((r) => r.name === 'session:start');
+    expect(starts).toHaveLength(1);
+  });
+
+  it('刷新页面（已有数据）不重落零点，否则刷新前的行为会被排除在统计外', () => {
+    const w = makeWorld();
+    loadOrStartNew(w.world);
+    w.farm.act(0, 0);
+
+    // 模拟刷新：同一个存储、同一个埋点实例，只是再走一次开局编排
+    loadOrStartNew(w.world);
+
+    const starts = w.analytics.all().filter((r) => r.name === 'session:start');
+    expect(starts).toHaveLength(1);
+  });
+
+  it('存储里还没有数据时，进入游戏会落一次零点', () => {
+    const w = makeWorld();
+    expect(w.analytics.size).toBe(0);
+    loadOrStartNew(w.world);
+    expect(w.analytics.countOf('session:start')).toBe(1);
+  });
+
   it('重开后 game:restarted 只广播一次', () => {
     const w = makeWorld();
     startNewGame(w.world);

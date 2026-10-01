@@ -363,6 +363,10 @@ export class FarmScene extends Phaser.Scene {
       // 对话开合：同理。否则对话框底下的地块仍会响应点击
       bus.on('dialogue:opened', () => this.setFarmInputEnabled(false)),
       bus.on('dialogue:closed', () => this.setFarmInputEnabled(true)),
+      // 指标面板开合（5.6）：同理。主持人点面板时会顺带点到地块，
+      // 那一下就变成一条真实的埋点 —— 测试数据里混进主持人自己的操作
+      bus.on('metrics:opened', () => this.setFarmInputEnabled(false)),
+      bus.on('metrics:closed', () => this.setFarmInputEnabled(true)),
       // 清档重开：整块地图回到初始状态，需要整体重绘
       bus.on('game:restarted', () => {
         // 角色回到出生点（自己屋里）—— startNewGame 已重置 playerPos

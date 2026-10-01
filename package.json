@@ -15,7 +15,8 @@
     "typecheck": "tsc --noEmit",
     "test": "vitest run",
     "test:watch": "vitest",
-    "test:e2e": "node scripts/smoke.mjs"
+    "test:e2e": "node scripts/smoke.mjs",
+    "analyze": "node scripts/analyze-analytics.mjs"
   },
   "dependencies": {
     "phaser": "3.90.0"

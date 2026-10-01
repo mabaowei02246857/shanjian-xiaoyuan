@@ -187,11 +187,61 @@ export function saveNow(world: GameWorld): boolean {
 }
 
 /**
- * 读档；没有可用存档则开新局。
+ * 读档；没有可用存档则开新局，并广播一次 `session:start`。
+ *
+ * 为什么要包一层：会话起点的广播必须在**开局状态全部就位之后**。
+ * 若放在重启流程的开头，埋点里那条 session:start 会早于农田重置，
+ * 与 `save:cleared` 曾经踩过的坑是同一类 —— 收到通知的一方读到的还是旧世界。
+ * 这里等内层全部返回再发，零点与状态天然对齐。
  *
  * @returns 'loaded' 表示这次是接着上次玩，'new' 表示是新开的一局
  */
 export function loadOrStartNew(world: GameWorld): 'loaded' | 'new' {
+  // 「有没有行为数据」必须在开局**之前**问。
+  // startNewGame 本身就会触发一批系统广播（货币重置、背包清空……），
+  // 等到之后再问，答案永远是「有数据」，零点就再也不会落了。
+  const freshMachine = world.analytics.size === 0;
+
+  const mode = loadOrStartNewInner(world);
+
+  // 只在「本机还没有任何行为数据」时落零点。
+  //
+  // 为什么要加这个条件：刷新页面时 loadOrStartNew 会被再调一次，
+  // 若无条件广播，零点就跟着往后挪到刷新那一刻，
+  // 于是**刷新前那一整段行为会被排除在统计之外** —— 完成率掉回 0、
+  // 首次播种耗时变 null，而画面上一切正常，看不出哪里出了错。
+  // 中途刷新是同一场会话的继续，不是新会话的开始。
+  //
+  // 真正的「新会话」有两个明确的起点：首次进入（存储里还什么都没有），
+  // 以及清档重开 / 面板上的「清空数据」——它们都会显式广播。
+  if (freshMachine) emitSessionStart(world.bus, mode === 'new');
+  return mode;
+}
+
+/**
+ * 广播一次会话起点。
+ *
+ * 不写成 loadOrStartNew 的内联代码，是因为它有第二个调用方：
+ * 指标面板上的「清空数据」—— 主持人换被试之前清干净之后，
+ * 新被试的零点必须重新落一次，否则他的「首次播种耗时」会从
+ * 上一位被试的开局算起，凭空多出几分钟。
+ */
+export function emitSessionStart(bus: EventBus, firstVisit: boolean): void {
+  bus.emit('session:start', { at: Date.now(), firstVisit, viewport: readViewport() });
+}
+
+/** 视口尺寸。Node 环境下 innerWidth 不存在，返回 0 而不是 NaN */
+function readViewport(): { w: number; h: number } {
+  const w = (globalThis as { innerWidth?: unknown }).innerWidth;
+  const h = (globalThis as { innerHeight?: unknown }).innerHeight;
+  return {
+    w: typeof w === 'number' && Number.isFinite(w) ? w : 0,
+    h: typeof h === 'number' && Number.isFinite(h) ? h : 0,
+  };
+}
+
+/** 真正的读档 / 开局逻辑 */
+function loadOrStartNewInner(world: GameWorld): 'loaded' | 'new' {
   const data = world.save.load();
   if (!data) {
     startNewGame(world);
@@ -296,8 +346,14 @@ export function advanceOneDay(world: GameWorld): { ok: boolean; day: number } {
  */
 export function restartGame(world: GameWorld): void {
   world.save.clear();
+  // 埋点一并清空：清档重开在可用性测试里的实际用途就是「换下一位被试」，
+  // 两轮数据混在一个文件里会让 D3 数据集直接作废。
   world.analytics.clear();
   startNewGame(world);
   saveNow(world);
   world.bus.emit('game:restarted', { day: world.time.currentDay });
+  // 清空之后必须重落一次零点：此时记录已经被删干净，
+  // loadOrStartNew 的「数据为空才落零点」这条规则在这里不会被触发
+  // （重置过程本身又产生了一批系统事件），所以这里显式补一次。
+  emitSessionStart(world.bus, true);
 }

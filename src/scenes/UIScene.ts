@@ -724,6 +724,10 @@ export class UIScene extends Phaser.Scene {
     kb.on('keydown-E', () => this.toggleShop());
     // C 打开制造面板（需求 13）
     kb.on('keydown-C', () => this.toggleCraftPanel());
+    // F10 开合埋点指标面板（流程表 5.6）。
+    // 刻意不做成工具栏按钮：面板是给主持人看的仪表盘，出现在被试的界面上
+    // 不只是干扰，还会直接泄露四张任务卡的内容 —— 任务三的测试就废了
+    kb.on('keydown-F10', () => this.toggleMetrics());
 
     // 数字键 1–5 切换农具 —— 与工具条上的角标一一对应。
     // 用通用 keydown 判 event.key，而不是 keydown-ONE 这类派生事件名：
@@ -744,6 +748,16 @@ export class UIScene extends Phaser.Scene {
   private toggleShop(): void {
     if (this.scene.isActive('ShopScene')) this.scene.stop('ShopScene');
     else this.scene.launch('ShopScene');
+  }
+
+  /**
+   * 开合埋点指标面板。与 toggleShop 同一套写法 ——
+   * 「面板开着」这件事以场景自身是否活跃为准，界面上不另存一份状态，
+   * 免得出现「按钮说开着、面板其实已经关了」这类不一致。
+   */
+  private toggleMetrics(): void {
+    if (this.scene.isActive('MetricsScene')) this.scene.stop('MetricsScene');
+    else this.scene.launch('MetricsScene');
   }
 
   /**

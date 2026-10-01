@@ -581,6 +581,111 @@ async function main() {
   const analyticsRaw = await evaluate(client, `localStorage.getItem('sjy.analytics.v1')`);
   check('埋点已写入本地存储（第 2 周闸门 M2 第三项）', typeof analyticsRaw === 'string' && analyticsRaw.length > 2, `${analyticsRaw ? JSON.parse(analyticsRaw).length : 0} 条记录`);
 
+  // ---- 场景 9：埋点指标面板（流程表 5.6）----
+  //
+  // 面板上的数字全部来自系统层的纯函数 computeMetrics，
+  // 因此这里断言的是「口径对不对」，而不是「屏幕上画得对不对」——
+  // 后者要靠截图，前者才是这个功能真正的验收对象。
+  console.log('\n[9] 埋点指标面板（完成率 / 耗时 / 操作次数）');
+
+  // 上一节刚清档重开：埋点被清空、零点已重落，现在是一局干干净净的新会话。
+  // 正好用它验证「面板上的数字是不是如实反映了刚刚发生的事」——
+  // 现播一颗种，任务一应当立刻从未完成翻成已完成。
+  const sessionStartCount = await evaluate(
+    client,
+    `window.__SJY__.debug.analyticsRecent(50).filter(r => r.name === 'session:start').length`,
+  );
+  check('清档重开后重落零点，且只落一次', sessionStartCount === 1, `session:start × ${sessionStartCount}`);
+
+  await evaluate(client, `window.__SJY__.debug.teleport(1, 1)`);
+  await sleep(400);
+  await useTool('hoe');
+  await clickCanvas(client, t2, cellX(P[0]), cellY(P[1]));
+  await useTool('pouch');
+  await clickCanvas(client, t2, cellX(P[0]), cellY(P[1]));
+  await sleep(400);
+
+  const opened = await evaluate(client, `window.__SJY__.debug.metricsPanel(true)`);
+  await sleep(400);
+  check('指标面板可以打开', opened === true, `isActive=${opened}`);
+
+  const frozen = await evaluate(client, `window.__SJY__.debug.inputEnabled()`);
+  check(
+    '面板打开时下层场景输入被冻结（主持人点击不会污染正在采集的数据）',
+    frozen === false,
+    `FarmScene.input.enabled=${frozen}`,
+  );
+
+  const m = await evaluate(client, `window.__SJY__.debug.metrics()`);
+  check(
+    '指标结构完整（四张任务卡齐备）',
+    !!m && Array.isArray(m.tasks) && m.tasks.length === 4,
+    m ? `任务 ${m.tasks.length} 张 · 记录 ${m.total} 条` : '探针未返回',
+  );
+  check(
+    '完成率实时反映达成情况（本轮已播种 → 任务一成立）',
+    !!m && m.tasks[0]?.done === true && m.doneCount >= 1,
+    m ? `已完成 ${m.doneCount}/4（${(m.completionRate * 100).toFixed(0)}%）` : '—',
+  );
+  check(
+    '首次播种耗时为正数（H1 的核心指标取得到数）',
+    !!m && typeof m.firstPlantMs === 'number' && m.firstPlantMs > 0,
+    m ? `${m.firstPlantMs} ms` : '—',
+  );
+  check(
+    '操作步数只数玩家动作，不数派生状态',
+    !!m && m.steps > 0 && m.steps < m.total && m.tasks.reduce((n, x) => n + x.steps, 0) === m.steps,
+    m ? `步数 ${m.steps} / 记录 ${m.total}（操作 ${m.byCategory.action} · 状态 ${m.byCategory.state}）` : '—',
+  );
+
+  // 只验探针是不够的：探针读的是系统层的纯函数，跟「面板有没有画出来」无关。
+  // 这两条是补上来的 —— 曾有一版面板因为 Phaser 场景状态被弄坏而整片空白，
+  // 而当时所有基于探针的断言都是绿的。
+  const panelTexts = JSON.parse(await evaluate(client, `JSON.stringify(window.__SJY__.debug.texts())`))
+    .filter((x) => x.scene === 'MetricsScene')
+    .map((x) => x.t);
+  const placeholders = panelTexts.filter((t) => t === '—').length;
+  check(
+    '面板真的把指标画出来了（不是只剩占位符）',
+    panelTexts.some((t) => t.includes('任务')) && panelTexts.some((t) => t.startsWith('已完成') || t === '未完成'),
+    `${panelTexts.length} 条文字`,
+  );
+  check('四张 KPI 卡都已刷新（不再全是占位符）', placeholders < 4, `占位符 ${placeholders} 个 / 4`);
+
+  const csv = await evaluate(client, `window.__SJY__.debug.analyticsCsv()`);
+  const csvLines = typeof csv === 'string' ? csv.split('\r\n').filter((l) => l.length > 0) : [];
+  check(
+    '导出 CSV 的行数与记录数一致',
+    typeof csv === 'string' && csv.startsWith('seq,ts,') && csvLines.length === m.total + 1,
+    `${csvLines.length} 行（含表头），记录 ${m.total} 条`,
+  );
+
+  const json = await evaluate(client, `window.__SJY__.debug.analyticsJson()`);
+  let parsedJson = null;
+  try {
+    parsedJson = JSON.parse(json);
+  } catch {
+    parsedJson = null;
+  }
+  check(
+    '导出 JSON 可解析且带元信息（可追溯到被试与版本）',
+    !!parsedJson?.meta?.appVersion && Array.isArray(parsedJson.records),
+    parsedJson ? `version=${parsedJson.meta.appVersion} · ${parsedJson.meta.recordCount} 条` : '解析失败',
+  );
+
+  const cleared = await evaluate(client, `window.__SJY__.debug.analyticsClear()`);
+  const afterClear = await evaluate(client, `window.__SJY__.debug.metrics()`);
+  check(
+    '「清空数据」清干净并重落零点（换被试前的准备动作）',
+    cleared === 1 && afterClear.total === 1 && afterClear.steps === 0,
+    `剩余 ${afterClear.total} 条（应为 session:start 一条）`,
+  );
+
+  await evaluate(client, `window.__SJY__.debug.metricsPanel(false)`);
+  await sleep(300);
+  const restored = await evaluate(client, `window.__SJY__.debug.inputEnabled()`);
+  check('关掉面板后下层输入恢复（否则角色再也走不动）', restored === true, `FarmScene.input.enabled=${restored}`);
+
   await saveShot(client, 'final');
   client.ws.close();
 

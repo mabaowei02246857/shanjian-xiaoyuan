@@ -86,6 +86,16 @@ describe('分层约束', () => {
     }
   });
 
+  it('指标换算所在的文件里不自己取时钟（必须可复现）', () => {
+    // 与作物生长同一条纪律：computeMetrics 的 now 必须由调用方传入。
+    // 一旦这里出现 Date.now()，同一份数据在不同时刻会算出不同的耗时，
+    // 「实时指标」变成一个测不了的东西 —— 面板与报告也就失去了可比性。
+    const metrics = FILES.find((f) => f.rel === 'systems/metricsSystem.ts');
+    expect(metrics).toBeDefined();
+    expect(/Date\.now/.test(metrics!.text), 'metricsSystem 不应自己读时钟').toBe(false);
+    expect(/Math\.random/.test(metrics!.text), 'metricsSystem 不应使用随机数').toBe(false);
+  });
+
   it('作物生长纯函数所在的文件里没有随机数', () => {
     const cropSystem = FILES.find((f) => f.rel === 'systems/cropSystem.ts');
     expect(cropSystem).toBeDefined();
@@ -130,10 +140,28 @@ describe('六系统模块（流程表 2.2）', () => {
 });
 
 describe('埋点约束（约束三）', () => {
-  it('玩法代码（系统层与场景层）里不出现 analytics 调用', () => {
+  it('玩法代码里不出现 analytics 调用（例外只有装配层、埋点自身与指标面板）', () => {
     // 允许清单只有两处装配代码：context.ts 负责挂载埋点，session.ts 负责在存/清档时
     // 调用 flush 把记录落盘。二者都是生命周期操作，不是玩法埋点。
-    const allowed = new Set(['systems/analyticsSystem.ts', 'context.ts', 'session.ts']);
+    //
+    // 5.6 追加第三处：scenes/MetricsScene.ts。这条规则的目的是「采集行为不侵入玩法」，
+    // 而指标面板是**已采集数据的读取方**——它是埋点系统的界面，不是玩法代码。
+    // 它既不是玩法场景，也不参与任何游戏规则；把它的读/清空调用挡在门外，
+    // 只会逼出一个没有意义的转发层。
+    // 5.6 追加的第三、四处：
+    //   scenes/MetricsScene.ts —— 指标面板是**已采集数据的读取方**，
+    //     它是埋点系统的界面而非玩法代码，既不含游戏规则也不参与任何判定；
+    //   main.ts —— 入口/装配模块，场景数组、布局钩子与调试探针都在这里。
+    //     它调的 analytics 只出现在 __SJY__.debug 下（给端到端测试读的只读探针），
+    //     与同一处已经在调的 farm.plotAt / inventory.countOf 是同一类东西。
+    // 玩法场景（FarmScene / UIScene / ShopScene …）与系统层仍然一律不得触碰 analytics。
+    const allowed = new Set([
+      'systems/analyticsSystem.ts',
+      'context.ts',
+      'session.ts',
+      'scenes/MetricsScene.ts',
+      'main.ts',
+    ]);
     const offenders = FILES.filter((f) => {
       if (allowed.has(f.rel)) return false;
       // 匹配 analytics.xxx( 形式的调用
