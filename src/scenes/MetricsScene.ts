@@ -6,7 +6,7 @@ import { FONT_FAMILY, VIEW_HEIGHT, VIEW_WIDTH } from '../config';
 import { CATEGORY_LABELS } from '../data/analyticsSpec';
 import { emitSessionStart } from '../session';
 import { buildExport, computeMetrics, formatDuration, toCsv, type SessionMetrics } from '../systems/metricsSystem';
-import { addText, applyRenderScale } from './renderScale';
+import { addText, applyModalScale } from './renderScale';
 
 /**
  * 埋点指标面板 —— 流程表 5.6。
@@ -116,11 +116,14 @@ export class MetricsScene extends Phaser.Scene {
   }
 
   create(): void {
-    applyRenderScale(this);
+    applyModalScale(this);
     this.scene.bringToTop();
 
     // 遮罩兼点击吞噬层：面板之外的点击不该落到下层
-    const mask = this.add.rectangle(0, 0, VIEW_WIDTH, VIEW_HEIGHT, 0x000000, 0.6).setOrigin(0, 0);
+    // 遮罩做宽：相机被 applyModalScale 整体右移过，只盖 0..960 会在宽屏上露出左边一条
+    const mask = this.add
+      .rectangle(-VIEW_WIDTH, 0, VIEW_WIDTH * 3, VIEW_HEIGHT, 0x000000, 0.6)
+      .setOrigin(0, 0);
     mask.setInteractive();
     // 点遮罩即关闭，与大多数仪表盘同构；也给「F10 忘了」留一条退路
     mask.on('pointerdown', () => this.close());

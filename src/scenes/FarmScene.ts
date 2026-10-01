@@ -6,10 +6,10 @@ import {
   GRID_ORIGIN_Y,
   TILE,
   TITLE_Y,
-  VIEW_HEIGHT,
-  VIEW_WIDTH,
   WORLD_HEIGHT,
+  WORLD_WIDTH,
 } from '../config';
+import { onViewportChange, viewportHeight, viewportWidth } from '../layout';
 import { advanceOneDay, economy, farm, hotbar, inventory, loadOrStartNew, saveNow, time } from '../context';
 import { CROP_BY_ID } from '../data/crops';
 import { BAIT_ID, FISH_ID } from '../data/items';
@@ -29,6 +29,13 @@ import {
   DOOR_YARD,
   FARM_TILE_X,
   FARM_TILE_Y,
+  COOP_RECT,
+  DOCK_RECT,
+  MARKET_RECT,
+  ORCHARD_RECT,
+  ORIGIN_X as FARM_ORIGIN_X,
+  WOODS_RECT,
+  WORKSHOP_RECT,
   NPC_SPOTS,
   RIVERBANK_RECT,
   ROOM_RECT,
@@ -67,7 +74,9 @@ import { addText, applyRenderScale } from './renderScale';
 // ---------------------------------------------------------------------------
 
 const GRID_W = farm.width * TILE;
-const ORIGIN_X = (VIEW_WIDTH - GRID_W) / 2;
+// 农田在世界里的位置由 worldMap 定义（不再随视口居中）—— 世界加宽后
+// 「视口居中」与「世界坐标」已经不是一回事，两者混用会让农田跟着窗口漂移
+const ORIGIN_X = FARM_ORIGIN_X;
 
 /**
  * 大地图的分区（世界格坐标，一格 = TILE 像素）。
@@ -302,6 +311,7 @@ export class FarmScene extends Phaser.Scene {
     this.createRoom();
     this.createVillage();
     this.createRiver();
+    this.createEastAreas();
     this.createGrid();
     this.createDebris();
     this.createNpcs();
@@ -317,8 +327,19 @@ export class FarmScene extends Phaser.Scene {
     // 大地图：相机限定在世界范围内、每帧手动跟随角色（见 followPlayer）。
     // 不用 Phaser 的 startFollow —— 它的 lerp 中间值会越界且单位含混
     // （camera.width 是画布宽而非视野宽），表现为「画面正常但点击整体偏移」。
-    this.cameras.main.setBounds(0, 0, VIEW_WIDTH, WORLD_HEIGHT);
+    // 相机可滚动的范围 = 整个世界。世界比视口大，因此两个方向都能滚
+    this.cameras.main.setBounds(0, 0, WORLD_WIDTH, WORLD_HEIGHT);
     this.snapCamera();
+
+    // 窗口尺寸变了要重算相机缩放 —— 漏掉这一步的话，拉伸窗口之后
+    // 世界会按旧缩放渲染，屏幕上多出来的那一块露的是背景色
+    this.unsubscribers.push(
+      onViewportChange(() => {
+        applyRenderScale(this);
+        this.cameras.main.setBounds(0, 0, WORLD_WIDTH, WORLD_HEIGHT);
+        this.snapCamera();
+      }),
+    );
 
     // UIScene 与主场景并行运行，使 HUD 不随摄像机滚动（立项文档 5.2）
     this.scene.launch('UIScene');
@@ -513,9 +534,11 @@ export class FarmScene extends Phaser.Scene {
 
       const rect = canvas.getBoundingClientRect();
       if (rect.width === 0 || rect.height === 0) return;
-      // 屏幕 → 设计坐标（设计空间铺满整个 canvas）
-      const dx = ((e.clientX - rect.left) / rect.width) * VIEW_WIDTH;
-      const dy = ((e.clientY - rect.top) / rect.height) * VIEW_HEIGHT;
+      // 屏幕 → 设计坐标（设计空间铺满整个 canvas）。
+      // 可视宽度随窗口走，必须问 layout 要 —— 写死 960 的话，
+      // 在 16:9 的屏幕上点击会按 3:2 折算，越靠右偏得越多
+      const dx = ((e.clientX - rect.left) / rect.width) * viewportWidth();
+      const dy = ((e.clientY - rect.top) / rect.height) * viewportHeight();
       // 设计坐标 → 世界坐标 → 格
       const view = this.cameras.main.worldView;
       const gx = Math.floor((view.x + dx) / TILE);
@@ -642,8 +665,10 @@ export class FarmScene extends Phaser.Scene {
    */
   private createGround(): void {
     const grassKey = makeGrassTexture(this);
+    // 满铺整个世界（WORLD_WIDTH × WORLD_HEIGHT）—— 加宽之后东侧的新地
+    // 也是同一片草地，不能只在原来那 960 宽里铺，否则往东走会露出背景色
     const grass = this.add
-      .tileSprite(VIEW_WIDTH / 2, WORLD_HEIGHT / 2, VIEW_WIDTH, WORLD_HEIGHT, grassKey)
+      .tileSprite(WORLD_WIDTH / 2, WORLD_HEIGHT / 2, WORLD_WIDTH, WORLD_HEIGHT, grassKey)
       .setDepth(DEPTH_SCENERY - 1);
     // 草地随节气轻微染黄（tint 乘法，夏绿→秋黄），与节气色温同向
     grass.setTint(TREE_TINTS[time.currentSeasonIndex]);
@@ -767,8 +792,9 @@ export class FarmScene extends Phaser.Scene {
     const waterKey = makeWaterTexture(this);
 
     // 河面：只铺水域（行 50 起）—— 岸上保持草地，否则整个区域看起来都是河
+    // 河面横贯整个世界（加宽后东侧也要有水，否则渡口那一带会露出草地）
     this.add
-      .tileSprite(VIEW_WIDTH / 2, (2400 + WORLD_HEIGHT) / 2, VIEW_WIDTH, WORLD_HEIGHT - 2400, waterKey)
+      .tileSprite(WORLD_WIDTH / 2, (2400 + WORLD_HEIGHT) / 2, WORLD_WIDTH, WORLD_HEIGHT - 2400, waterKey)
       .setDepth(DEPTH_SCENERY);
 
     // 岸线：一圈浅色沙石描出「这里可以站」
@@ -790,6 +816,126 @@ export class FarmScene extends Phaser.Scene {
     this.unsubscribers.push(
       bus.on('waterwheel:repaired', () => this.placeWaterwheel()),
     );
+  }
+
+  /**
+   * 世界东侧的新地块（2026-10-01 加宽世界时新增）。
+   *
+   * 加宽地图如果只是把草地拉长，玩家走过去看到的还是一片空 ——
+   * 「更大的地图」必须配上「多出来的地方有什么」。这里按《游戏设定》
+   * 第六章的分区把它们画出来：
+   *
+   *   院子东 → 果园（东侧的第一条长期收益线）· 鸡舍 · 晒场作坊
+   *   村  东 → 林间（采集/觅食）· 集市
+   *   河  东 → 渡口（第二条钓鱼位，走远路换更好的鱼）
+   *
+   * 全部落在 worldMap 已声明为可走的区域内（worldMap.test.ts 有断言守着），
+   * 因此「看得见」必然等于「走得到」。
+   */
+  private createEastAreas(): void {
+    const g = this.add.graphics().setDepth(DEPTH_SCENERY);
+    const keys = makeSceneryTextures(this);
+
+    // ---- 院子东：果园 ----
+    // 果树按行列排布，避开农田网格的右侧留白，玩家仍可走到树间
+    for (let row = 0; row < 3; row += 1) {
+      for (let col = 0; col < 3; col += 1) {
+        const x = (ORCHARD_RECT.x1 + 1 + col * 3 + 0.5) * TILE;
+        const y = (ORCHARD_RECT.y1 + 1 + row * 3 + 1) * TILE;
+        this.add.image(x, y, keys.tree).setOrigin(0.5, 1).setScale(0.85).setDepth(DEPTH_SCENERY);
+      }
+    }
+    addText(this, (ORCHARD_RECT.x1 + 0.5) * TILE, ORCHARD_RECT.y1 * TILE + 2, '果园', {
+      fontFamily: FONT_FAMILY,
+      fontSize: '12px',
+      color: '#3d2f18',
+    }).setDepth(DEPTH_SCENERY + 1);
+
+    // ---- 院子东：鸡舍与晒场 ----
+    const coopX = (COOP_RECT.x1 + 1) * TILE;
+    const coopY = (COOP_RECT.y2 + 1) * TILE;
+    this.add
+      .image(coopX, coopY, makeHouseVariant(this, 'coop', 0xb08a5a, 0x8a6a42, 0xe8ddc4))
+      .setOrigin(0.5, 1)
+      .setScale(0.62)
+      .setDepth(DEPTH_SCENERY);
+    addText(this, coopX, coopY + 4, '鸡舍', {
+      fontFamily: FONT_FAMILY,
+      fontSize: '12px',
+      color: '#3d2f18',
+    }).setOrigin(0.5, 0).setDepth(DEPTH_SCENERY + 1);
+
+    // 晒场：一片压实的浅色地面，日后放加工台
+    g.fillStyle(0xd8c79a, 0.55);
+    g.fillRect(
+      WORKSHOP_RECT.x1 * TILE,
+      WORKSHOP_RECT.y1 * TILE,
+      (WORKSHOP_RECT.x2 - WORKSHOP_RECT.x1 + 1) * TILE,
+      (WORKSHOP_RECT.y2 - WORKSHOP_RECT.y1 + 1) * TILE,
+    );
+    addText(this, (WORKSHOP_RECT.x1 + 0.5) * TILE, WORKSHOP_RECT.y1 * TILE + 4, '晒场', {
+      fontFamily: FONT_FAMILY,
+      fontSize: '12px',
+      color: '#5b4326',
+    }).setDepth(DEPTH_SCENERY + 1);
+
+    // ---- 村东：林间（采集地）----
+    // 密一点的树丛，与「可以进去捡东西的地方」在视觉上区分开
+    for (let i = 0; i < 34; i += 1) {
+      const gx = WOODS_RECT.x1 + 1 + ((i * 7) % (WOODS_RECT.x2 - WOODS_RECT.x1 - 1));
+      const gy = WOODS_RECT.y1 + 1 + ((i * 5) % (WOODS_RECT.y2 - WOODS_RECT.y1 - 1));
+      // 让出一条南北向的走道，避免把林子画成一堵墙
+      if (gx === WOODS_RECT.x1 + 5 || gy === WOODS_RECT.y1 + 6) continue;
+      this.add
+        .image((gx + 0.5) * TILE, (gy + 1) * TILE, keys.tree)
+        .setOrigin(0.5, 1)
+        .setScale(0.8)
+        .setDepth(DEPTH_SCENERY);
+    }
+    this.makeSign(WOODS_RECT.x1 + 1, WOODS_RECT.y1 - 1, '林间 · 拾取');
+
+    // ---- 村东：集市 ----
+    g.fillStyle(0xb8a06a, 0.6);
+    g.fillRect(
+      MARKET_RECT.x1 * TILE,
+      MARKET_RECT.y1 * TILE,
+      (MARKET_RECT.x2 - MARKET_RECT.x1 + 1) * TILE,
+      (MARKET_RECT.y2 - MARKET_RECT.y1 + 1) * TILE,
+    );
+    // 三顶摊位伞棚：靠颜色区分（与货郎摊的区分方式一致）
+    const stalls: Array<[number, number]> = [
+      [MARKET_RECT.x1 + 2, 0xa45252],
+      [MARKET_RECT.x1 + 6, 0x4e6b58],
+      [MARKET_RECT.x1 + 10, 0x8d5a3e],
+    ];
+    for (const [gx, color] of stalls) {
+      const x = (gx + 0.5) * TILE;
+      const y = (MARKET_RECT.y1 + 0.5) * TILE;
+      g.fillStyle(color, 0.95);
+      g.fillTriangle(x - 20, y + 4, x + 20, y + 4, x, y - 16);
+      g.fillStyle(0x6b5a3a, 1);
+      g.fillRect(x - 1, y + 4, 3, 12);
+    }
+    addText(this, (MARKET_RECT.x1 + 0.5) * TILE, (MARKET_RECT.y1 - 1) * TILE + 4, '集市', {
+      fontFamily: FONT_FAMILY,
+      fontSize: '12px',
+      color: '#3d2f18',
+    }).setDepth(DEPTH_SCENERY + 1);
+
+    // ---- 河东：渡口 ----
+    const dockY = DOCK_RECT.y2 * TILE;
+    g.fillStyle(0x8a6a45, 0.95);
+    g.fillRect(DOCK_RECT.x1 * TILE, dockY, (DOCK_RECT.x2 - DOCK_RECT.x1 + 1) * TILE, 18);
+    g.lineStyle(1, 0x6b5238, 0.9);
+    for (let x = DOCK_RECT.x1 * TILE; x <= (DOCK_RECT.x2 + 1) * TILE; x += 24) {
+      g.lineBetween(x, dockY, x, dockY + 18);
+    }
+    addText(this, (DOCK_RECT.x1 + 0.5) * TILE, dockY - 16, '渡口', {
+      fontFamily: FONT_FAMILY,
+      fontSize: '12px',
+      color: '#2f4a5c',
+    }).setDepth(DEPTH_SCENERY + 1);
+    this.makeSign(DOCK_RECT.x1, DOCK_RECT.y1, '回村里');
   }
 
   /** 摆出水车并让它转起来（幂等：已摆过就不再摆） */
@@ -829,8 +975,8 @@ export class FarmScene extends Phaser.Scene {
     const toWorld = (e: MouseEvent): { x: number; y: number } | null => {
       const rect = canvas.getBoundingClientRect();
       if (rect.width === 0 || rect.height === 0) return null;
-      const dx = ((e.clientX - rect.left) / rect.width) * VIEW_WIDTH;
-      const dy = ((e.clientY - rect.top) / rect.height) * VIEW_HEIGHT;
+      const dx = ((e.clientX - rect.left) / rect.width) * viewportWidth();
+      const dy = ((e.clientY - rect.top) / rect.height) * viewportHeight();
       const view = this.cameras.main.worldView;
       return { x: view.x + dx, y: view.y + dy };
     };
@@ -1109,9 +1255,11 @@ export class FarmScene extends Phaser.Scene {
       .image(58, bottom, keys.tree)
       .setOrigin(0.5, 1)
       .setDepth(DEPTH_SCENERY);
-    // 我的家：院子顶部中央（用户要求），略缩小以嵌进标题与农田之间的横带
+    // 我的家：农田正上方居中（用户要求），略缩小以嵌进标题与农田之间的横带。
+    // 锚点跟着**农田**而不是视口 —— 世界加宽后视口中心与农田中心不再重合，
+    // 用视口中心的话房子会飘到农田左边去，门垫也就对不上了
     this.add
-      .image(VIEW_WIDTH / 2, GRID_ORIGIN_Y + 22, keys.house)
+      .image(ORIGIN_X + GRID_W / 2, GRID_ORIGIN_Y + 22, keys.house)
       .setOrigin(0.5, 1)
       .setScale(0.72)
       .setDepth(DEPTH_SCENERY);
@@ -1862,8 +2010,10 @@ export class FarmScene extends Phaser.Scene {
    * 这样无论相机怎么滚动、坐标怎么换算，屏幕一定被盖满（不必推敲 zoom 的偏移）。
    */
   private createCurtain(): void {
+    // 取一个一定盖得住任何窗口的尺寸（视口上限按 4096 设计像素估），
+    // 每帧由 syncCurtain 把它挪到相机中心 —— 硬编码小尺寸在宽屏上会露边
     this.curtain = this.add
-      .rectangle(0, 0, VIEW_WIDTH * 4, VIEW_HEIGHT * 4, 0x000000, 0)
+      .rectangle(0, 0, 4096, 4096, 0x000000, 0)
       .setDepth(9999);
   }
 

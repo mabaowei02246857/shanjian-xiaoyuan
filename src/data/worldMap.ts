@@ -1,5 +1,5 @@
 import { FARM_COLS, FARM_ROWS } from '../systems/farmSystem';
-import { GRID_ORIGIN_Y, TILE, VIEW_HEIGHT, VIEW_WIDTH, WORLD_HEIGHT } from '../config';
+import { GRID_ORIGIN_Y, TILE, VIEW_HEIGHT, VIEW_WIDTH, WORLD_HEIGHT, WORLD_WIDTH } from '../config';
 
 /**
  * 世界地图的**唯一**定义处（区域矩形、门户、邻居站位、农田偏移）。
@@ -18,7 +18,15 @@ import { GRID_ORIGIN_Y, TILE, VIEW_HEIGHT, VIEW_WIDTH, WORLD_HEIGHT } from '../c
  * 本模块不依赖 Phaser。
  */
 
-/** 农田格 → 世界格的偏移（农田网格居中放置） */
+/**
+ * 农田格 → 世界格的偏移。
+ *
+ * ⚠️ 这里用的仍是 `VIEW_WIDTH`（960）而不是 `WORLD_WIDTH`：
+ * 它是**农田在原始 960 宽版面上的居中位置**，是一个已经冻结的世界坐标。
+ * 世界加宽是在东侧追加，农田原地不动 —— 一旦改成按 WORLD_WIDTH 居中，
+ * 农田、农舍、门垫、村口路牌全都会平移，而它们的坐标散落在三个文件里，
+ * 改一处漏一处就是「门垫和门对不上」这类极难排查的问题。
+ */
 export const GRID_W = FARM_COLS * TILE;
 export const ORIGIN_X = (VIEW_WIDTH - GRID_W) / 2;
 export const FARM_TILE_X = ORIGIN_X / TILE;
@@ -80,14 +88,37 @@ interface Rect {
  * 可走区域。边界都按**绘制出来的地面**标定（需求 14「可视即可达」）：
  * 草地画到哪里，玩家就该能走到哪里。
  */
-export const YARD_RECT: Rect = { x1: 2, y1: 3, x2: 28, y2: 19 };
+/*
+ * 区域边界**只往东扩**（2026-10-01 世界加宽）。
+ * 西部旧边界一格没动，因此所有既有坐标、门户、站位、单测断言全部继续成立。
+ */
+
+/** 院子（含东侧新开出的果园与鸡舍一带） */
+export const YARD_RECT: Rect = { x1: 2, y1: 3, x2: 48, y2: 19 };
+/** 屋内 —— 农舍内部，不随世界加宽而变化 */
 export const ROOM_RECT: Rect = { x1: 8, y1: 27, x2: 22, y2: 38 };
-export const VILLAGE_RECT: Rect = { x1: 3, y1: 44, x2: 27, y2: 61 };
-export const RIVERBANK_RECT: Rect = { x1: 3, y1: 65, x2: 27, y2: 74 };
+/** 邻居村（含东侧的林间与集市） */
+export const VILLAGE_RECT: Rect = { x1: 3, y1: 44, x2: 48, y2: 61 };
+/** 河岸（含东侧码头） */
+export const RIVERBANK_RECT: Rect = { x1: 3, y1: 65, x2: 48, y2: 74 };
 /** 屋门前走廊（门垫所在那行） */
 export const PORCH_RECT: Rect = { x1: 14, y1: 2, x2: 17, y2: 2 };
 /** 河面：不可走，但可点击钓鱼 */
-export const WATER_RECT: Rect = { x1: 5, y1: 75, x2: 25, y2: 80 };
+export const WATER_RECT: Rect = { x1: 5, y1: 75, x2: 48, y2: 80 };
+
+/**
+ * 世界东部新开的几块地（2026-10-01）。
+ *
+ * 它们不是新的可走区域 —— 都落在上面几个矩形之内，只是**在绘制与玩法上
+ * 有了名字**。取名字的用处是让「这块地是干什么的」在代码里可查，
+ * 而不是靠一堆 px 数字去猜。区域语义见《游戏设定》第六章。
+ */
+export const ORCHARD_RECT: Rect = { x1: 31, y1: 4, x2: 40, y2: 12 }; // 果园（院子东）
+export const COOP_RECT: Rect = { x1: 31, y1: 14, x2: 38, y2: 19 }; // 鸡舍外的空地
+export const WORKSHOP_RECT: Rect = { x1: 41, y1: 14, x2: 47, y2: 19 }; // 晒场 / 作坊
+export const WOODS_RECT: Rect = { x1: 30, y1: 45, x2: 44, y2: 58 }; // 林间采集地（村东）
+export const MARKET_RECT: Rect = { x1: 30, y1: 59, x2: 44, y2: 61 }; // 集市
+export const DOCK_RECT: Rect = { x1: 30, y1: 66, x2: 40, y2: 73 }; // 渡口（河岸东）
 
 const WALKABLE_RECTS: readonly Rect[] = [
   YARD_RECT,
@@ -108,7 +139,7 @@ export function isWalkableTile(x: number, y: number): boolean {
 
 /** 世界格范围（供测试断言「区域不越界」） */
 export const WORLD_TILES = {
-  cols: VIEW_WIDTH / TILE,
+  cols: WORLD_WIDTH / TILE,
   rows: WORLD_HEIGHT / TILE,
 };
 
@@ -138,5 +169,8 @@ export const FARM_PIXEL_RECT = {
   h: FARM_ROWS * TILE,
 };
 
-/** 世界视口（相机可视范围的高度，供参考） */
+/** 世界尺寸（像素）。注意不是视口尺寸 —— 视口随窗口走，见 layout.ts */
+export const WORLD = { w: WORLD_WIDTH, h: WORLD_HEIGHT };
+
+/** @deprecated 用 WORLD 或 layout.ts 的 viewportWidth()/viewportHeight() */
 export const VIEW = { w: VIEW_WIDTH, h: VIEW_HEIGHT };

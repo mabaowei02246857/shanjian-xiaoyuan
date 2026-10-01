@@ -5,7 +5,7 @@ import { FONT_FAMILY, VIEW_HEIGHT, VIEW_WIDTH } from '../config';
 import { flags, inventory, relation } from '../context';
 import { NPCS } from '../data/npcs';
 import { judgeFestival } from '../systems/festivalSystem';
-import { addText, applyRenderScale } from './renderScale';
+import { addText, applyModalScale } from './renderScale';
 
 /**
  * 丰收宴结算 —— 秋分（第 40 日）后弹出的终局界面。
@@ -25,10 +25,13 @@ export class FestivalScene extends Phaser.Scene {
   }
 
   create(): void {
-    applyRenderScale(this);
+    applyModalScale(this);
 
     // 遮罩吞掉点击，结算时游戏应处于「读结局」状态
-    const mask = this.add.rectangle(0, 0, VIEW_WIDTH, VIEW_HEIGHT, 0x000000, 0.72).setOrigin(0, 0);
+    // 遮罩做宽：相机被 applyModalScale 整体右移过，只盖 0..960 会在宽屏上露出左边一条
+    const mask = this.add
+      .rectangle(-VIEW_WIDTH, 0, VIEW_WIDTH * 3, VIEW_HEIGHT, 0x000000, 0.72)
+      .setOrigin(0, 0);
     mask.setInteractive();
 
     const cx = VIEW_WIDTH / 2;

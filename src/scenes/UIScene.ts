@@ -1,8 +1,19 @@
 import Phaser from 'phaser';
 
 import { bus } from '../bus';
-import { FONT_FAMILY, GRID_ORIGIN_Y, HOTBAR_SLOT, HUD_BAR_HEIGHT, MESSAGE_Y, TILE, VIEW_WIDTH } from '../config';
-import { DOORS, NPC_SPOTS } from '../data/worldMap';
+import {
+  FONT_FAMILY,
+  GRID_ORIGIN_Y,
+  HOTBAR_SLOT,
+  HUD_BAR_HEIGHT,
+  MESSAGE_Y,
+  TILE,
+  VIEW_WIDTH,
+  WORLD_HEIGHT,
+  WORLD_WIDTH,
+} from '../config';
+import { onViewportChange, viewportWidth } from '../layout';
+import { DOORS, NPC_SPOTS, ORIGIN_X } from '../data/worldMap';
 import { playerPos } from '../session';
 import { audio, craft, economy, flags, hotbar, inventory, relation, restartGame, time, upgrades } from '../context';
 import { RECIPES } from '../data/recipes';
@@ -20,10 +31,10 @@ import type { TimeSpeedMinutes } from '../systems/timeSystem';
 import { makeToolTextures } from './art';
 import {
   BUTTON_W,
-  DAY_BUTTON_X,
-  RESTART_BUTTON_X,
-  SHOP_BUTTON_X,
   SLOT_CENTER_Y,
+  dayButtonX,
+  restartButtonX,
+  shopButtonX,
   slotCenterX,
 } from './bottomBarLayout';
 import { addText, applyRenderScale } from './renderScale';
@@ -54,9 +65,21 @@ const COLOR_PANEL_UI = 0x1a2417;
 
 /**
  * 小地图（需求 15）的屏幕位置与缩放。
- * 世界 960×2688 → 宽 64px 时 scale ≈ 0.0667，高约 179px；放在右上角顶栏之下。
+ *
+ * 世界 1600×2688 → 取宽 80px，scale = 80/1600 = 0.05，高 134px；放在右上角顶栏之下。
+ * 缩放必须按**世界宽度**算：以前按 960 算，那是旧世界宽度，
+ * 世界加宽后按旧值画出来的小地图只有西边三分之二，东侧新地全在地图外。
  */
-const MINIMAP = { x: VIEW_WIDTH - 76, y: 54, w: 64, h: 179, scale: 64 / VIEW_WIDTH };
+const MINIMAP_W = 80;
+const MINIMAP_SCALE = MINIMAP_W / WORLD_WIDTH;
+const MINIMAP = {
+  x: VIEW_WIDTH - 92,
+  y: 54,
+  w: MINIMAP_W,
+  // 高度由同一份缩放推出，世界再改宽度时这里自动跟上
+  h: Math.round(MINIMAP_SCALE * WORLD_HEIGHT),
+  scale: MINIMAP_SCALE,
+};
 
 /** 工具栏整体宽度与按钮位置统一由 bottomBarLayout 提供 —— 测试也从那里读，
  *  避免界面改了而测试还在按旧坐标点，静默失效。 */
@@ -106,6 +129,62 @@ export class UIScene extends Phaser.Scene {
 
   private unsubscribers: Array<() => void> = [];
 
+  /**
+   * 随视口宽度重排的锚点。
+   *
+   * 界面的**纵向**布局是固定的（视口高度恒为 640 设计像素），所以只有横向要adapt。
+   * 与其在 relayout 里逐个对象写死新坐标，不如记住「它原本在哪」和「它贴哪一边」：
+   *   right  → 与右边缘的距离保持不变（金额、种子数、小地图、右侧按钮）
+   *   center → 水平居中（提示条、底部工具栏整体）
+   * 重排时统一加同一个位移量，天然幂等 —— 反复缩放窗口也不会越跑越偏。
+   */
+  private anchors: Array<{ obj: { x: number }; x0: number; mode: 'right' | 'center' }> = [];
+
+  /** 需要跟着视口拉伸宽度的横条（顶栏底、当日进度条） */
+  private stretchy: Array<{ obj: Phaser.GameObjects.Rectangle; h: number }> = [];
+
+  /**
+   * 需要**重新求值**而不是简单平移的对象，例如底部工具栏。
+   *
+   * 为什么不能也走 anchor：`slotCenterX()` / `dayButtonX()` 内部已经按视口居中过了，
+   * 再套一层「居中平移」等于把位移算两遍 —— 按钮会整体向右多偏 delta/2。
+   * 症状是「地块点得中、按钮全都点不中」，因为地块在 FarmScene（不受影响）。
+   * 这类对象登记成「重算」而不是「平移」，位置永远等于布局函数的返回值。
+   */
+  private respace: Array<() => void> = [];
+
+  /** 把一个对象登记为「贴右边」或「水平居中」 */
+  private anchor<T extends { x: number }>(obj: T, mode: 'right' | 'center'): T {
+    this.anchors.push({ obj, x0: obj.x, mode });
+    return obj;
+  }
+
+  /** 登记一个「位置由布局函数重新算出」的对象 */
+  private respace1<T extends { x: number }>(obj: T, computeX: () => number): T {
+    this.respace.push(() => {
+      obj.x = computeX();
+    });
+    return obj;
+  }
+
+  /** 登记一个需要改宽度的横条 */
+  private stretch(obj: Phaser.GameObjects.Rectangle): Phaser.GameObjects.Rectangle {
+    this.stretchy.push({ obj, h: obj.height });
+    return obj;
+  }
+
+  /** 按当前视口宽度重排界面 */
+  private relayout(): void {
+    const delta = viewportWidth() - VIEW_WIDTH;
+    for (const a of this.anchors) {
+      a.obj.x = a.x0 + (a.mode === 'right' ? delta : delta / 2);
+    }
+    for (const s of this.stretchy) {
+      s.obj.setSize(viewportWidth(), s.h);
+    }
+    for (const fn of this.respace) fn();
+  }
+
   constructor() {
     super('UIScene');
   }
@@ -124,6 +203,10 @@ export class UIScene extends Phaser.Scene {
     this.createCraftPanel();
     this.createSpeedControl();
     this.bindShortcuts();
+
+    // 先按当前视口摆一次，再订阅后续变化
+    this.relayout();
+    this.unsubscribers.push(onViewportChange(() => this.relayout()));
 
     // 只订阅，不反向调用场景层 —— 层间通信全部经由事件总线
     this.unsubscribers.push(
@@ -208,9 +291,11 @@ export class UIScene extends Phaser.Scene {
 
     // 当日进度条：顶栏底部一条 2px 细线，填满即自动进入下一天
     const barY = HUD_BAR_HEIGHT - 1;
-    // 底槽（进度为空时可见的暗线），创建后无需再操作，故不存引用
-    this.add.rectangle(0, barY, VIEW_WIDTH, 2, 0x000000, 0.35).setOrigin(0, 0.5);
-    this.dayProgressBar = this.add.rectangle(0, barY, VIEW_WIDTH, 2, 0x8bc34a, 0.7).setOrigin(0, 0.5);
+    // 底槽（进度为空时可见的暗线）与前进度条都要横贯整个视口
+    this.stretch(this.add.rectangle(0, barY, VIEW_WIDTH, 2, 0x000000, 0.35).setOrigin(0, 0.5));
+    this.dayProgressBar = this.stretch(
+      this.add.rectangle(0, barY, VIEW_WIDTH, 2, 0x8bc34a, 0.7).setOrigin(0, 0.5),
+    );
   }
 
   /** 循环切换流速，并落到 UI 上 */
@@ -227,7 +312,7 @@ export class UIScene extends Phaser.Scene {
   }
 
   private createTopBar(): void {
-    this.add.rectangle(0, 0, VIEW_WIDTH, HUD_BAR_HEIGHT, BAR_BG, 0.9).setOrigin(0, 0);
+    this.stretch(this.add.rectangle(0, 0, VIEW_WIDTH, HUD_BAR_HEIGHT, BAR_BG, 0.9).setOrigin(0, 0));
 
     this.seasonText = addText(this, 20, 14, '', {
       fontFamily: FONT_FAMILY,
@@ -241,17 +326,23 @@ export class UIScene extends Phaser.Scene {
       color: '#9ccc9c',
     });
 
-    this.seedText = addText(this, VIEW_WIDTH - 132, 16, '', {
-      fontFamily: FONT_FAMILY,
-      fontSize: '14px',
-      color: '#b9d6b0',
-    }).setOrigin(1, 0);
+    this.seedText = this.anchor(
+      addText(this, VIEW_WIDTH - 132, 16, '', {
+        fontFamily: FONT_FAMILY,
+        fontSize: '14px',
+        color: '#b9d6b0',
+      }).setOrigin(1, 0),
+      'right',
+    );
 
-    this.moneyText = addText(this, VIEW_WIDTH - 20, 15, '', {
-      fontFamily: FONT_FAMILY,
-      fontSize: '16px',
-      color: '#ffd54f',
-    }).setOrigin(1, 0);
+    this.moneyText = this.anchor(
+      addText(this, VIEW_WIDTH - 20, 15, '', {
+        fontFamily: FONT_FAMILY,
+        fontSize: '16px',
+        color: '#ffd54f',
+      }).setOrigin(1, 0),
+      'right',
+    );
   }
 
   /**
@@ -287,13 +378,16 @@ export class UIScene extends Phaser.Scene {
   // -------------------------------------------------------------------------
 
   private createMessage(): void {
-    this.messageText = addText(this, VIEW_WIDTH / 2, MESSAGE_Y, '', {
-      fontFamily: FONT_FAMILY,
-      fontSize: '15px',
-      color: '#ffffff',
-      backgroundColor: '#0d140bcc',
-      padding: { x: 14, y: 7 },
-    }).setOrigin(0.5, 0);
+    this.messageText = this.anchor(
+      addText(this, VIEW_WIDTH / 2, MESSAGE_Y, '', {
+        fontFamily: FONT_FAMILY,
+        fontSize: '15px',
+        color: '#ffffff',
+        backgroundColor: '#0d140bcc',
+        padding: { x: 14, y: 7 },
+      }).setOrigin(0.5, 0),
+      'center',
+    );
 
     // 文本为空时 Phaser 仍会绘制 backgroundColor，因此先隐藏，有消息时再显示
     this.messageText.setVisible(false);
@@ -307,28 +401,40 @@ export class UIScene extends Phaser.Scene {
     for (let i = 0; i < INVENTORY_SLOTS; i += 1) {
       const cx = slotCenterX(i);
 
-      const rect = this.add.rectangle(cx, SLOT_CENTER_Y, HOTBAR_SLOT, HOTBAR_SLOT, SLOT_BG, 0.92);
+      // 位置一律由 slotCenterX(i) 现算 —— 它内部已按视口居中，
+      // 因此这里只能登记为「重算」，不能再套平移锚点（会算两遍，见 respace 的注释）
+      const rect = this.respace1(
+        this.add.rectangle(cx, SLOT_CENTER_Y, HOTBAR_SLOT, HOTBAR_SLOT, SLOT_BG, 0.92),
+        () => slotCenterX(i),
+      );
       rect.setStrokeStyle(1, SLOT_STROKE, 0.9);
       rect.setInteractive({ useHandCursor: true });
       rect.on('pointerdown', () => this.onSlotClicked(i));
 
       // 色块在文字之上、背景之下：用颜色一眼区分种子与收成
-      const swatch = this.add
-        .rectangle(cx, SLOT_CENTER_Y - 15, HOTBAR_SLOT - 20, 8, SWATCH_SEED)
-        .setVisible(false);
+      const swatch = this.respace1(
+        this.add.rectangle(cx, SLOT_CENTER_Y - 15, HOTBAR_SLOT - 20, 8, SWATCH_SEED).setVisible(false),
+        () => slotCenterX(i),
+      );
 
-      const label = addText(this, cx, SLOT_CENTER_Y + 2, '', {
-        fontFamily: FONT_FAMILY,
-        fontSize: '11px',
-        color: '#dfeedd',
-        align: 'center',
-      }).setOrigin(0.5, 0.5);
+      const label = this.respace1(
+        addText(this, cx, SLOT_CENTER_Y + 2, '', {
+          fontFamily: FONT_FAMILY,
+          fontSize: '11px',
+          color: '#dfeedd',
+          align: 'center',
+        }).setOrigin(0.5, 0.5),
+        () => slotCenterX(i),
+      );
 
-      const count = addText(this, cx + HOTBAR_SLOT / 2 - 5, SLOT_CENTER_Y + 15, '', {
-        fontFamily: FONT_FAMILY,
-        fontSize: '12px',
-        color: '#ffd54f',
-      }).setOrigin(1, 0.5);
+      const count = this.respace1(
+        addText(this, cx + HOTBAR_SLOT / 2 - 5, SLOT_CENTER_Y + 15, '', {
+          fontFamily: FONT_FAMILY,
+          fontSize: '12px',
+          color: '#ffd54f',
+        }).setOrigin(1, 0.5),
+        () => slotCenterX(i) + HOTBAR_SLOT / 2 - 5,
+      );
 
       this.slotRects[i] = rect;
       this.slotSwatches[i] = swatch;
@@ -339,9 +445,9 @@ export class UIScene extends Phaser.Scene {
 
     // 「下一天」放在最靠近工具栏处 —— 三个按钮里它最常点
     this.clickables.push(
-      this.createButton(DAY_BUTTON_X, '下一天', () => bus.emit('ui:dayAdvanceRequested', {})),
-      this.createButton(SHOP_BUTTON_X, '货郎 E', () => this.toggleShop()),
-      this.createButton(RESTART_BUTTON_X, '清档重开', () => {
+      this.createButton(dayButtonX, '下一天', () => bus.emit('ui:dayAdvanceRequested', {})),
+      this.createButton(shopButtonX, '货郎 E', () => this.toggleShop()),
+      this.createButton(restartButtonX, '清档重开', () => {
         restartGame();
         this.showMessage('已清档，重新开始', 'warn');
       }),
@@ -400,17 +506,22 @@ export class UIScene extends Phaser.Scene {
    */
   private createCraftPanel(): void {
     const btnX = 680;
-    const btn = this.add.rectangle(btnX, 22, 76, 24, SLOT_BG, 0.92);
+    const btn = this.anchor(this.add.rectangle(btnX, 22, 76, 24, SLOT_BG, 0.92), 'right');
     btn.setStrokeStyle(1, SLOT_STROKE, 0.9);
     btn.setInteractive({ useHandCursor: true });
     btn.on('pointerdown', () => this.toggleCraftPanel());
-    addText(this, btnX, 22, '制造 C', {
-      fontFamily: FONT_FAMILY,
-      fontSize: '12px',
-      color: '#dfeedd',
-    }).setOrigin(0.5, 0.5);
+    this.anchor(
+      addText(this, btnX, 22, '制造 C', {
+        fontFamily: FONT_FAMILY,
+        fontSize: '12px',
+        color: '#dfeedd',
+      }).setOrigin(0.5, 0.5),
+      'right',
+    );
 
-    const panel = this.add.container(0, 0).setVisible(false);
+    // 面板整体登记为「贴右边」：它的按钮在顶栏右侧，面板跟着按钮走。
+    // 容器自身的 x 从 0 起算、子对象用绝对坐标，所以位移量直接加在容器上即可
+    const panel = this.anchor(this.add.container(0, 0).setVisible(false), 'right');
     const px = 400;
     const py = 44;
     const pw = 330;
@@ -523,17 +634,20 @@ export class UIScene extends Phaser.Scene {
    */
   private createVolumeControl(): void {
     const btnX = 596;
-    const btn = this.add.rectangle(btnX, 22, 76, 24, SLOT_BG, 0.92);
+    const btn = this.anchor(this.add.rectangle(btnX, 22, 76, 24, SLOT_BG, 0.92), 'right');
     btn.setStrokeStyle(1, SLOT_STROKE, 0.9);
     btn.setInteractive({ useHandCursor: true });
     btn.on('pointerdown', () => this.toggleVolumePanel());
-    addText(this, btnX, 22, '音量', {
-      fontFamily: FONT_FAMILY,
-      fontSize: '12px',
-      color: '#dfeedd',
-    }).setOrigin(0.5, 0.5);
+    this.anchor(
+      addText(this, btnX, 22, '音量', {
+        fontFamily: FONT_FAMILY,
+        fontSize: '12px',
+        color: '#dfeedd',
+      }).setOrigin(0.5, 0.5),
+      'right',
+    );
 
-    const panel = this.add.container(0, 0).setVisible(false);
+    const panel = this.anchor(this.add.container(0, 0).setVisible(false), 'right');
     const px = 470;
     const py = 44;
     const pw = 300;
@@ -616,61 +730,66 @@ export class UIScene extends Phaser.Scene {
    * 玩家位置（session 的 playerPos，格坐标 × TILE 即世界像素）。
    */
   private createMinimap(): void {
-    const { x, y, w, h, scale } = MINIMAP;
+    const { w, h, scale } = MINIMAP;
+    // 整块小地图放进一个容器，位置从 (0,0) 起算 ——
+    // 这样「贴右边缘」只需要移动容器，不必把里面每个坐标都重算一遍
+    // 贴右边缘：位移量是 delta（不是 delta/2）—— 小地图要靠到屏幕右边，不是居中
+    const box = this.anchor(this.add.container(MINIMAP.x, MINIMAP.y), 'right');
     const g = this.add.graphics();
+    box.add(g);
 
     // 底板与边框
     g.fillStyle(0x101a0e, 0.72);
-    g.fillRect(x - 3, y - 3, w + 6, h + 6);
+    g.fillRect(-3, -3, w + 6, h + 6);
     g.lineStyle(1, 0x8fae88, 0.7);
-    g.strokeRect(x - 0.5, y - 0.5, w + 1, h + 1);
+    g.strokeRect(-0.5, -0.5, w + 1, h + 1);
 
     // 四个区域的色带（世界 y：院子 / 屋内 / 村庄 / 河边）
     const band = (y1: number, y2: number, color: number) => {
       g.fillStyle(color, 0.95);
-      g.fillRect(x, y + y1 * scale, w, (y2 - y1) * scale);
+      g.fillRect(0, y1 * scale, w, (y2 - y1) * scale);
     };
     band(0, 672, 0x5b7a4a); // 院子
     band(672, 1344, 0x6b5238); // 屋内
     band(1344, 2016, 0x7d6a3a); // 邻居村
     band(2016, 2688, 0x2f6f8f); // 河边
 
-    // 自家农田
+    // 自家农田：按**世界坐标**画（ORIGIN_X），不是按视口居中 ——
+    // 世界加宽后两者不再相等，按视口居中画出来的农田会偏到东边去
     const gridW = FARM_COLS * TILE;
     g.fillStyle(0x8a6a45, 0.9);
-    g.fillRect(
-      x + ((VIEW_WIDTH - gridW) / 2) * scale,
-      y + GRID_ORIGIN_Y * scale,
-      gridW * scale,
-      FARM_ROWS * TILE * scale,
-    );
+    g.fillRect(ORIGIN_X * scale, GRID_ORIGIN_Y * scale, gridW * scale, FARM_ROWS * TILE * scale);
 
     // 门 / 路牌（金点）与邻居（蓝点）
     g.fillStyle(0xffd54f, 1);
     for (const d of DOORS) {
-      g.fillRect(x + (d.at.x + 0.5) * TILE * scale - 1, y + (d.at.y + 0.5) * TILE * scale - 1, 3, 3);
+      g.fillRect((d.at.x + 0.5) * TILE * scale - 1, (d.at.y + 0.5) * TILE * scale - 1, 3, 3);
     }
     g.fillStyle(0x9ed4ea, 1);
     for (const spot of NPC_SPOTS) {
-      g.fillCircle(x + (spot.x + 0.5) * TILE * scale, y + (spot.y + 0.5) * TILE * scale, 1.6);
+      g.fillCircle((spot.x + 0.5) * TILE * scale, (spot.y + 0.5) * TILE * scale, 1.6);
     }
 
     // 玩家点（每帧更新位置）
     this.minimapPlayer = this.add.circle(0, 0, 2.8, 0xffffff, 1).setStrokeStyle(1, 0x1a2a12, 0.9);
-    addText(this, x + 3, y - 16, '小地图', {
-      fontFamily: FONT_FAMILY,
-      fontSize: '10px',
-      color: '#8fae88',
-    });
+    box.add(this.minimapPlayer);
+    box.add(
+      addText(this, 3, -16, '小地图', {
+        fontFamily: FONT_FAMILY,
+        fontSize: '10px',
+        color: '#8fae88',
+      }),
+    );
     this.updateMinimap();
   }
 
   /** 每帧把玩家点挪到当前世界位置（只改两个坐标，开销可忽略） */
   private updateMinimap(): void {
     if (!this.minimapPlayer) return;
+    // 容器内的相对坐标（容器自己负责贴右边缘）
     this.minimapPlayer.setPosition(
-      MINIMAP.x + (playerPos.x + 0.5) * TILE * MINIMAP.scale,
-      MINIMAP.y + (playerPos.y + 0.5) * TILE * MINIMAP.scale,
+      (playerPos.x + 0.5) * TILE * MINIMAP.scale,
+      (playerPos.y + 0.5) * TILE * MINIMAP.scale,
     );
   }
 
@@ -693,18 +812,31 @@ export class UIScene extends Phaser.Scene {
     });
   }
 
-  /** 通用按钮，返回可点矩形以便统一做交互开关 */
-  private createButton(x: number, label: string, onClick: () => void): Phaser.GameObjects.Rectangle {
-    const rect = this.add.rectangle(x + BUTTON_W / 2, SLOT_CENTER_Y, BUTTON_W, HOTBAR_SLOT, SLOT_BG, 0.92);
+  /**
+   * 通用按钮，返回可点矩形以便统一做交互开关。
+   *
+   * 收的是**布局函数**而不是一个数值：按钮的横向位置随视口居中而变，
+   * 传数值就只能定格在创建那一刻，窗口一改尺寸就歪。
+   */
+  private createButton(xOf: () => number, label: string, onClick: () => void): Phaser.GameObjects.Rectangle {
+    const centerX = (): number => xOf() + BUTTON_W / 2;
+
+    const rect = this.respace1(
+      this.add.rectangle(centerX(), SLOT_CENTER_Y, BUTTON_W, HOTBAR_SLOT, SLOT_BG, 0.92),
+      centerX,
+    );
     rect.setStrokeStyle(1, SLOT_STROKE, 0.9);
     rect.setInteractive({ useHandCursor: true });
     rect.on('pointerdown', onClick);
 
-    addText(this, x + BUTTON_W / 2, SLOT_CENTER_Y, label, {
-      fontFamily: FONT_FAMILY,
-      fontSize: '13px',
-      color: '#dfeedd',
-    }).setOrigin(0.5, 0.5);
+    this.respace1(
+      addText(this, centerX(), SLOT_CENTER_Y, label, {
+        fontFamily: FONT_FAMILY,
+        fontSize: '13px',
+        color: '#dfeedd',
+      }).setOrigin(0.5, 0.5),
+      centerX,
+    );
 
     return rect;
   }

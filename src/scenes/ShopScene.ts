@@ -6,7 +6,7 @@ import { economy, inventory, time } from '../context';
 import { CROPS, CROP_BY_ID } from '../data/crops';
 import { ITEM_BY_ID, seedId } from '../data/items';
 import { requireNpc } from '../data/npcs';
-import { addText, applyRenderScale } from './renderScale';
+import { addText, applyModalScale } from './renderScale';
 
 /**
  * 货郎摊位 —— 流程表任务 2.7 的界面部分。
@@ -50,10 +50,13 @@ export class ShopScene extends Phaser.Scene {
 
   create(): void {
     // 画布后备缓冲是设计尺寸的 RENDER_SCALE 倍，先把相机缩放回设计空间
-    applyRenderScale(this);
+    applyModalScale(this);
 
     // 遮罩：把底层画面压暗，同时吞掉落在面板之外的点击
-    const mask = this.add.rectangle(0, 0, VIEW_WIDTH, VIEW_HEIGHT, 0x000000, 0.55).setOrigin(0, 0);
+    // 遮罩做宽：相机被 applyModalScale 整体右移过，只盖 0..960 会在宽屏上露出左边一条
+    const mask = this.add
+      .rectangle(-VIEW_WIDTH, 0, VIEW_WIDTH * 3, VIEW_HEIGHT, 0x000000, 0.55)
+      .setOrigin(0, 0);
     mask.setInteractive();
 
     const panel = this.add.rectangle(PANEL.x, PANEL.y, PANEL.w, PANEL.h, COLOR_PANEL, 0.98).setOrigin(0, 0);

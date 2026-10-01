@@ -43,10 +43,14 @@ const SHOT_DIR = process.env.SJY_SHOT_DIR ?? tmpdir();
 const FALLBACK_LAYOUT = {
   viewWidth: 960,
   viewHeight: 640,
-  tile: 48,
+  zoom: 2,
+  worldWidth: 1600,
+  farmOriginX: 160,
+  modalShift: 0,
+  tile: 32,
   gridOriginY: 96,
-  cols: 14,
-  rows: 9,
+  cols: 20,
+  rows: 13,
   renderScale: 2,
   bottomBar: {
     hotbarY: 574,
@@ -63,7 +67,9 @@ const FALLBACK_LAYOUT = {
 
 let L = FALLBACK_LAYOUT;
 
-const originX = () => (L.viewWidth - L.cols * L.tile) / 2;
+// 农田网格的左上角。世界加宽后「按视口居中」不再等于农田的实际位置，
+// 页面会直接广播 farmOriginX；取不到才退回旧算法（老版本页面）
+const originX = () => L.farmOriginX ?? (L.viewWidth - L.cols * L.tile) / 2;
 const cellX = (col) => originX() + col * L.tile + L.tile / 2;
 const cellY = (row) => L.gridOriginY + row * L.tile + L.tile / 2;
 
@@ -74,9 +80,25 @@ const SHOP_LEFT_X = SHOP_PANEL.x + 24;
 const SHOP_RIGHT_X = SHOP_LEFT_X + SHOP_COL_W + 16;
 const SHOP_ROW_TOP = SHOP_PANEL.y + 76 + 30;
 
-// HUD 区域
+/**
+ * 弹窗场景（摊位 / 对话 / 丰收宴 / 指标面板）的横向偏移。
+ *
+ * 这些场景的坐标全部照 960 宽的版面写就，而画布现在铺满窗口 ——
+ * 页面用 `applyModalScale` 把整块画布横向挪了 Δ/2 来保持居中（见 layout.ts）。
+ * 测试要点它们，必须加上同一个偏移；不加就会点空，
+ * 而症状只是「按钮点了没反应」，很容易误判成功能坏了。
+ */
+const modalShift = () => (L.modalShift ?? 0);
+
+// HUD 区域。
+// money 用函数算：金额是**贴右边缘**的，画布铺满窗口之后它的 x 随视口变，
+// 写死 [850, 8, 100, 34] 会在宽屏上框到一片空白 —— 于是「卖出后金额变了没」
+// 这条断言永远是「没变」，而功能其实是好的（2026-10-01 踩过）。
+const moneyRegion = () => [L.viewWidth - 220, 8, 210, 34];
 const HUD_REGIONS = {
-  money: [850, 8, 100, 34],
+  get money() {
+    return moneyRegion();
+  },
   // 日期文字在 x196..330（13px）、流速按钮从 448 起 —— 采样区只框住日期，
   // 否则「第 N 日」的数字变化会落在采样区外，指纹永远不变（假阴性）
   day: [190, 10, 150, 30],
@@ -261,12 +283,19 @@ async function viewportTransform(client) {
 }
 
 /**
- * 设计坐标（960×640 世界空间）→ 视口 CSS 像素。
- * 画布后备缓冲 = 设计尺寸 × renderScale，所以换算要乘两层缩放：
- * renderScale（世界→缓冲）与 t.scale（缓冲→CSS，来自 getBoundingClientRect）。
+ * 设计坐标（640 高的世界空间）→ 视口 CSS 像素。
+ *
+ * 要乘两层缩放：
+ *   zoom  —— 世界/设计坐标 → 画布后备缓冲像素（相机缩放，随窗口高度变化）
+ *   t.scale —— 画布缓冲像素 → CSS 像素（后备缓冲是窗口尺寸的 renderScale 倍）
+ *
+ * ⚠️ 这里以前写的是 `t.scale * L.renderScale`。那个式子只在「画布固定为设计尺寸
+ * 的 renderScale 倍 + Scale.FIT」时成立；画布改成铺满窗口、缩放交给相机之后，
+ * 真正起作用的是 `zoom`（= 画布高 / 640）。用旧式子会让 y 坐标整体偏小，
+ * 表现为「点击总是落在目标上方」—— 而且离顶部越远偏得越多。
  */
 const toViewportRect = (t, gx, gy, gw, gh) => {
-  const s = t.scale * L.renderScale;
+  const s = t.scale * (L.zoom ?? L.renderScale);
   return {
     x: t.left + gx * s,
     y: t.top + gy * s,
@@ -486,26 +515,26 @@ async function main() {
 
   // ---- 场景 4：货郎摊位卖出 ----
   console.log('\n[4] 货郎摊位：卖收成换钱（任务 2.7）');
-  const beforeShop = await hashCanvasRegion(client, t, 0, 60, 960, 300);
+  const beforeShop = await hashCanvasRegion(client, t, 0, 60, L.viewWidth, 300);
 
   await pressE(client);
-  const shopOpen = await hashCanvasRegion(client, t, 0, 60, 960, 300);
+  const shopOpen = await hashCanvasRegion(client, t, 0, 60, L.viewWidth, 300);
   check('按 E → 打开货郎摊位', beforeShop !== shopOpen, `${beforeShop} → ${shopOpen}`);
   await saveShot(client, 'shop');
 
   const moneyBeforeSell = await hashHud(client, t, 'money');
-  // 点右侧「卖 1」按钮：第一行的按钮中心
-  const sellButtonX = SHOP_RIGHT_X + SHOP_COL_W - 128 + 27;
+  // 点右侧「卖 1」按钮：第一行的按钮中心。要加上弹窗的横向偏移
+  const sellButtonX = SHOP_RIGHT_X + SHOP_COL_W - 128 + 27 + modalShift();
   const sellButtonY = SHOP_ROW_TOP + (42 - 6) / 2;
   await clickCanvas(client, t, sellButtonX, sellButtonY);
   const moneyAfterSell = await hashHud(client, t, 'money');
   check('点卖出 → 货币数值正确累加（任务 2.7 完成标准）', moneyBeforeSell !== moneyAfterSell, `${moneyBeforeSell} → ${moneyAfterSell}`);
 
-  const shopAfterSell = await hashCanvasRegion(client, t, 0, 60, 960, 300);
+  const shopAfterSell = await hashCanvasRegion(client, t, 0, 60, L.viewWidth, 300);
   check('卖出后摊位清单同步刷新（背包已扣减）', shopAfterSell !== shopOpen, `${shopOpen} → ${shopAfterSell}`);
 
   await pressE(client);
-  const shopClosed = await hashCanvasRegion(client, t, 0, 60, 960, 300);
+  const shopClosed = await hashCanvasRegion(client, t, 0, 60, L.viewWidth, 300);
   check('再按 E → 收起摊位', shopClosed !== shopAfterSell, `${shopAfterSell} → ${shopClosed}`);
 
   // ---- 场景 5：断水枯萎 ----

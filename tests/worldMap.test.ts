@@ -2,20 +2,26 @@ import { describe, expect, it } from 'vitest';
 
 import { PLAYER_SPAWN } from '../src/session';
 import { FARM_COLS, FARM_ROWS } from '../src/systems/farmSystem';
-import { GRID_ORIGIN_Y, TILE, VIEW_WIDTH, WORLD_HEIGHT } from '../src/config';
+import { GRID_ORIGIN_Y, TILE, VIEW_WIDTH, WORLD_HEIGHT, WORLD_WIDTH } from '../src/config';
 import {
+  COOP_RECT,
+  DOCK_RECT,
   DOORS,
   DOOR_ROOM,
   FARM_PIXEL_RECT,
   FARM_TILE_X,
   FARM_TILE_Y,
+  MARKET_RECT,
   NPC_SPOTS,
+  ORCHARD_RECT,
   ORIGIN_X,
   REGION_BANDS,
   RIVERBANK_RECT,
   ROOM_RECT,
   VILLAGE_RECT,
   WATER_RECT,
+  WOODS_RECT,
+  WORKSHOP_RECT,
   WORLD_TILES,
   YARD_RECT,
   gridOfPixel,
@@ -105,9 +111,38 @@ describe('世界骨架 —— 范围与自洽', () => {
 
   it('世界尺寸与 TILE 整除（区域边界不会被格子切开）', () => {
     expect(WORLD_HEIGHT % TILE).toBe(0);
+    expect(WORLD_WIDTH % TILE).toBe(0);
     expect(VIEW_WIDTH % TILE).toBe(0);
-    expect(WORLD_TILES.cols).toBe(VIEW_WIDTH / TILE);
+    expect(WORLD_TILES.cols).toBe(WORLD_WIDTH / TILE);
     expect(WORLD_TILES.rows).toBe(WORLD_HEIGHT / TILE);
+  });
+
+  it('世界比视口宽 —— 横向才滚得动', () => {
+    // 这条守的是「多方向滚动」这件事本身。
+    // 视口高度恒定 640 设计像素，宽度 = 640 × 窗口宽高比：
+    // 16:9 约 1138、21:9 约 1493、32:9 约 2276。
+    // 世界一旦窄回 960，横向滚动就又没了 —— 而画面上看不出任何异常，
+    // 只是「怎么走都在原地」。
+    expect(WORLD_WIDTH).toBeGreaterThan(1493);
+  });
+
+  it('东侧新地块落在可走区内（看得见就走得到）', () => {
+    // 需求 14「可视即可达」：新画出来的地必须是能走过去的，
+    // 否则玩家会看到一片「画出来了、却跨不过去」的草地，
+    // 而且分不清那是 bug 还是设计 —— 这类困惑最消耗信任。
+    const east = {
+      果园: ORCHARD_RECT,
+      鸡舍外空地: COOP_RECT,
+      晒场: WORKSHOP_RECT,
+      林间: WOODS_RECT,
+      集市: MARKET_RECT,
+      渡口: DOCK_RECT,
+    };
+    for (const [name, r] of Object.entries(east)) {
+      const cx = Math.floor((r.x1 + r.x2) / 2);
+      const cy = Math.floor((r.y1 + r.y2) / 2);
+      expect(isWalkableTile(cx, cy), `${name}中央 (${cx},${cy}) 不可走`).toBe(true);
+    }
   });
 
   it('区域分界与世界高度自洽（小地图的色带才画得对）', () => {

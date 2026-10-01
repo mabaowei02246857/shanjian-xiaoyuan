@@ -1,11 +1,13 @@
 import Phaser from 'phaser';
 
 import './style.css';
-import { GRID_ORIGIN_Y, RENDER_SCALE, TILE, VIEW_HEIGHT, VIEW_WIDTH } from './config';
+import { GRID_ORIGIN_Y, RENDER_SCALE, TILE, VIEW_HEIGHT, WORLD_WIDTH } from './config';
+import { currentZoom, legacyOffsetX, setCanvasSize, viewportWidth } from './layout';
 import { analytics, bus, economy, farm, inventory, time } from './context';
 import { BAIT_ID, FISH_ID } from './data/items';
 import type { ToolId } from './data/tools';
-import { BOTTOM_BAR_LAYOUT } from './scenes/bottomBarLayout';
+import { ORIGIN_X } from './data/worldMap';
+import { bottomBarLayout } from './scenes/bottomBarLayout';
 import { DialogueScene } from './scenes/DialogueScene';
 import { FarmScene } from './scenes/FarmScene';
 import { FestivalScene } from './scenes/FestivalScene';
@@ -26,15 +28,46 @@ import { buildExport, computeMetrics, toCsv } from './systems/metricsSystem';
  * 各场景用相机 setZoom(RENDER_SCALE) 把世界铺满更大的后备缓冲，
  * 从而在大屏上不再被拉伸糊掉。详见 config.ts 中 RENDER_SCALE 的注释。
  */
+
+/**
+ * 画布尺寸策略：**铺满整个窗口，不留黑边**。
+ *
+ * 以前用的是 `Scale.FIT` + 固定 960×640 —— 只要窗口不是 3:2，
+ * 画面就被等比缩到窗口中间，两侧（16:9 时是左右）留下黑带。
+ * 改用 `Scale.NONE` 由我们自己管尺寸：
+ *
+ *   画布后备缓冲 = 窗口尺寸 × RENDER_SCALE     ← 2 倍缓冲，放大后仍然清晰
+ *   画布 CSS 尺寸 = 窗口尺寸                   ← 铺满，且与物理像素 1:1（DPR=1 时）
+ *   相机缩放     = 画布高 / 640               ← 垂直恒定可见 640 设计像素
+ *
+ * 于是纵向的界面坐标（顶栏 0..46、工具栏 574..640）全部原样有效，
+ * 只有横向要跟着可视宽度走（见 layout.ts）。
+ */
+function readWindowSize(): { w: number; h: number } {
+  // 下限兜底：窗口拖到极窄时（或某些嵌入式 webview）不要让宽高变成 0
+  return {
+    w: Math.max(480, window.innerWidth || 960),
+    h: Math.max(320, window.innerHeight || 640),
+  };
+}
+
+const initialSize = readWindowSize();
+
+// 必须在建 Game 之前把视口算好 —— 各个场景是在 boot 期间 create() 的，
+// 那时它们就会读 viewportWidth() 来摆界面，晚了第一帧就会摆错位置
+setCanvasSize(initialSize.w * RENDER_SCALE, initialSize.h * RENDER_SCALE);
+
 const config: Phaser.Types.Core.GameConfig = {
   type: Phaser.AUTO,
   parent: 'game-root',
-  width: VIEW_WIDTH * RENDER_SCALE,
-  height: VIEW_HEIGHT * RENDER_SCALE,
+  width: Math.round(initialSize.w * RENDER_SCALE),
+  height: Math.round(initialSize.h * RENDER_SCALE),
   backgroundColor: '#22301f',
   scale: {
-    mode: Phaser.Scale.FIT,
-    autoCenter: Phaser.Scale.CENTER_BOTH,
+    mode: Phaser.Scale.NONE,
+    autoCenter: Phaser.Scale.NO_CENTER,
+    // 画布由上面那套逻辑手动尺寸，这里关掉 Phaser 的自适应
+    expandParent: false,
   },
   // 数组里只有第一个会自动启动（FarmScene），其余由它按需 launch。
   // MetricsScene 排在最后 = 需要时画在最上层。
@@ -49,6 +82,55 @@ document.addEventListener('contextmenu', (e) => e.preventDefault());
 const game = new Phaser.Game(config);
 
 /**
+ * 把画布重新铺满窗口。
+ *
+ * `Scale.NONE` 模式下 Phaser 只在内部 zoom 变化时才改写 canvas 的 CSS 尺寸
+ * （见 `ScaleManager.updateScale`），所以这里自己写一次：
+ * 后备缓冲是窗口尺寸的 RENDER_SCALE 倍，CSS 尺寸等于窗口尺寸。
+ * 两者之比就是「1 个画布像素 = 1/RENDER_SCALE 个 CSS 像素」，Phaser 的
+ * 指针换算会自动认这个比例，不必再手工折算输入坐标。
+ */
+function applyViewport(): void {
+  const { w, h } = readWindowSize();
+  const canvasW = Math.round(w * RENDER_SCALE);
+  const canvasH = Math.round(h * RENDER_SCALE);
+
+  game.scale.resize(canvasW, canvasH);
+  game.canvas.style.width = `${w}px`;
+  game.canvas.style.height = `${h}px`;
+
+  /**
+   * 这一句不能省。
+   *
+   * Phaser 把「CSS 像素 → 画布像素」的比例缓存在 `displayScale` 里，
+   * 而它只在 `refresh()` 里按 `后备缓冲尺寸 / canvas.getBoundingClientRect()` 重算。
+   * `scale.resize()` 只更新了缓冲与 bounds，**不会**重算它们之间的比值 ——
+   * 于是上面刚把 CSS 尺寸改成窗口大小，Phaser 却仍按「CSS 尺寸 == 缓冲尺寸」换算。
+   *
+   * 后果非常隐蔽：画面完全正常，只是所有点击的落点都差一个 RENDER_SCALE 的倍数
+   * （2026-10-01 实测：点击一律落在目标左侧/上方约一半处，地块却看起来点得中）。
+   * 表现是「按钮点了没反应」，而按钮本身其实是好的。
+   */
+  game.scale.refresh();
+
+  // 放在 resize 之后：先让渲染器改好后备缓冲，再通知各场景重新摆位，
+  // 否则场景会按旧缓冲算一次布局、下一帧又要再来一遍（闪一下）
+  setCanvasSize(canvasW, canvasH);
+}
+
+game.events.once(Phaser.Core.Events.READY, () => {
+  applyViewport();
+
+  let pending = 0;
+  window.addEventListener('resize', () => {
+    // 去抖：拖动窗口边框时 resize 会连发几十次，每次都让五六个场景重排
+    // 界面是无谓的开销，也容易在两次之间露出中间态的排版
+    window.clearTimeout(pending);
+    pending = window.setTimeout(applyViewport, 80);
+  });
+});
+
+/**
  * 供自动化测试读取的布局钩子（scripts/smoke.mjs 使用）。
  *
  * 它让测试能把「设计坐标」换算成屏幕坐标，而不必在测试脚本里重算一遍布局公式 ——
@@ -58,16 +140,38 @@ const game = new Phaser.Game(config);
  * 只读、无副作用，不参与任何玩法逻辑。改这些数值时不需要动测试。
  */
 (globalThis as unknown as Record<string, unknown>).__SJY__ = {
-  // 设计空间与网格
-  viewWidth: VIEW_WIDTH,
+  // 设计空间与网格。
+  // viewWidth / bottomBar 用 getter：视口跟着窗口走，测试取的必须是**当下**的值，
+  // 写死成快照的话，窗口一改尺寸测试就按旧坐标点，点空处还看不出原因
+  get viewWidth() {
+    return viewportWidth();
+  },
   viewHeight: VIEW_HEIGHT,
+  /** 相机缩放：设计坐标 → 画布后备缓冲像素。测试的坐标换算要用它 */
+  get zoom() {
+    return currentZoom();
+  },
   tile: TILE,
   gridOriginY: GRID_ORIGIN_Y,
+  /** 世界宽度（像素）。世界的 x 范围是 0..worldWidth */
+  worldWidth: WORLD_WIDTH,
+  /** 农田网格左上角（世界像素）—— 农田不再随视口居中，测试要用这个 */
+  farmOriginX: ORIGIN_X,
+  /**
+   * 弹窗场景的横向偏移。
+   * 摊位 / 对话 / 丰收宴 / 指标面板的坐标照 960 宽写就，页面用相机偏移
+   * 把它们搬到真正居中的位置；测试点这些界面时要把同一个量加上（见 smoke.mjs）。
+   */
+  get modalShift() {
+    return -legacyOffsetX();
+  },
   cols: farm.width,
   rows: farm.height,
   renderScale: RENDER_SCALE,
-  // 底部栏（含三个操作按钮的中心坐标）
-  bottomBar: BOTTOM_BAR_LAYOUT,
+  // 底部栏（含三个操作按钮的中心坐标）。同样是 getter，随视口居中
+  get bottomBar() {
+    return bottomBarLayout();
+  },
   // 只读状态探针：供端到端测试断言「游戏状态」而非像素指纹。
   // 像素指纹会受渲染细节（进度条微动、节气 tint、反锯齿）影响而雪崩 ——
   // 「状态没变」这个断言的本质是状态本身，直接读它比对比截图更可靠。
@@ -252,6 +356,27 @@ const game = new Phaser.Game(config);
         game.scene.stop('MetricsScene');
       }
       return game.scene.isActive('MetricsScene');
+    },
+    /** 任意场景主相机的状态（弹窗居中偏移的核对用） */
+    sceneCam: (key: string) => {
+      const sc = game.scene.getScene(key) as unknown as {
+        cameras?: { main: Phaser.Cameras.Scene2D.Camera };
+      } | null;
+      const cam = sc?.cameras?.main;
+      if (!cam) return null;
+      return {
+        scrollX: cam.scrollX, scrollY: cam.scrollY, zoom: cam.zoom,
+        w: cam.width, h: cam.height, x: cam.x, y: cam.y,
+      };
+    },
+    /** 开合货郎摊位（测试用；等价于按 E） */
+    shopToggle: (open: boolean) => {
+      if (open) {
+        if (!game.scene.isActive('ShopScene')) game.scene.start('ShopScene');
+      } else if (game.scene.isActive('ShopScene')) {
+        game.scene.stop('ShopScene');
+      }
+      return game.scene.isActive('ShopScene');
     },
     /**
      * FarmScene 的输入开关。
