@@ -2,9 +2,9 @@ import Phaser from 'phaser';
 
 import { bus } from '../bus';
 import { FONT_FAMILY, VIEW_HEIGHT, VIEW_WIDTH } from '../config';
-import { buyBait, flags, relation, repairWaterwheel, sellAllProduce } from '../context';
+import { buyBait, buybackFromNpc, flags, relation, repairWaterwheel, time } from '../context';
 import { lineOf } from '../data/lines';
-import { BAIT_BUY_QTY, NPC_SERVICES } from '../data/services';
+import { BAIT_BUY_QTY, NPC_SERVICES, BUYBACK_MULTIPLIER, todayBuybackCrop } from '../data/services';
 import { requireNpc } from '../data/npcs';
 import { addText, applyModalScale } from './renderScale';
 
@@ -162,11 +162,14 @@ export class DialogueScene extends Phaser.Scene {
 
       // 水车修好后按钮变成「已完成」的静态标识，避免重复委托总吃闭门羹
       const done = svc.id === 'repair-waterwheel' && flags.waterwheel;
+      // 阿云高价收购的按钮带上「今天收什么」—— 让「攒哪种菜」这件事有依据
       const label = done
         ? '水车已修好'
-        : svc.price > 0
-          ? `${svc.label}（${svc.price} 文）`
-          : svc.label;
+        : svc.id === 'buyback'
+          ? `高价收${todayBuybackCrop(time.currentDay).name}`
+          : svc.price > 0
+            ? `${svc.label}（${svc.price} 文）`
+            : svc.label;
 
       const rect = this.add.rectangle(x + w / 2, y, w, 34, COLOR_ROW, 0.98);
       rect.setStrokeStyle(1, done ? 0x6a8a4a : COLOR_STROKE, 0.9);
@@ -195,13 +198,13 @@ export class DialogueScene extends Phaser.Scene {
   }
 
   /** 执行一项服务，返回可直接展示的结果文案 */
-  private runService(id: 'sell-all' | 'repair-waterwheel' | 'buy-bait'): string {
+  private runService(id: 'repair-waterwheel' | 'buy-bait' | 'buyback'): string {
     switch (id) {
-      case 'sell-all': {
-        const r = sellAllProduce();
+      case 'buyback': {
+        const r = buybackFromNpc();
         return r.count > 0
-          ? `阿云帮你把 ${r.count} 件收成卖了，入账 ${r.total} 文`
-          : '背包里没有收成可卖';
+          ? `阿云按 ${BUYBACK_MULTIPLIER} 倍价收了 ${r.count} 份${r.cropName}，入账 ${r.total} 文`
+          : `今天阿云高价收「${r.cropName}」，你还没有 —— 攒点再来`;
       }
       case 'repair-waterwheel': {
         const r = repairWaterwheel();

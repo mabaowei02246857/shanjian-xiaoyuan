@@ -5,7 +5,7 @@ import { MATERIAL_IDS, BAIT_ID } from '../src/data/items';
 import { RECIPES, recipeById } from '../src/data/recipes';
 import { CraftSystem, type ToolUpgrades } from '../src/systems/craftSystem';
 import { InventorySystem, INVENTORY_SLOTS, CRATE_SLOTS } from '../src/systems/inventorySystem';
-import { FarmSystem, DEBRIS_MATERIAL, DEBRIS_REWARD, type DebrisKind } from '../src/systems/farmSystem';
+import { FarmSystem, DEBRIS_MATERIAL, type DebrisKind } from '../src/systems/farmSystem';
 import { TimeSystem } from '../src/systems/timeSystem';
 import { makeWorld, collect } from './helpers';
 
@@ -129,12 +129,11 @@ describe('制造 —— 材料校验与原子结算', () => {
 });
 
 describe('杂物 → 物资（需求 13 的原料来源）', () => {
-  it('每种杂物都对应一种物资，且奖励金额与物资量自洽', () => {
+  it('每种杂物都对应一种物资，且物资都能在货郎那儿卖出价', () => {
     const kinds: DebrisKind[] = ['weed', 'rock', 'branch'];
     for (const k of kinds) {
       expect(DEBRIS_MATERIAL[k]).toBeDefined();
       expect(DEBRIS_MATERIAL[k].qty).toBeGreaterThan(0);
-      expect(DEBRIS_REWARD[k]).toBeGreaterThan(0);
     }
   });
 

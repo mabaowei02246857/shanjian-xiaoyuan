@@ -98,6 +98,11 @@ export class InventorySystem {
     return this.filterByKind('produce');
   }
 
+  /** 仅制造物资类（纤维/石料/木料）—— 清理杂物的产物，可卖可做 */
+  materials(): InventorySlot[] {
+    return this.filterByKind('material');
+  }
+
   /** 某作物的收成总件数。秋分丰收宴「交付 30 份作物」的判据 */
   produceTotalOf(cropId: string): number {
     return this.filterByKind('produce')

@@ -12,11 +12,11 @@ import { TimeSystem } from './systems/timeSystem';
 import {
   advanceOneDay as sessionAdvanceOneDay,
   buyBait as sessionBuyBait,
+  buybackFromNpc as sessionBuyback,
   loadOrStartNew as sessionLoadOrStartNew,
   repairWaterwheel as sessionRepairWaterwheel,
   restartGame as sessionRestartGame,
   saveNow as sessionSaveNow,
-  sellAllProduce as sessionSellAllProduce,
   startNewGame as sessionStartNewGame,
   takeSnapshot,
 } from './session';
@@ -75,7 +75,7 @@ const craft = new CraftSystem({ bus, inventory, upgrades });
  * 设施系统（2026-10-01）：东侧六处新地块的结算。
  * 与其他系统一样在装配层创建，场景层只从这里取用。
  */
-const facility = new FacilitySystem(bus, time, inventory, economy);
+const facility = new FacilitySystem(bus, time, inventory);
 
 const world: GameWorld = { bus, time, inventory, economy, relation, hotbar, farm, save, analytics, facility };
 
@@ -96,8 +96,8 @@ export const advanceOneDay = (): { ok: boolean; day: number } => sessionAdvanceO
 /** 清档并重开 */
 export const restartGame = (): void => sessionRestartGame(world);
 
-/** 邻居服务：托阿云代卖全部收成 */
-export const sellAllProduce = () => sessionSellAllProduce(world);
+/** 邻居服务：卖给阿云（高价收购当天紧俏作物） */
+export const buybackFromNpc = () => sessionBuyback(world, world.time.currentDay);
 
 /** 邻居服务：请陈伯修水车（终局条件之三） */
 export const repairWaterwheel = () => sessionRepairWaterwheel(world);

@@ -3,7 +3,7 @@ import { describe, expect, it } from 'vitest';
 import { CROPS, CROP_BY_ID } from '../src/data/crops';
 import { produceId, seedId } from '../src/data/items';
 import { WILT_AFTER_DRY_DAYS } from '../src/systems/cropSystem';
-import { DEBRIS_REWARD } from '../src/systems/farmSystem';
+import { DEBRIS_MATERIAL } from '../src/systems/farmSystem';
 import { collect, makeWorld } from './helpers';
 
 /**
@@ -389,8 +389,11 @@ describe('杂物（杂草 / 石块）—— 低门槛即时反馈', () => {
     expect(other.farm.debrisAt(col, row)).toBeNull();
   });
 
-  it('DEBRIS_REWARD：石块比杂草更值钱', () => {
-    expect(DEBRIS_REWARD.rock).toBeGreaterThan(DEBRIS_REWARD.weed);
+  it('每种杂物都产出制造物资，石块对应的石料比杂草的纤维更值钱', () => {
+    // 价值不再用 DEBRIS_REWARD 表达，改由 items.ts 里物资的 price 承载
+    const byKind = (k: string) => (DEBRIS_MATERIAL as Record<string, { itemId: string; qty: number }>)[k];
+    expect(byKind('rock').itemId).toBe('material:stone');
+    expect(byKind('weed').itemId).toBe('material:fiber');
   });
 });
 

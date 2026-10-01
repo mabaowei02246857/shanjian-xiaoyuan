@@ -48,17 +48,24 @@ export class EconomySystem {
     return { ok: true, item: check.item, qty, total, money: this.balance };
   }
 
-  /** 能否卖出：只收收成 */
+  /** 能否卖出：收成与制造物资都收（货郎的「卖」一列） */
   canSell(itemId: string, qty = 1): TradeResult {
+    // 收成，或制造物资（纤维/石料/木料）都可卖。
+    // 物资是清理杂物的产物（2026-10-01 起不再直接给钱），想换钱就拿到货郎这儿卖
     const check = this.validate('produce', itemId, qty, '卖');
-    if (!check.ok) return check;
+    const item = check.ok
+      ? check.item
+      : this.validate('material', itemId, qty, '卖').ok
+        ? (this.validate('material', itemId, qty, '卖') as { ok: true; item: ItemConfig }).item
+        : null;
+    if (!item) return { ok: false, reason: check.ok ? '' : check.reason };
     if (!this.inventory.has(itemId, qty)) {
       return {
         ok: false,
-        reason: `${check.item.name}不够（现有 ${this.inventory.countOf(itemId)}，需要 ${qty}）`,
+        reason: `${item.name}不够（现有 ${this.inventory.countOf(itemId)}，需要 ${qty}）`,
       };
     }
-    return { ok: true, item: check.item, qty, total: check.item.price * qty, money: this.balance };
+    return { ok: true, item, qty, total: item.price * qty, money: this.balance };
   }
 
   /** 买入种子：扣钱 → 入背包。任一环节不通过则整体不生效 */

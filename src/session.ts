@@ -1,7 +1,7 @@
 import type { EventBus } from './bus';
 import { CROPS } from './data/crops';
-import { BAIT_ID, seedId } from './data/items';
-import { BAIT_PRICE, WATERWHEEL_COST } from './data/services';
+import { BAIT_ID, requireItem, seedId } from './data/items';
+import { BAIT_PRICE, BUYBACK_LIMIT, BUYBACK_MULTIPLIER, buybackItemId, todayBuybackCrop, WATERWHEEL_COST } from './data/services';
 import type { ToolUpgrades } from './systems/craftSystem';
 import type { AnalyticsSystem } from './systems/analyticsSystem';
 import type { EconomySystem } from './systems/economySystem';
@@ -86,24 +86,32 @@ export const flags = { waterwheel: false };
 export const upgrades: ToolUpgrades = { watering: false };
 
 /**
- * 托阿云代卖全部收成：「到邻居家里，通过货币交易邻居可以帮助我做一些事」的第一项。
+ * 卖给阿云（高价收购）：只收**当天指定的紧俏作物**，限量、给 1.5 倍溢价。
  *
- * 与货郎逐件卖的区别是**便利**：一次把背包里的收成清仓，价格仍是牌价 ——
- * 收入不占便宜，省的是十几次点击。返回（件数, 总额）供界面反馈。
+ * 与货郎「卖」的区别：货郎按牌价收任意收成/物资；阿云只收一种当天指定的作物，
+ * 但给溢价。玩家因此有了一个「有策略地卖」的选择 —— 攒着某种菜、
+ * 等它轮到紧俏那天再卖给阿云，比随手卖掉划算。
+ *
+ * 返回（份数, 总额）供界面反馈。
  */
-export function sellAllProduce(world: GameWorld): { count: number; total: number } {
-  const slots = world.inventory.produces();
-  let count = 0;
-  let total = 0;
-  for (const slot of slots) {
-    const r = world.economy.sell(slot.itemId, slot.count);
-    if (r.ok) {
-      count += r.qty;
-      total += r.total;
-    }
-  }
-  if (count > 0) saveNow(world);
-  return { count, total };
+export function buybackFromNpc(world: GameWorld, day: number): { count: number; total: number; cropName: string } {
+  const itemId = buybackItemId(day);
+  const cropName = todayBuybackCrop(day).name;
+  const have = world.inventory.countOf(itemId);
+  if (have <= 0) return { count: 0, total: 0, cropName };
+
+  const qty = Math.min(have, BUYBACK_LIMIT);
+  const item = requireItem(itemId);
+  const unit = Math.round(item.price * BUYBACK_MULTIPLIER);
+  const total = unit * qty;
+
+  // 先出背包再入账，保持原子：不会「货没了钱没到」
+  const removed = world.inventory.remove(itemId, qty);
+  if (!removed.ok) return { count: 0, total: 0, cropName };
+
+  world.economy.gain(total);
+  saveNow(world);
+  return { count: qty, total, cropName };
 }
 
 /**

@@ -2,7 +2,6 @@ import type { EventBus } from '../bus';
 import { FACILITIES, type Facility } from '../data/facilities';
 import { ITEM_BY_ID, WILD_IDS } from '../data/items';
 import { TOOLS_BY_ID, toolHotkey, type ToolId } from '../data/tools';
-import type { EconomySystem } from './economySystem';
 import type { InventorySystem } from './inventorySystem';
 import type { TimeSystem } from './timeSystem';
 
@@ -52,7 +51,6 @@ export class FacilitySystem {
     private readonly bus: EventBus,
     private readonly time: TimeSystem,
     private readonly inventory: InventorySystem,
-    private readonly economy: EconomySystem,
   ) {
     this.usedDay = time.currentDay;
 
@@ -138,8 +136,6 @@ export class FacilitySystem {
         return this.gather(f);
       case 'craft':
         return this.craft(f);
-      case 'sell':
-        return this.sellAll(f);
       default:
         return { ok: false, reason: 'unknown-action', message: `${f.name}暂时没有可做的事` };
     }
@@ -202,26 +198,6 @@ export class FacilitySystem {
       message: `${f.name}${f.verb}：1 份${rawName} → ${outName} ×${rule.outQty}`,
       gained: { itemId: rule.outItemId, qty: rule.outQty },
     };
-  }
-
-  /** 集市：把背包里的收成一次卖光 */
-  private sellAll(f: Facility): FacilityUseResult {
-    let count = 0;
-    let total = 0;
-    // 先对副本计数，边遍历边卖会让 produces() 的快照与实际不一致
-    for (const slot of this.inventory.produces().map((s) => ({ ...s }))) {
-      const r = this.economy.sell(slot.itemId, slot.count);
-      if (r.ok) {
-        count += r.qty;
-        total += r.total;
-      }
-    }
-    if (count === 0) {
-      return { ok: false, reason: 'nothing-to-sell', message: `${f.name}暂无收货 —— 背包里还没有收成` };
-    }
-
-    this.commit(f);
-    return { ok: true, message: `${f.name}出货：${count} 份收成，共 +${total} 文`, earned: total };
   }
 
   /** 记一次使用并广播（埋点靠监听这一个事件，玩法代码里不出现采集调用） */

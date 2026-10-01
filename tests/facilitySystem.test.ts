@@ -32,9 +32,11 @@ const use = (w: ReturnType<typeof makeWorld>, id: string, tool?: ToolId) =>
   w.facility.use(f(id), tool ?? f(id).tool);
 
 describe('设施表本身', () => {
-  it('六处设施齐备，且 id 不重复', () => {
-    expect(FACILITIES).toHaveLength(6);
-    expect(new Set(FACILITIES.map((x) => x.id)).size).toBe(6);
+  it('五处设施齐备（集市已删），且 id 不重复', () => {
+    expect(FACILITIES).toHaveLength(5);
+    expect(new Set(FACILITIES.map((x) => x.id)).size).toBe(5);
+    // 集市不应存在 —— 它的「一键清仓卖」与货郎「全卖」重复，已并入货郎
+    expect(FACILITIES.some((x) => x.id === 'market')).toBe(false);
   });
 
   it('每处都至少有 1 次/日的机会，且都写了动词', () => {
@@ -85,7 +87,7 @@ describe('工具前置 —— 拿错工具就干不了活', () => {
     expect(use(w, 'orchard', 'basket').ok).toBe(true);
   });
 
-  it('没声明工具的设施（集市 / 晒场）空手也能用', () => {
+  it('没声明工具的设施（晒场）空手也能用', () => {
     const w = makeWorld();
     w.inventory.add(produceId('C03'), 1);
     expect(f('workshop').tool, '晒场要的是原料，不是农具').toBeUndefined();
@@ -210,32 +212,6 @@ describe('晒场：把收成加工成酱菜', () => {
     const r = use(w, 'workshop');
     expect(r.ok).toBe(false);
     expect(w.inventory.countOf(WILD_IDS.preserve)).toBe(3);
-  });
-});
-
-describe('集市：把收成一次卖光', () => {
-  it('卖出全部收成并把钱加到余额上', () => {
-    const w = makeWorld();
-    w.inventory.add(produceId('C03'), 2); // 16 文/份
-    w.inventory.add(WILD_IDS.egg, 1); // 14 文/份
-    const before = w.economy.money;
-
-    const r = use(w, 'market');
-
-    expect(r.ok).toBe(true);
-    expect(r.earned).toBe(16 * 2 + 14);
-    expect(w.economy.money).toBe(before + 46);
-    expect(w.inventory.produces()).toHaveLength(0);
-  });
-
-  it('背包里没有收成时失败，且不算用掉当日那一次机会', () => {
-    const w = makeWorld();
-    const market = f('market');
-    const r = use(w, 'market');
-    expect(r.ok).toBe(false);
-    expect(r.reason).toBe('nothing-to-sell');
-    // 空跑一趟不该消耗次数 —— 否则玩家会因为「先看了一眼」白白损失一次出货
-    expect(w.facility.remaining(market)).toBe(market.dailyUses);
   });
 });
 

@@ -728,8 +728,8 @@ async function main() {
   const status0 = await evaluate(client, `JSON.stringify(window.__SJY__.debug.facilityStatus())`);
   const list0 = JSON.parse(status0);
   check(
-    '六处设施齐备且各自有每日次数',
-    Array.isArray(list0) && list0.length === 6 && list0.every((x) => x.dailyUses > 0),
+    '五处设施齐备（集市已删）且各自有每日次数',
+    Array.isArray(list0) && list0.length === 5 && list0.every((x) => x.dailyUses > 0),
     list0.map((x) => `${x.name}${x.remaining}/${x.dailyUses}`).join(' '),
   );
 
@@ -797,15 +797,30 @@ async function main() {
     dockNoBait.message ?? '',
   );
 
-  // 集市：卖光收成换钱
-  const moneyBeforeMarket = await evaluate(client, `window.__SJY__.debug.money()`);
-  const market = JSON.parse(await evaluate(client, `JSON.stringify(window.__SJY__.debug.facilityUse('market'))`));
-  const moneyAfterMarket = await evaluate(client, `window.__SJY__.debug.money()`);
-  check(
-    '集市把收成一次卖光，钱真的到账',
-    market.ok === true && moneyAfterMarket > moneyBeforeMarket,
-    `${moneyBeforeMarket} → ${moneyAfterMarket} 文（${market.message}）`,
-  );
+  // 卖出途径收敛：集市已删，「一键清仓卖」并进货郎摊的「全卖」。
+  // 这里验证清杂物产出的物资确实进背包（第 2 条诉求：草/石头进背包再卖/制作）
+  const debrisList = JSON.parse(await evaluate(client, `JSON.stringify(window.__SJY__.debug.debris())`));
+  const weed = debrisList.find((d) => d.kind === 'weed') ?? debrisList[0];
+  check('开局农田里有杂物可清（本组前置）', !!weed, debrisList.length ? `共 ${debrisList.length} 处` : '没有杂物');
+
+  if (weed) {
+    await evaluate(client, `window.__SJY__.debug.tool('sickle')`);
+    // 站在杂草所在格。农田格世界坐标 = farmOriginX + col*TILE（左上角），
+    // 格号 = 像素 / TILE。用探针现算，不硬编码
+    const gx = await evaluate(client, `Math.round((window.__SJY__.farmOriginX + ${weed.col} * window.__SJY__.tile) / window.__SJY__.tile)`);
+    const gy = await evaluate(client, `Math.round((window.__SJY__.gridOriginY + ${weed.row} * window.__SJY__.tile) / window.__SJY__.tile)`);
+    await evaluate(client, `window.__SJY__.debug.warp(${gx}, ${gy})`);
+    await sleep(400);
+    const materialBefore = await evaluate(client, `window.__SJY__.debug.count('material:fiber')`);
+    await pressKey(client, ' ', 'Space', 32);
+    await sleep(400);
+    const materialAfter = await evaluate(client, `window.__SJY__.debug.count('material:fiber')`);
+    check(
+      '清杂物产出物资进背包（不再直接给钱）',
+      materialAfter === materialBefore + 1,
+      `纤维 ${materialBefore} → ${materialAfter}（站格 ${gx},${gy} 清 ${weed.kind}）`,
+    );
+  }
 
   await saveShot(client, 'final');
   client.ws.close();

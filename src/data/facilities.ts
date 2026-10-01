@@ -14,10 +14,15 @@ import type { ToolId } from './tools';
  *
  * ## 设计取向一：不种地也能过活，但不如种地
  *
- * 六处设施的日收益都低于同面积的成规模种植。它们存在的意义是
+ * 设施的日收益都低于同面积的成规模种植。它们存在的意义是
  * **给「今天不想种地」一个可选项**，以及给几条不同的日常节奏：
- * 想动手就去林间拾菌，想攒钱就晒菜去集市出货，想换个手气就去渡口。
+ * 想动手就去林间拾菌，想攒钱就晒菜，想换个手气就去渡口。
  * 若把设施收益做到高于种地，玩家会发现种地才是弯路 —— 那是设计事故。
+ *
+ * 2026-10-01 起：**「集市」设施已删除**。它原来的「一键清仓卖收成」与货郎摊
+ * （按 E）的「全卖」重复 —— 卖出途径只该有一个，否则玩家要记三处入口。
+ * 买卖统一走货郎（既买种子又卖收成/物资）；阿云的角色也从「代卖」改成
+ * 「高价收购当日紧俏作物」（见 services.ts）。
  *
  * ## 设计取向二：产出物要**看得见**，而不是只有一块牌子
  *
@@ -38,7 +43,7 @@ import type { ToolId } from './tools';
  * 本模块不依赖 Phaser，可被系统层、界面层与测试共用。
  */
 
-export type FacilityKind = 'orchard' | 'coop' | 'workshop' | 'woods' | 'market' | 'dock';
+export type FacilityKind = 'orchard' | 'coop' | 'workshop' | 'woods' | 'dock';
 
 /** 交互的种类，决定结算走哪条分支 */
 export type FacilityAction = 'gather' | 'craft' | 'sell';
@@ -169,19 +174,6 @@ export const FACILITIES: readonly Facility[] = [
       icon: 'mushroom',
       spots: [at(32, 43), at(36, 45), at(40, 47), at(34, 51)],
     },
-  },
-  {
-    id: 'market',
-    kind: 'market',
-    name: '集市',
-    x: 33,
-    y: 56,
-    radius: 4,
-    dailyUses: 1,
-    action: 'sell',
-    verb: '出货',
-    // 空手：出货是「把货挑来交给摊主」，需要的不是农具
-    visual: { icon: 'preserve', spots: [at(32, 56)] },
   },
   {
     id: 'dock',

@@ -2,16 +2,17 @@ import { describe, expect, it } from 'vitest';
 
 import { CROPS } from '../src/data/crops';
 import { BAIT_ID, produceId, seedId } from '../src/data/items';
+import { todayBuybackCrop } from '../src/data/services';
 import { INITIAL_MONEY } from '../src/config';
 import {
   STARTER_SEED_COUNT,
   advanceOneDay,
   buyBait,
+  buybackFromNpc,
   loadOrStartNew,
   repairWaterwheel,
   restartGame,
   saveNow,
-  sellAllProduce,
   startNewGame,
   takeSnapshot,
 } from '../src/session';
@@ -352,24 +353,27 @@ describe('advanceOneDay —— 推进一日（按钮与快捷键共用这一份�
   });
 });
 
-describe('邻居服务 —— 代卖 / 修水车 / 鱼饵', () => {
-  it('托阿云代卖：清仓全部收成入账，背包清空', () => {
+describe('邻居服务 —— 高价收购 / 修水车 / 鱼饵', () => {
+  it('阿云高价收购：只收当天紧俏作物、限量、给 1.5 倍溢价', () => {
     const w = makeWorld();
-    w.inventory.add(produceId('C01'), 3);
-    w.inventory.add(produceId('C12'), 2);
+    // 第 1 天紧俏作物 = CROPS[0] = C01（黄瓜，牌价 12）
+    const crop = todayBuybackCrop(1);
+    const itemId = produceId(crop.cropId);
+    w.inventory.add(itemId, 5); // 有 5 份，限量只收 3 份
     const moneyBefore = w.economy.money;
 
-    const r = sellAllProduce(w.world);
-    expect(r.count).toBe(5);
-    // 价格按牌价：3×12 + 2×22 = 80
-    expect(r.total).toBe(80);
-    expect(w.economy.money).toBe(moneyBefore + 80);
-    expect(w.inventory.produceTotal()).toBe(0);
+    const r = buybackFromNpc(w.world, 1);
+    expect(r.count).toBe(3); // 限量 3 份
+    expect(r.cropName).toBe(crop.name);
+    // 1.5 倍价：12 × 1.5 = 18，3 份 = 54
+    expect(r.total).toBe(54);
+    expect(w.economy.money).toBe(moneyBefore + 54);
+    expect(w.inventory.countOf(itemId)).toBe(2); // 5 - 3
   });
 
-  it('没有收成时代卖返回 0，不报错', () => {
+  it('没有紧俏作物时高价收购返回 0，不报错', () => {
     const w = makeWorld();
-    const r = sellAllProduce(w.world);
+    const r = buybackFromNpc(w.world, 1);
     expect(r.count).toBe(0);
     expect(r.total).toBe(0);
   });

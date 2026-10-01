@@ -28,17 +28,17 @@ export const FARM_ROWS = 13;
 
 export type MessageKind = 'info' | 'success' | 'warn';
 
-/** 杂物类型：点击清除后给少量金钱，是「低门槛即时反馈」的来源 */
+/** 杂物类型：点击清除后产出制造物资，是「低门槛即时反馈」的来源 */
 export type DebrisKind = 'weed' | 'rock' | 'branch';
-
-/** 清除杂物给的金钱。杂草 1 文、石块 3 文 —— 石块更稀、更值钱 */
-export const DEBRIS_REWARD: Record<DebrisKind, number> = { weed: 1, rock: 3, branch: 2 };
 
 /**
  * 清理杂物同时产出的制造物资（需求 13 的原料来源）。
  *
  * 为什么把物资挂在「清理杂物」而不是新开一套采集交互：清杂物本来就有的动作，
- * 现在除了给钱还给材料 —— 玩家的实际收益变厚了，但没有多一步操作。
+ * 现在既给了材料、材料又能换钱或造东西 —— 玩家的实际收益变厚了，但没有多一步操作。
+ *
+ * 2026-10-01 起：清杂物**不再直接给钱**，价值统一由物资在 items.ts 里的 price 承载
+ * （纤维 3 / 石料 4 / 木料 5）。「捡到即入背包」，想换钱就到货郎那儿卖。
  */
 export const DEBRIS_MATERIAL: Record<DebrisKind, { itemId: string; qty: number }> = {
   weed: { itemId: 'material:fiber', qty: 1 },

@@ -152,7 +152,9 @@ export class ShopScene extends Phaser.Scene {
     const season = time.currentSeason;
     // 只卖当季适播作物的种子（对应任务 3.3：节气切换时货架内容变化）
     const buyable = CROPS.filter((c) => c.sowSeason === season.id);
-    const sellable = inventory.produces();
+    // 卖列 = 收成 + 制造物资。物资来自清理杂物（2026-10-01 起不再直接给钱），
+    // 想换钱就拿到这儿卖 —— 与收成走同一条「卖 1 / 全卖」路径
+    const sellable = [...inventory.produces(), ...inventory.materials()];
 
     this.renderBuyColumn(buyable.map((c) => seedId(c.id)));
     this.renderSellColumn(sellable.map((s) => s.itemId));

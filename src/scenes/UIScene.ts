@@ -97,8 +97,8 @@ export class UIScene extends Phaser.Scene {
   private speedText!: Phaser.GameObjects.Text;
   /** 自动计时的当日进度条（前景，随进度伸缩） */
   private dayProgressBar!: Phaser.GameObjects.Rectangle;
-  /** 顶栏下的常驻目标提示（丰收宴三项条件进度） */
-  private goalText!: Phaser.GameObjects.Text;
+  /** 顶栏下的常驻目标提示（已改为收进帮助面板，见 festivalTitleText） */
+  private festivalTitleText: Phaser.GameObjects.Text | null = null;
 
   private slotRects: Phaser.GameObjects.Rectangle[] = [];
   private slotSwatches: Phaser.GameObjects.Rectangle[] = [];
@@ -203,7 +203,6 @@ export class UIScene extends Phaser.Scene {
     this.scene.bringToTop();
 
     this.createTopBar();
-    this.createGoalBar();
     this.createMessage();
     this.createHotbar();
     this.createToolBar();
@@ -223,7 +222,7 @@ export class UIScene extends Phaser.Scene {
       bus.on('time:changed', (p) => this.renderTime(p.day, p.seasonIndex)),
       bus.on('time:speedChanged', (p) => this.renderSpeed(p.speed)),
       bus.on('money:changed', (p) => this.renderMoney(p.money)),
-      bus.on('ui:message', (p) => this.showMessage(p.text, p.kind)),
+      bus.on('ui:message', (p) => this.showMessage(p.text, p.kind, p.ttlMs)),
       bus.on('inventory:changed', () => this.renderHotbar()),
       bus.on('selection:changed', () => this.renderHotbar()),
       bus.on('audio:volumeChanged', () => this.renderVolumePanel()),
@@ -359,36 +358,23 @@ export class UIScene extends Phaser.Scene {
   }
 
   /**
-   * 顶栏下的常驻目标提示：丰收宴三项条件的一行进度。
+   * 「丰收宴进度」不再常驻在画面上（界面精简诉求），改放在帮助面板
+   * （按 H 打开的菜单式提示框）的「秋分丰收宴」节里动态显示。
    *
-   * 这是「成就感」的锚点 —— 玩家随时知道「我离办成丰收宴还差什么」，
-   * 而不是闷头种地、不知道自己在为什么忙。文案刻意精炼成一行，
-   * 具体缺口在秋分结算里才完整展开。
+   * 这一行标题在面板每次打开、以及相关状态变化时刷新，回答「我还差几件事」。
    */
-  private createGoalBar(): void {
-    // 目标提示与操作说明都在农田外框下方（顶部横带留给「家」的场景绘制）
-    // 目标行紧贴网格下沿（外框底 = 96 + 13×32 = 512），
-    // 给下面的提示条（MESSAGE_Y=532）让路 —— 两行都在工具栏上方
-    this.goalText = addText(this, 150, 514, '', {
-      fontFamily: FONT_FAMILY,
-      fontSize: '12px',
-      color: '#cfe3cd',
-    }).setOrigin(0, 0);
-    this.renderGoal();
-  }
-
-  /** 由当前状态重算目标提示，订阅各相关事件后会自动刷新 */
-  private renderGoal(): void {
+  /** 由当前状态重算丰收宴进度文案 */
+  private festivalProgressLabel(): string {
     const r = judgeFestival(inventory, relation, flags.waterwheel, NPCS.map((n) => n.id));
     const done = r.requirements.filter((x) => x.met).length;
+    return done === 3 ? '秋分丰收宴（已就绪）' : `秋分丰收宴（已达成 ${done}/3）`;
+  }
 
-    // 只留「几项达成」。
-    //
-    // 原本这一行是三段逐项进度拼起来的长句（「丰收宴 0/3 · 0/30（白菜 0） · 未达成 · 未修」），
-    // 夹在网格下沿与提示条之间，每次收获都会闪一下。它回答的问题（具体还差什么）
-    // 其实只在临近秋分时才需要 —— 那一段完整条件已经收进操作说明（H）里。
-    // 常驻的这一个数回答的是更常用的问题：**我离办成还差几件事**。
-    this.goalText.setText(done === 3 ? '丰收宴已就绪 —— 秋分见' : `丰收宴 ${done}/3`);
+  /** 刷新帮助面板里的丰收宴节标题（面板开着时状态变化要跟着变） */
+  private renderGoal(): void {
+    if (this.festivalTitleText) {
+      this.festivalTitleText.setText(this.festivalProgressLabel());
+    }
   }
 
   // -------------------------------------------------------------------------
@@ -679,13 +665,16 @@ export class UIScene extends Phaser.Scene {
 
     let y = py + headH;
     for (const sec of HELP_SECTIONS) {
-      panel.add(
-        addText(this, px + 16, y, sec.title, {
-          fontFamily: FONT_FAMILY,
-          fontSize: '12px',
-          color: '#a5d6a7',
-        }),
-      );
+      // 「秋分丰收宴」这一节的标题带实时进度 —— 面板成了进度信息的
+      // 菜单式入口（界面精简诉求：不再常驻在画面上）
+      const isFestival = sec.title.includes('秋分丰收宴');
+      const titleText = addText(this, px + 16, y, isFestival ? this.festivalProgressLabel() : sec.title, {
+        fontFamily: FONT_FAMILY,
+        fontSize: '12px',
+        color: '#a5d6a7',
+      });
+      panel.add(titleText);
+      if (isFestival) this.festivalTitleText = titleText;
       y += 20;
 
       for (const row of sec.rows) {
@@ -1153,7 +1142,7 @@ export class UIScene extends Phaser.Scene {
     }
   }
 
-  private showMessage(text: string, kind: 'info' | 'success' | 'warn'): void {
+  private showMessage(text: string, kind: 'info' | 'success' | 'warn', ttlMs = 2200): void {
     const color = kind === 'success' ? '#a5d6a7' : kind === 'warn' ? '#ffcc80' : '#ffffff';
 
     this.messageText.setText(text);
@@ -1165,7 +1154,7 @@ export class UIScene extends Phaser.Scene {
     this.messageTween = this.tweens.add({
       targets: this.messageText,
       alpha: 0.3,
-      delay: 2200,
+      delay: ttlMs,
       duration: 600,
     });
   }

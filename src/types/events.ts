@@ -130,7 +130,7 @@ export interface GameEventMap {
   /** 货币变化 */
   'money:changed': { money: number; delta: number };
   /** 界面提示：操作反馈与场景化引导共用（对应交互设计决策 D1） */
-  'ui:message': { text: string; kind: 'info' | 'success' | 'warn' };
+  'ui:message': { text: string; kind: 'info' | 'success' | 'warn'; ttlMs?: number };
 
   /** 清除杂物（杂草/石块/枯枝）成功 */
   'debris:cleared': { x: number; y: number; kind: 'weed' | 'rock' | 'branch' };

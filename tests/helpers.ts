@@ -38,7 +38,7 @@ export function makeWorld() {
   const save = new SaveSystem(bus, store, () => 1_700_000_000_000);
   // flushDelayMs = 0：每次记录立即写盘，测试不必等定时器
   const analytics = new AnalyticsSystem(bus, store, { flushDelayMs: 0, restore: false });
-  const facility = new FacilitySystem(bus, time, inventory, economy);
+  const facility = new FacilitySystem(bus, time, inventory);
 
   bus.on('inventory:changed', () => hotbar.ensureValid(inventory));
 

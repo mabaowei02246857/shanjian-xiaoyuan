@@ -9,11 +9,11 @@ import {
   WORLD_WIDTH,
 } from '../config';
 import { onViewportChange, viewportHeight, viewportWidth } from '../layout';
-import { advanceOneDay, economy, facility, farm, hotbar, inventory, loadOrStartNew, saveNow, time } from '../context';
+import { advanceOneDay, facility, farm, hotbar, inventory, loadOrStartNew, saveNow, time } from '../context';
 import { FACILITIES, type Facility } from '../data/facilities';
 import type { FacilityUseResult } from '../systems/facilitySystem';
 import { CROP_BY_ID } from '../data/crops';
-import { BAIT_ID, FISH_ID } from '../data/items';
+import { BAIT_ID, FISH_ID, ITEM_BY_ID } from '../data/items';
 import { FISHING_TOOL, TOOLS_BY_ID, type ToolId } from '../data/tools';
 import {
   CAST_CHARGE_MS,
@@ -53,7 +53,7 @@ import type { SeasonColors } from '../data/seasons';
 import { SEASONS } from '../data/seasons';
 import { flags } from '../session';
 import { getStage } from '../systems/cropSystem';
-import { DEBRIS_MATERIAL, DEBRIS_REWARD } from '../systems/farmSystem';
+import { DEBRIS_MATERIAL } from '../systems/farmSystem';
 import { upgrades } from '../session';
 import { PLAYER_SPAWN, playerPos } from '../session';
 import type { CropStage } from '../types/game';
@@ -936,7 +936,9 @@ export class FarmScene extends Phaser.Scene {
     const keys = makeSceneryTextures(this);
 
     // ---- 院子东：果园 ----
-    // 果树按行列排布，避开农田网格的右侧留白，玩家仍可走到树间
+    // 果树按行列排布，避开农田网格的右侧留白，玩家仍可走到树间。
+    // 不再另加「果园」大字标签 —— createFacilities 里已有「果园 · 采摘 今日 N/N」
+    // 的木牌，再叠一个黑字纯属噪声（界面精简诉求）
     for (let row = 0; row < 3; row += 1) {
       for (let col = 0; col < 3; col += 1) {
         const x = (ORCHARD_RECT.x1 + 1 + col * 3 + 0.5) * TILE;
@@ -944,11 +946,6 @@ export class FarmScene extends Phaser.Scene {
         this.add.image(x, y, keys.tree).setOrigin(0.5, 1).setScale(0.85).setDepth(DEPTH_SCENERY);
       }
     }
-    addText(this, (ORCHARD_RECT.x1 + 0.5) * TILE, ORCHARD_RECT.y1 * TILE + 2, '果园', {
-      fontFamily: FONT_FAMILY,
-      fontSize: '12px',
-      color: '#3d2f18',
-    }).setDepth(DEPTH_SCENERY + 1);
 
     // ---- 院子东：鸡舍与晒场 ----
     const coopX = (COOP_RECT.x1 + 1) * TILE;
@@ -958,11 +955,6 @@ export class FarmScene extends Phaser.Scene {
       .setOrigin(0.5, 1)
       .setScale(0.62)
       .setDepth(DEPTH_SCENERY);
-    addText(this, coopX, coopY + 4, '鸡舍', {
-      fontFamily: FONT_FAMILY,
-      fontSize: '12px',
-      color: '#3d2f18',
-    }).setOrigin(0.5, 0).setDepth(DEPTH_SCENERY + 1);
 
     // 晒场：一片压实的浅色地面，日后放加工台
     g.fillStyle(0xd8c79a, 0.55);
@@ -972,11 +964,6 @@ export class FarmScene extends Phaser.Scene {
       (WORKSHOP_RECT.x2 - WORKSHOP_RECT.x1 + 1) * TILE,
       (WORKSHOP_RECT.y2 - WORKSHOP_RECT.y1 + 1) * TILE,
     );
-    addText(this, (WORKSHOP_RECT.x1 + 0.5) * TILE, WORKSHOP_RECT.y1 * TILE + 4, '晒场', {
-      fontFamily: FONT_FAMILY,
-      fontSize: '12px',
-      color: '#5b4326',
-    }).setDepth(DEPTH_SCENERY + 1);
 
     // ---- 村东：林间（采集地）----
     // 密一点的树丛，与「可以进去捡东西的地方」在视觉上区分开
@@ -1018,11 +1005,6 @@ export class FarmScene extends Phaser.Scene {
       g.fillStyle(0x6b5a3a, 1);
       g.fillRect(x - 1, y + 4, 3, 12);
     }
-    addText(this, (MARKET_RECT.x1 + 0.5) * TILE, (MARKET_RECT.y1 - 1) * TILE + 4, '集市', {
-      fontFamily: FONT_FAMILY,
-      fontSize: '12px',
-      color: '#3d2f18',
-    }).setDepth(DEPTH_SCENERY + 1);
 
     // ---- 河东：渡口 ----
     const dockY = DOCK_RECT.y2 * TILE;
@@ -1032,12 +1014,9 @@ export class FarmScene extends Phaser.Scene {
     for (let x = DOCK_RECT.x1 * TILE; x <= (DOCK_RECT.x2 + 1) * TILE; x += 24) {
       g.lineBetween(x, dockY, x, dockY + 18);
     }
-    addText(this, (DOCK_RECT.x1 + 0.5) * TILE, dockY - 16, '渡口', {
-      fontFamily: FONT_FAMILY,
-      fontSize: '12px',
-      color: '#2f4a5c',
-    }).setDepth(DEPTH_SCENERY + 1);
-    this.makeSign(DOCK_RECT.x1, DOCK_RECT.y1, '回村里');
+    // 渡口不另立「回村里」路牌：河边已经有一块（createRiver），
+    // 这里再立一块就是两块牌子、只有一个能用，是重复。渡口的交互点是
+    // createFacilities 里那块「渡口 · 下网 今日 N/N」的设施牌
   }
 
   /**
@@ -1659,15 +1638,18 @@ export class FarmScene extends Phaser.Scene {
       return;
     }
 
-    const cleared = farm.clearDebris(col, row);
-    if (!cleared) return;
+    // 先入包、成功才清地 —— 反过来会导致「草没了、东西也没拿到」两头落空。
+    // 产出制造物资（需求 13）：清杂物不再直接给钱，而是「捡到即入背包」——
+    // 想换钱就拿到货郎那儿卖，想做东西就留着。价值统一由物资的 price 承载
+    const material = DEBRIS_MATERIAL[kind];
+    const added = material ? inventory.add(material.itemId, material.qty) : null;
+    if (material && added && !added.ok) {
+      bus.emit('ui:message', { text: added.reason, kind: 'warn' });
+      return; // 地不动，杂物还在
+    }
 
-    const reward = DEBRIS_REWARD[cleared];
-    economy.gain(reward);
-
-    // 同时产出制造物资（需求 13）：清杂物这一下既是收入、也是攒料
-    const material = DEBRIS_MATERIAL[cleared];
-    if (material) inventory.add(material.itemId, material.qty);
+    const removed = farm.clearDebris(col, row);
+    if (!removed) return;
 
     // 移除该格的全部精灵（一格可能有多株草）—— 带一点向上飘散的消失动画
     const sprites = this.debrisSprites.get(`${col},${row}`) ?? [];
@@ -1683,11 +1665,12 @@ export class FarmScene extends Phaser.Scene {
     }
     this.debrisSprites.delete(`${col},${row}`);
 
-    // 飘字：+N 文
-    this.floatText(col, row, `+${reward} 文`, '#ffd54f');
+    // 飘字：+物资名
+    const matName = material ? (ITEM_BY_ID.get(material.itemId)?.name ?? material.itemId) : '';
+    this.floatText(col, row, `+${matName} ×${material!.qty}`, '#ffd54f');
     this.showTool(need);
-    const what = cleared === 'weed' ? '割掉了一丛杂草' : cleared === 'rock' ? '搬走了一块石头' : '拾起一根枯枝';
-    bus.emit('ui:message', { text: `${what}（+${material?.qty ?? 0} 物资）`, kind: 'info' });
+    const what = removed === 'weed' ? '割掉了一丛杂草' : removed === 'rock' ? '搬走了一块石头' : '拾起一根枯枝';
+    bus.emit('ui:message', { text: `${what}，得到${matName} —— 可到货郎那儿卖，或留着做东西`, kind: 'info' });
     saveNow();
   }
 
@@ -2205,7 +2188,9 @@ export class FarmScene extends Phaser.Scene {
       onComplete: () => {
         // 全黑之后才落位：这样玩家看不到「画面瞬间跳到别处」
         this.setTile(door.to.x, door.to.y, door.face);
-        bus.emit('ui:message', { text: door.msg, kind: 'info' });
+        // 落位提示是「到哪了」这类看完即忘的信息，只停留 1.4 秒，
+        // 不像操作反馈要留够读的时间（界面精简诉求）
+        bus.emit('ui:message', { text: door.msg, kind: 'info', ttlMs: 1400 });
         saveNow();
         this.tweens.add({
           targets: this.curtain,

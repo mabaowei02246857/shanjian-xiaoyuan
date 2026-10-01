@@ -325,7 +325,6 @@ describe('一屏一区 —— 每个区域都要走得到屏幕的四条边', ()
       coop: COOP_RECT,
       workshop: WORKSHOP_RECT,
       woods: WOODS_RECT,
-      market: MARKET_RECT,
       dock: DOCK_RECT,
     };
     for (const f of FACILITIES) {
