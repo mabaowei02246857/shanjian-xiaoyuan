@@ -46,6 +46,7 @@ import {
   isWalkableTile,
   regionAtPlayer,
   regionFirstRow,
+  regionOfRow,
   regionTop,
 } from '../data/worldMap';
 import type { RegionId } from '../data/worldMap';
@@ -663,6 +664,13 @@ export class FarmScene extends Phaser.Scene {
     for (const gx of [this.gridOf(px - halfW), this.gridOf(px + halfW)]) {
       for (const gy of [this.gridOf(top), this.gridOf(bottom)]) {
         if (!this.walkable(gx, gy)) return false;
+        // 「一屏一区」的区域边界：相邻区域的可走区首尾相接，光靠 walkable
+        // 会让角色在河边顶行直接跨进村子（第 59 行也「可走」）—— 于是
+        // 人穿进了隔壁区、相机却还锁在本区，角色在屏幕上越走越远、脱离画面。
+        // 跨区域只允许踩传送门；其余一律拦下，切区必须走路牌。
+        if (regionOfRow(gy) !== this.regionId && !DOORS.some((d) => d.at.x === gx && d.at.y === gy)) {
+          return false;
+        }
       }
     }
     return true;
@@ -2245,6 +2253,20 @@ export class FarmScene extends Phaser.Scene {
    *
    * 返回被推进的地块数。
    */
+  /**
+   * 测试专用：站在指定格上触发传送（走真实的 useDoor 路径）。
+   *
+   * headless 里合成按键（F / 右键）不可靠，而「切区域」是「一屏一区」的核心路径。
+   * 返回是否真的找到了该格上的门/路牌 —— 找不到时测试会立刻暴露坐标算错。
+   */
+  debugUseDoorAt(x: number, y: number): boolean {
+    const door = DOORS.find((d) => d.at.x === x && d.at.y === y);
+    if (!door) return false;
+    this.setTile(x, y, door.face);
+    this.useDoor(door);
+    return true;
+  }
+
   debugRipen(): number {
     const today = time.currentDay;
     let target = today;

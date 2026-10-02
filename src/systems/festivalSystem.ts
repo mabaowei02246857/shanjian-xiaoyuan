@@ -1,5 +1,5 @@
 import { CROP_BY_ID } from '../data/crops';
-import { WATERWHEEL_COST } from '../data/services';
+import { WATERWHEEL_COST, WATERWHEEL_WOOD } from '../data/services';
 import { REQUIRED_FINAL_LEVEL } from '../data/npcs';
 import type { InventorySystem } from './inventorySystem';
 import type { RelationSystem } from './relationSystem';
@@ -93,7 +93,7 @@ export function judgeFestival(
       progress: relationsMet ? '已达成' : '未达成',
     },
     {
-      label: `修好水车（陈伯处，${WATERWHEEL_COST} 文）`,
+      label: `修好水车（陈伯处，${WATERWHEEL_COST} 文 + 木料 ${WATERWHEEL_WOOD}）`,
       met: waterwheel,
       progress: waterwheel ? '已修好' : '未修',
     },

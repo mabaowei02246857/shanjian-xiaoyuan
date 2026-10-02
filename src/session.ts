@@ -1,7 +1,7 @@
 import type { EventBus } from './bus';
 import { CROPS } from './data/crops';
-import { BAIT_ID, requireItem, seedId } from './data/items';
-import { BAIT_PRICE, BUYBACK_LIMIT, BUYBACK_MULTIPLIER, buybackItemId, todayBuybackCrop, WATERWHEEL_COST } from './data/services';
+import { BAIT_ID, MATERIAL_IDS, requireItem, seedId } from './data/items';
+import { BAIT_PRICE, BUYBACK_LIMIT, BUYBACK_MULTIPLIER, buybackItemId, todayBuybackCrop, WATERWHEEL_COST, WATERWHEEL_WOOD } from './data/services';
 import type { ToolUpgrades } from './systems/craftSystem';
 import type { AnalyticsSystem } from './systems/analyticsSystem';
 import type { EconomySystem } from './systems/economySystem';
@@ -115,17 +115,28 @@ export function buybackFromNpc(world: GameWorld, day: number): { count: number; 
 }
 
 /**
- * 请陈伯修水车（500 文）：修好后每天自动浇灌所有已播种的地块 ——
+ * 请陈伯修水车（500 文 + 木料 20）：修好后每天自动浇灌所有已播种的地块 ——
  * 「维修」类服务的落地，也是终局条件之三的真实形态（钱要**花出去**修成实物，
- * 而不是攒着不动）。重复委托 / 钱不够都会被拒绝。
+ * 而不是攒着不动）。重复委托 / 钱不够 / 木料不够都会被拒绝。
+ *
+ * 为什么既要钱又要木料：钱衡量「请人干活的工钱」，木料是「修水车要的料」——
+ * 木料只能靠清枯枝攒（没有别的来源），这让「收集循环」在终局里真正闭环，
+ * 而不是一件「开局见过、之后再也用不上」的物资。
  */
 export function repairWaterwheel(world: GameWorld): { ok: boolean; reason?: string } {
   if (flags.waterwheel) return { ok: false, reason: '水车已经修好了' };
   if (world.economy.money < WATERWHEEL_COST) {
     return { ok: false, reason: `钱不够（修水车要 ${WATERWHEEL_COST} 文）` };
   }
+  if (world.inventory.countOf(MATERIAL_IDS.wood) < WATERWHEEL_WOOD) {
+    return {
+      ok: false,
+      reason: `木料不够（修水车要 ${WATERWHEEL_WOOD} 份，现有 ${world.inventory.countOf(MATERIAL_IDS.wood)} 份）—— 清院子里的枯枝能攒木料`,
+    };
+  }
 
   world.economy.spend(WATERWHEEL_COST);
+  world.inventory.remove(MATERIAL_IDS.wood, WATERWHEEL_WOOD);
   flags.waterwheel = true;
   world.farm.autoWater = true;
   world.bus.emit('waterwheel:repaired', {});

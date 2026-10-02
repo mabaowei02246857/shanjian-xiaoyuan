@@ -822,6 +822,59 @@ async function main() {
     );
   }
 
+  // 木料：清枯枝是它**唯一**的来源，而修水车（终局条件之三）要 20 份。
+  // 这条链一旦断了，木料就成了「见过但永远攒不够」的死资源
+  const branch = debrisList.find((d) => d.kind === 'branch');
+  check('地图上有枯枝（木料的唯一来源）', !!branch, `枯枝 ${debrisList.filter((d) => d.kind === 'branch').length} 处`);
+
+  if (branch) {
+    await evaluate(client, `window.__SJY__.debug.tool('hoe')`);
+    const bx = await evaluate(client, `Math.round((window.__SJY__.farmOriginX + ${branch.col} * window.__SJY__.tile) / window.__SJY__.tile)`);
+    const by = await evaluate(client, `Math.round((window.__SJY__.gridOriginY + ${branch.row} * window.__SJY__.tile) / window.__SJY__.tile)`);
+    await evaluate(client, `window.__SJY__.debug.warp(${bx}, ${by})`);
+    await sleep(400);
+    const woodBefore = await evaluate(client, `window.__SJY__.debug.count('material:wood')`);
+    await pressKey(client, ' ', 'Space', 32);
+    await sleep(400);
+    const woodAfter = await evaluate(client, `window.__SJY__.debug.count('material:wood')`);
+    check('清枯枝 → 木料 +1（修水车要 20 份）', woodAfter === woodBefore + 1, `木料 ${woodBefore} → ${woodAfter}`);
+  }
+
+  // ---- 区域边界：相邻区域的可走区首尾相接，不拦住就会「穿区」 ----
+  // 上一版的 bug：在河边顶行往上走能直接走进村子（第 59 行也「可走」），
+  // 而相机还锁在河边 —— 人在屏幕上越走越远、脱离画面
+  await evaluate(client, `window.__SJY__.debug.warp(14, 60)`);
+  await sleep(600);
+  const beforeUp = JSON.parse(await evaluate(client, `JSON.stringify(window.__SJY__.debug.pos())`));
+  await client.send('Input.dispatchKeyEvent', {
+    type: 'keyDown', key: 'w', code: 'KeyW', windowsVirtualKeyCode: 87, nativeVirtualKeyCode: 87,
+  });
+  await sleep(700);
+  await client.send('Input.dispatchKeyEvent', {
+    type: 'keyUp', key: 'w', code: 'KeyW', windowsVirtualKeyCode: 87, nativeVirtualKeyCode: 87,
+  });
+  await sleep(300);
+  const afterUp = JSON.parse(await evaluate(client, `JSON.stringify(window.__SJY__.debug.pos())`));
+  const camAfterUp = JSON.parse(await evaluate(client, `JSON.stringify(window.__SJY__.debug.camera())`));
+  check(
+    '河边顶行往上走被拦住（不穿进村子）',
+    afterUp.ty >= 60 && camAfterUp.y === 1920,
+    `ty ${beforeUp.ty} → ${afterUp.ty}，相机 y=${camAfterUp.y}`,
+  );
+
+  // 路牌传送：人和画面必须**一起**换区
+  await evaluate(client, `window.__SJY__.debug.warp(4, 64)`);
+  await sleep(600);
+  const doorOk = await evaluate(client, `window.__SJY__.debug.useDoor(4, 64)`);
+  await sleep(1200);
+  const afterDoor = JSON.parse(await evaluate(client, `JSON.stringify(window.__SJY__.debug.pos())`));
+  const camAfterDoor = JSON.parse(await evaluate(client, `JSON.stringify(window.__SJY__.debug.camera())`));
+  check(
+    '路牌传送：角色与相机一起换区',
+    doorOk === true && afterDoor.ty < 60 && camAfterDoor.y === 1280,
+    `ty → ${afterDoor.ty}（村里），相机 y=${camAfterDoor.y}`,
+  );
+
   await saveShot(client, 'final');
   client.ws.close();
 

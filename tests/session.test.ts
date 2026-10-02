@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 
 import { CROPS } from '../src/data/crops';
-import { BAIT_ID, produceId, seedId } from '../src/data/items';
+import { BAIT_ID, MATERIAL_IDS, produceId, seedId } from '../src/data/items';
 import { todayBuybackCrop } from '../src/data/services';
 import { INITIAL_MONEY } from '../src/config';
 import {
@@ -378,13 +378,15 @@ describe('邻居服务 —— 高价收购 / 修水车 / 鱼饵', () => {
     expect(r.total).toBe(0);
   });
 
-  it('修水车：扣 500 文、点亮旗帜并开启自动浇水；重复委托被拒', () => {
+  it('修水车：扣 500 文 + 20 木料、点亮旗帜并开启自动浇水；重复委托被拒', () => {
     const w = makeWorld();
     w.economy.load({ money: 600 });
+    w.inventory.add(MATERIAL_IDS.wood, 20);
 
     const r = repairWaterwheel(w.world);
     expect(r.ok).toBe(true);
     expect(w.economy.money).toBe(100);
+    expect(w.inventory.countOf(MATERIAL_IDS.wood)).toBe(0);
     expect(w.farm.autoWater).toBe(true);
 
     // 快照应带上水车状态
@@ -393,6 +395,17 @@ describe('邻居服务 —— 高价收购 / 修水车 / 鱼饵', () => {
 
     // 再修一次：拒绝
     expect(repairWaterwheel(w.world).ok).toBe(false);
+  });
+
+  it('木料不够修水车 → 拒绝且状态不变', () => {
+    const w = makeWorld();
+    w.economy.load({ money: 600 });
+    // 只有 19 份木料，差 1 份
+    w.inventory.add(MATERIAL_IDS.wood, 19);
+    const r = repairWaterwheel(w.world);
+    expect(r.ok).toBe(false);
+    expect(w.farm.autoWater).toBe(false);
+    expect(takeSnapshot(w.world).waterwheel).toBe(false);
   });
 
   it('钱不够修水车 → 拒绝且状态不变', () => {

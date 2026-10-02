@@ -232,6 +232,19 @@ game.events.once(Phaser.Core.Events.READY, () => {
     // 背包容量与物品（制造/扩容验证用，只读）
     bag: () => ({ used: inventory.usedSlots, capacity: inventory.capacity }),
     count: (itemId: string) => inventory.countOf(itemId),
+    /**
+     * 走到门/路牌上并触发传送（走 FarmScene 的真实路径 useDoor）。
+     *
+     * 为什么要有这个：headless 里合成按键（F / 右键）不可靠，而「切区域」又是
+     * 「一屏一区」的核心路径 —— 没有探针就验不到它。
+     * 返回落位后的位置与相机，用来断言「人和画面一起换了区」。
+     */
+    useDoor: (x: number, y: number) => {
+      const scene = game.scene.getScene('FarmScene') as unknown as {
+        debugUseDoorAt: (x: number, y: number) => boolean;
+      };
+      return scene.debugUseDoorAt(x, y);
+    },
     // 测试专用：直接发放材料，免得为了验一次制造要先清半小时杂物
     give: (itemId: string, qty = 1) => inventory.add(itemId, qty).ok,
     // 杂物清单（测试用）：找出杂草/石块所在的格。

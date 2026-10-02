@@ -9,8 +9,11 @@
 import { CROPS } from './crops';
 import { produceId } from './items';
 
-/** 修水车的费用（立项文档：500 文）。交给陈伯一次付清 */
+/** 修水车的费用（立项文档：500 文 + 木料 20）。交给陈伯一次付清 */
 export const WATERWHEEL_COST = 500;
+
+/** 修水车所需的木料（立项文档：木料 20 —— 终局让「清枯枝攒木料」有了用武之地） */
+export const WATERWHEEL_WOOD = 20;
 
 /** 鱼饵单价。钓鱼的消耗品，向小满购买 */
 export const BAIT_PRICE = 5;
@@ -60,8 +63,8 @@ export interface NpcService {
 
 /** 每位邻居提供的服务。村民各司其职 —— 都挤给一个人会稀释角色定位 */
 export const NPC_SERVICES: Record<string, readonly NpcService[]> = {
-  // 陈伯（功能型）：维修 —— 修水车是终局条件之三的真实形态
-  N01: [{ id: 'repair-waterwheel', label: '请陈伯修水车', price: WATERWHEEL_COST }],
+  // 陈伯（功能型）：维修 —— 修水车是终局条件之三的真实形态（500 文 + 木料 20）
+  N01: [{ id: 'repair-waterwheel', label: `请陈伯修水车（${WATERWHEEL_COST} 文 + 木料 ${WATERWHEEL_WOOD}）`, price: WATERWHEEL_COST }],
   // 阿云（经济型）：高价收购 —— 只收当天指定的紧俏作物、限量、给 1.5 倍溢价
   N02: [{ id: 'buyback', label: '卖给阿云（高价）', price: 0 }],
   // 小满（情感型）：卖鱼饵 —— 给「去邻居家」一个与钓鱼线的连接点
