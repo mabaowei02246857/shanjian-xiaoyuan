@@ -194,6 +194,12 @@ export class FarmScene extends Phaser.Scene {
    * 树上只挂着 2 颗果子」这种自相矛盾。
    */
   private facilityPickups = new Map<string, Phaser.GameObjects.Image[]>();
+  /**
+   * 立过的牌子/标语文字（只增不减，重开时随场景重建）。
+   * 存在的理由是**可被测试读**：林间那块「林间 · 拾取」路牌被删了，
+   * 但「什么时候又立起一块牌子来」这种事，只有断言才拦得住。
+   */
+  private signLabels: string[] = [];
 
   /**
    * 每处设施**今天已经被采走的点位序号**。
@@ -420,6 +426,9 @@ export class FarmScene extends Phaser.Scene {
       // 那种状态下随手点在田里最容易误锄掉一块地
       bus.on('help:opened', () => this.setFarmInputEnabled(false)),
       bus.on('help:closed', () => this.setFarmInputEnabled(true)),
+      // 菜单面板（含「清档重开」）：开着时地块必须冻住
+      bus.on('menu:opened', () => this.setFarmInputEnabled(false)),
+      bus.on('menu:closed', () => this.setFarmInputEnabled(true)),
       // 清档重开：整块地图回到初始状态，需要整体重绘
       bus.on('game:restarted', () => {
         // 角色回到出生点（自己屋里）—— startNewGame 已重置 playerPos
@@ -986,10 +995,12 @@ export class FarmScene extends Phaser.Scene {
         .setScale(0.8)
         .setDepth(DEPTH_SCENERY);
     }
-    // ⚠️ 路牌的下标不能贴着区域的第一行：makeSign 会把文字挂在牌子上方 54 px 处，
-    // 贴边放的话标签会越过区域边界、画到**上一屏**去（林间这块牌子就曾经
-    // 出现在「屋内」那一屏的右下角）。一屏一区之后，区域内的绘制必须自觉待在区内。
-    this.makeSign(WOODS_RECT.x1 + 1, WOODS_RECT.y1 + 2, '林间 · 拾取');
+    // 林间**不立路牌**（2026-10-02）：它的用法就该和割草一样 ——
+    // 拿着镰刀走过去，看见蘑菇直接点。立一块「林间 · 拾取」的牌子反而把
+    // 「这是一片可以进去捡东西的林子」说成了「这里有个需要操作的设施」，
+    // 而且牌子上的标语本身也是界面噪声。产出物就摆在林子里，看见了点即可。
+    // （⚠️ 若日后还要在这里加路牌：下标不能贴着区域第一行 —— makeSign 会把
+    //  文字挂在牌子上方 54 px 处，贴边放会越过区域边界画到上一屏去。）
 
     // ---- 村东：集市 ----
     g.fillStyle(0xb8a06a, 0.6);
@@ -1139,7 +1150,12 @@ export class FarmScene extends Phaser.Scene {
   }
 
   /**
-   * 按点位记录点亮/变暗产出物。变暗而不是消失 —— 玩家据此知道明天还会有。
+   * 摘掉的产出物**从树上消失**，没摘的留在原地。
+   *
+   * 2026-10-01 改过一次：原本是「变暗留在树上」，想表达「明天还会有」。
+   * 但玩家的实际读法是「我摘了，它怎么还在」—— 摘走就该从画面上消失，
+   * 这是「我的操作生效了」的最直接反馈；「明天还会长」由换日时它重新出现来表达，
+   * 不需要靠一具半透明的尸体留在树上。
    *
    * **这里只看记录、不做任何对齐**。对齐放在 syncPickedWithFacility 里、
    * 只在状态被外部改写的时机跑 —— 原因见那里的注释。
@@ -1149,9 +1165,9 @@ export class FarmScene extends Phaser.Scene {
       const taken = this.pickedSpots.get(id);
       list.forEach((img, i) => {
         const gone = taken?.has(i) ?? false;
-        img.setAlpha(gone ? 0.14 : 1);
-        // 摘过的点不再响应点击。让它还能点、点了却没反应，
-        // 比直接不响应更难理解 —— 反馈应当是「它已经不在了」
+        img.setVisible(!gone);
+        img.setAlpha(1);
+        // 摘过的点不再响应点击 —— 它已经不在画面上了
         if (gone) img.disableInteractive();
         else img.setInteractive({ useHandCursor: true });
       });
@@ -2267,6 +2283,22 @@ export class FarmScene extends Phaser.Scene {
     return true;
   }
 
+  /**
+   * 测试专用：某设施的产出物有多少颗**还看得见**。
+   *
+   * 摘掉的果子要真的从画面上消失（曾经是变暗留在树上，玩家的读法是
+   * 「我摘了它怎么还在」）。可见数变少才说明「消失」这条生效了。
+   */
+  debugFacilityVisible(id: string): { total: number; visible: number } {
+    const list = this.facilityPickups.get(id) ?? [];
+    return { total: list.length, visible: list.filter((img) => img.visible).length };
+  }
+
+  /** 测试专用：场景里立过的所有牌子/标语文字 */
+  debugSignTexts(): string[] {
+    return [...this.signLabels];
+  }
+
   debugRipen(): number {
     const today = time.currentDay;
     let target = today;
@@ -2354,6 +2386,7 @@ export class FarmScene extends Phaser.Scene {
    * 它在画面上必须比装饰物更显眼。
    */
   private makeSign(gx: number, gy: number, label: string): void {
+    this.signLabels.push(label);
     const key = makeSignTexture(this);
     const cx = (gx + 0.5) * TILE;
     const cy = (gy + 0.5) * TILE;

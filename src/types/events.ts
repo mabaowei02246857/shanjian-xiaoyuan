@@ -239,6 +239,16 @@ export interface GameEventMap {
    */
   'help:opened': Record<string, never>;
   'help:closed': Record<string, never>;
+
+  /**
+   * 菜单面板的开合（底部「菜单」按钮）。
+   *
+   * 与上面几种模态同类：面板盖住画面时下层场景要冻结输入。
+   * 菜单里放着「清档重开」，开着时绝不能让底下的地块还响应点击 ——
+   * 一边弹菜单一边误锄一块地，是最糟的一类误操作。
+   */
+  'menu:opened': Record<string, never>;
+  'menu:closed': Record<string, never>;
 }
 
 /** 全部合法事件名 */

@@ -52,16 +52,30 @@ const FALLBACK_LAYOUT = {
   cols: 20,
   rows: 13,
   renderScale: 2,
+  // 2026-10-02：底部三个按钮（下一天/货郎/清档重开）收进菜单，
+  // 背包格 52 → 40、间距 8 → 6，底边少占一百多像素（不再压住鸡舍与果园）
   bottomBar: {
     hotbarY: 574,
-    hotbarSlot: 52,
-    hotbarGap: 8,
+    hotbarSlot: 40,
+    hotbarGap: 6,
     slots: 8,
-    buttonW: 84,
-    buttonCenterY: 600,
-    dayButtonX: 628,
-    shopButtonX: 724,
-    restartButtonX: 820,
+    buttonW: 64,
+    buttonCenterY: 594,
+    menuButtonX: 669,
+    toolbarX: 259,
+  },
+  // 菜单面板：按 960 基准布局（居中由容器锚点负责），点击时另加 modalShift
+  menu: {
+    panelX: 346,
+    panelY: 162,
+    panelW: 268,
+    panelH: 316,
+    rowCenterX: 480,
+    dayButtonY: 265,
+    shopButtonY: 311,
+    helpButtonY: 357,
+    volumeButtonY: 403,
+    restartButtonY: 449,
   },
 };
 
@@ -99,10 +113,27 @@ const HUD_REGIONS = {
   get money() {
     return moneyRegion();
   },
-  // 日期文字在 x196..330（13px）、流速按钮从 448 起 —— 采样区只框住日期，
-  // 否则「第 N 日」的数字变化会落在采样区外，指纹永远不变（假阴性）
+  // 2026-10-02：顶栏精简为「只留季节与钱」，日期挪进了菜单头部。
+  // 采样点随之改到菜单里（见 hashMenuDay），这里保留仅为兼容旧引用
   day: [190, 10, 150, 30],
 };
+
+/**
+ * 菜单头部「节气 · 第 N 日」那一行的指纹。
+ *
+ * 日期从顶栏挪进菜单之后，顶栏原位置的像素就不再变化 —— 继续采样那里
+ * 会得到一个永远不变的指纹（假阴性：功能其实是好的，断言却说是坏的）。
+ * 所以采样菜单里真正显示日期的那一行，前后各开关一次菜单。
+ */
+async function hashMenuDay(client, t) {
+  await evaluate(client, `window.__SJY__.menuPanel(true)`);
+  await sleep(260);
+  const x = L.menu.panelX + modalShift() + 12;
+  const h = await hashCanvasRegion(client, t, x, L.menu.panelY + 28, 240, 20);
+  await evaluate(client, `window.__SJY__.menuPanel(false)`);
+  await sleep(260);
+  return h;
+}
 
 // 当期适播作物（芒种 → 黄豆 C03），生长日 9
 const GROW_DAYS = 9;
@@ -334,9 +365,18 @@ async function pressKey(client, key, code, keyCode) {
 /** E：开合货郎摊位（对齐主流农场游戏的交互键位） */
 const pressE = (client) => pressKey(client, 'e', 'KeyE', 69);
 
-/** 点底部「下一天」按钮 —— 时间推进已改由按钮触发（鼠标可走完全流程） */
+/**
+ * 点「下一天」—— 2026-10-02 起它收进了菜单（底部那条按钮全并进菜单，
+ * 为了不再压住院子里的鸡舍、果园和出门的路）。
+ * 所以是两步：点底部「菜单」按钮 → 点菜单里的「下一天」。
+ * 菜单行的坐标由 menuLayout 提供，与界面读同一份数。
+ */
 async function advanceDayByButton(client, t) {
-  await clickCanvas(client, t, L.bottomBar.dayButtonX, L.bottomBar.buttonCenterY);
+  await clickCanvas(client, t, L.bottomBar.menuButtonX, L.bottomBar.buttonCenterY);
+  await sleep(300);
+  // 菜单面板按 960 基准布局、靠容器锚点居中 —— 点里面的行要补上 modalShift
+  await clickCanvas(client, t, L.menu.rowCenterX + modalShift(), L.menu.dayButtonY);
+  await sleep(300);
 }
 
 /** 画布坐标区域的像素指纹 */
@@ -357,8 +397,8 @@ async function hashHud(client, t, name) {
 /** 工具栏第 i 格的指纹（格子左上角由 bottomBar 布局推得） */
 const hashSlot = (client, t, i) => {
   const bb = L.bottomBar;
-  const toolbarX = (L.viewWidth - (bb.slots * bb.hotbarSlot + (bb.slots - 1) * bb.hotbarGap + 16 + bb.buttonW * 3 + 12 * 2)) / 2;
-  const slotX = toolbarX + i * (bb.hotbarSlot + bb.hotbarGap);
+  // 左边界直接读界面那份 layout —— 自己推公式会在布局改动后静默错位
+  const slotX = bb.toolbarX + i * (bb.hotbarSlot + bb.hotbarGap);
   return hashCanvasRegion(client, t, slotX, bb.hotbarY, bb.hotbarSlot, bb.hotbarSlot);
 };
 
@@ -479,10 +519,10 @@ async function main() {
 
   // ---- 场景 2：推进日历 ----
   console.log('\n[2] 时间推进（改由底部按钮触发，鼠标可走完全流程）');
-  const dayBefore = await hashHud(client, t, 'day');
+  const dayBefore = await hashMenuDay(client, t);
   await advanceDayByButton(client, t);
-  const dayAfter = await hashHud(client, t, 'day');
-  check('点「下一天」→ 游戏日推进，HUD 日期刷新', dayBefore !== dayAfter, `${dayBefore} → ${dayAfter}`);
+  const dayAfter = await hashMenuDay(client, t);
+  check('点「下一天」→ 游戏日推进，菜单里的日期刷新', dayBefore !== dayAfter, `${dayBefore} → ${dayAfter}`);
 
   // ---- 场景 3：灌溉至成熟 → 收获 ----
   console.log('\n[3] 灌溉至成熟 → 收获 → 入库');
@@ -578,7 +618,10 @@ async function main() {
   // ---- 场景 7：清档重开 ----
   console.log('\n[7] 清档重开');
   const dayBeforeRestart = await evaluate(client, `window.__SJY__.debug.day()`);
-  await clickCanvas(client, t2, L.bottomBar.restartButtonX, L.bottomBar.buttonCenterY);
+  // 「清档重开」也收进了菜单（同上）
+  await clickCanvas(client, t2, L.bottomBar.menuButtonX, L.bottomBar.buttonCenterY);
+  await sleep(300);
+  await clickCanvas(client, t2, L.menu.rowCenterX + modalShift(), L.menu.restartButtonY);
   await sleep(400);
   const dayAfterRestart = await evaluate(client, `window.__SJY__.debug.day()`);
   const plotAfterRestart = JSON.stringify(await evaluate(client, `window.__SJY__.debug.plot(0, 0)`));
@@ -762,6 +805,42 @@ async function main() {
     '点第 2 号产出物 → 灭的是第 2 号（不是按顺序补位）',
     pick.result.ok === true && Array.isArray(pick.picked) && pick.picked.includes(2),
     `结算 ok=${pick.result?.ok}，已摘点位 [${pick.picked}]`,
+  );
+
+  // 摘掉的果子要**从画面上消失**（2026-10-02 改）。
+  // 之前是「变暗留在树上」，玩家的实际读法是「我摘了，它怎么还在」——
+  // 摘走就该消失，这是「我的操作生效了」最直接的反馈。
+  // 换日重置：今天摘干净了，明天还得重新有。
+  const visAfterPick = JSON.parse(
+    await evaluate(client, `JSON.stringify(window.__SJY__.debug.facilityVisible('orchard'))`),
+  );
+  check(
+    '采摘过的果子在画面上消失（不是变暗留在树上）',
+    visAfterPick.total > 0 && visAfterPick.visible < visAfterPick.total,
+    `共 ${visAfterPick.total} 颗，可见 ${visAfterPick.visible} 颗`,
+  );
+
+  // 林间不该再立「林间 · 拾取」路牌（2026-10-02 删）。
+  // 它的用法就该和割草一样：拿着镰刀走过去，看见蘑菇直接点。
+  // 牌子反而把「可以进去捡东西的林子」说成了「这里有个需要操作的设施」。
+  const signTexts = JSON.parse(await evaluate(client, `JSON.stringify(window.__SJY__.debug.signTexts())`));
+  check(
+    '林间没有路牌标语（改成「走过去直接点」）',
+    !signTexts.some((s) => /林间|拾取/.test(s)),
+    signTexts.length ? `现有牌子：${signTexts.join('、')}` : '一处牌子都没有',
+  );
+
+  // 屋内没有活干 → 工具条 / 背包 / 菜单按钮整组隐藏，把画面还给这间屋子
+  await evaluate(client, `window.__SJY__.debug.warp(16, 22)`);
+  await sleep(600);
+  const hudInRoom = await evaluate(client, `window.__SJY__.debug.hudVisible()`);
+  await evaluate(client, `window.__SJY__.debug.warp(16, 10)`);
+  await sleep(600);
+  const hudOutRoom = await evaluate(client, `window.__SJY__.debug.hudVisible()`);
+  check(
+    '屋内隐藏工具栏与背包，进屋即出、回来即现',
+    hudInRoom === false && hudOutRoom === true,
+    `屋内可见=${hudInRoom}，院子可见=${hudOutRoom}`,
   );
 
   // 设施与工具挂钩：拿错工具时拦住，并说清该换哪一件

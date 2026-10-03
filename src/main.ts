@@ -9,6 +9,7 @@ import { BAIT_ID, FISH_ID } from './data/items';
 import type { ToolId } from './data/tools';
 import { ORIGIN_X } from './data/worldMap';
 import { bottomBarLayout } from './scenes/bottomBarLayout';
+import { menuLayout } from './scenes/menuLayout';
 import { DialogueScene } from './scenes/DialogueScene';
 import { FarmScene } from './scenes/FarmScene';
 import { FestivalScene } from './scenes/FestivalScene';
@@ -169,9 +170,19 @@ game.events.once(Phaser.Core.Events.READY, () => {
   cols: farm.width,
   rows: farm.height,
   renderScale: RENDER_SCALE,
-  // 底部栏（含三个操作按钮的中心坐标）。同样是 getter，随视口居中
+  // 底部栏（背包格 + 菜单按钮的中心坐标）。同样是 getter，随视口居中
   get bottomBar() {
     return bottomBarLayout();
+  },
+  // 菜单面板：头部状态与各行的中心坐标。测试点菜单里的按钮要读同一份数
+  get menu() {
+    return menuLayout();
+  },
+  /** 开合菜单面板（测试用：headless 里点画布坐标也算，但探针更稳） */
+  menuPanel: (open: boolean) => {
+    const ui = game.scene.getScene('UIScene') as unknown as { toggleMenuPanel: (o?: boolean) => void };
+    ui.toggleMenuPanel(open);
+    return true;
   },
   // 只读状态探针：供端到端测试断言「游戏状态」而非像素指纹。
   // 像素指纹会受渲染细节（进度条微动、节气 tint、反锯齿）影响而雪崩 ——
@@ -437,6 +448,34 @@ game.events.once(Phaser.Core.Events.READY, () => {
     facilityHere: () => {
       const scene = game.scene.getScene('FarmScene') as unknown as { tx: number; ty: number };
       return facility.at(scene.tx, scene.ty)?.id ?? null;
+    },
+    /**
+     * 某设施的产出物「有多少颗还看得见」（测试用）。
+     *
+     * 2026-10-02 摘掉的果子改成**真的消失**（之前是变暗留在树上，
+     * 玩家的读法是「我摘了它怎么还在」）。这条断言守住「消失」而不是「变暗」。
+     */
+    facilityVisible: (id: string) => {
+      const scene = game.scene.getScene('FarmScene') as unknown as {
+        debugFacilityVisible: (fid: string) => { total: number; visible: number };
+      };
+      return scene.debugFacilityVisible(id);
+    },
+    /**
+     * 场景里所有木牌/标语的文字（测试用）。
+     *
+     * 林间那块「林间 · 拾取」路牌已删（2026-10-02）—— 立牌子反而把
+     * 「可以进去捡东西的林子」说成了「这里有个需要操作的设施」。
+     * 留着这个探针是为了让「又立起牌子来」这种回退能被断言抓到。
+     */
+    signTexts: () => {
+      const scene = game.scene.getScene('FarmScene') as unknown as { debugSignTexts: () => string[] };
+      return scene.debugSignTexts();
+    },
+    /** 工具条 + 背包 + 菜单按钮这一组当前是否可见（屋内应为 false） */
+    hudVisible: () => {
+      const ui = game.scene.getScene('UIScene') as unknown as { debugHudVisible: () => boolean };
+      return ui.debugHudVisible();
     },
 
     /** 开合货郎摊位（测试用；等价于按 E） */

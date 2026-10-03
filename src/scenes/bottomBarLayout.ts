@@ -1,6 +1,7 @@
 import { HOTBAR_GAP, HOTBAR_SLOT, HOTBAR_Y } from '../config';
 import { viewportWidth } from '../layout';
 import { INVENTORY_SLOTS } from '../systems/inventorySystem';
+import { MENU_BUTTON_W } from './menuLayout';
 
 /**
  * 底部工具栏与操作按钮的布局。
@@ -21,25 +22,26 @@ import { INVENTORY_SLOTS } from '../systems/inventorySystem';
 /** 工具栏整体宽度：8 格 + 7 个间距。与视口宽度无关，只跟背包格数有关 */
 export const HOTBAR_WIDTH = INVENTORY_SLOTS * HOTBAR_SLOT + (INVENTORY_SLOTS - 1) * HOTBAR_GAP;
 
-/** 操作按钮宽度与间距 */
-export const BUTTON_W = 84;
-export const BUTTON_GAP = 12;
+/**
+ * 操作按钮宽度与间距。
+ *
+ * 2026-10-02：底部**只剩一个「菜单」按钮** —— 下一天 / 货郎 / 清档重开
+ * 全部收进菜单（见 menuLayout.ts 的注释）。那条横排曾占近 300 px，
+ * 压住了鸡舍、果园下沿和出门的路；收进菜单后底部只剩背包格。
+ */
+export const BUTTON_W = MENU_BUTTON_W;
+export const BUTTON_GAP = 0;
 
-/** 三个操作按钮的顺序：下一天 → 货郎 → 清档重开 */
-export const BUTTON_COUNT = 3;
+/** 工具栏 + 菜单按钮的总宽，用于整体居中 */
+export const BOTTOM_WIDTH = HOTBAR_WIDTH + 16 + MENU_BUTTON_W;
 
-/** 工具栏 + 三个按钮的总宽，用于整体居中 */
-export const BOTTOM_WIDTH =
-  HOTBAR_WIDTH + 16 + BUTTON_W * BUTTON_COUNT + BUTTON_GAP * (BUTTON_COUNT - 1);
-
-/** 底部整条（工具栏 + 按钮）的左边界 —— 按视口宽度居中 */
+/** 底部整条（工具栏 + 菜单按钮）的左边界 —— 按视口宽度居中 */
 export function toolbarX(vw: number = viewportWidth()): number {
   return (vw - BOTTOM_WIDTH) / 2;
 }
 
-export const dayButtonX = (vw?: number): number => toolbarX(vw) + HOTBAR_WIDTH + 16;
-export const shopButtonX = (vw?: number): number => dayButtonX(vw) + BUTTON_W + BUTTON_GAP;
-export const restartButtonX = (vw?: number): number => shopButtonX(vw) + BUTTON_W + BUTTON_GAP;
+/** 菜单按钮左边界（底部栏最右） */
+export const menuButtonX = (vw?: number): number => toolbarX(vw) + HOTBAR_WIDTH + 16;
 
 /** 工具栏与按钮的垂直中心线。纵向布局不随窗口变化 */
 export const SLOT_CENTER_Y = HOTBAR_Y + HOTBAR_SLOT / 2;
@@ -58,8 +60,9 @@ export function bottomBarLayout(vw: number = viewportWidth()) {
     slots: INVENTORY_SLOTS,
     buttonW: BUTTON_W,
     buttonCenterY: SLOT_CENTER_Y,
-    dayButtonX: dayButtonX(vw) + BUTTON_W / 2,
-    shopButtonX: shopButtonX(vw) + BUTTON_W / 2,
-    restartButtonX: restartButtonX(vw) + BUTTON_W / 2,
+    menuButtonX: menuButtonX(vw) + MENU_BUTTON_W / 2,
+    // 背包格的左边界。测试采样格子像素时要从它算起 —— 自己再推一遍公式，
+    // 布局一改就静默错位（踩过：三按钮收进菜单后，旧公式算出的采样区落在空白上）
+    toolbarX: toolbarX(vw),
   };
 }

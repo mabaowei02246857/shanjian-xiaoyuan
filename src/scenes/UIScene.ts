@@ -30,14 +30,15 @@ import { INVENTORY_SLOTS } from '../systems/inventorySystem';
 import { SPEED_OPTIONS } from '../systems/timeSystem';
 import type { TimeSpeedMinutes } from '../systems/timeSystem';
 import { makeToolTextures } from './art';
+import { BUTTON_W, SLOT_CENTER_Y, menuButtonX, slotCenterX } from './bottomBarLayout';
 import {
-  BUTTON_W,
-  SLOT_CENTER_Y,
-  dayButtonX,
-  restartButtonX,
-  shopButtonX,
-  slotCenterX,
-} from './bottomBarLayout';
+  MENU_PANEL_H,
+  MENU_PANEL_W,
+  MENU_PANEL_X,
+  MENU_PANEL_Y,
+  MENU_ROW_CENTER_X,
+  menuRowCenterY,
+} from './menuLayout';
 import { addText, applyRenderScale } from './renderScale';
 
 /**
@@ -87,14 +88,10 @@ const MINIMAP = {
 
 export class UIScene extends Phaser.Scene {
   private seasonText!: Phaser.GameObjects.Text;
-  private dayText!: Phaser.GameObjects.Text;
   private moneyText!: Phaser.GameObjects.Text;
-  private seedText!: Phaser.GameObjects.Text;
   private messageText!: Phaser.GameObjects.Text;
   private messageTween?: Phaser.Tweens.Tween;
 
-  /** 流速按钮（H3 自变量入口） */
-  private speedText!: Phaser.GameObjects.Text;
   /** 自动计时的当日进度条（前景，随进度伸缩） */
   private dayProgressBar!: Phaser.GameObjects.Rectangle;
   /** 顶栏下的常驻目标提示（已改为收进帮助面板，见 festivalTitleText） */
@@ -129,12 +126,28 @@ export class UIScene extends Phaser.Scene {
 
   // ---- 工具条（左侧竖排：干不同的活用不同的工具） ----
   private toolRects: Phaser.GameObjects.Rectangle[] = [];
+  /**
+   * 工具条 + 背包格 + 底部菜单按钮 —— 这些是「干活时才需要」的界面。
+   * 进屋之后（屋内只有门、没有活干）整组隐藏，把画面还给这间屋子本身。
+   * 顶栏（季节/钱）与小地图是常驻的，不在这里面。
+   */
+  private hudObjects: Array<Phaser.GameObjects.Rectangle | Phaser.GameObjects.Image | Phaser.GameObjects.Text> = [];
+  /** 是否正躲在屋里（用于只在状态翻转时切显隐，避免每帧无谓 setVisible） */
+  private hudHidden = false;
   private selectedTool: ToolId = 'hoe';
 
   // ---- 操作说明面板（H，或点顶栏的「说明」）----
   /** 压暗全屏的遮罩，点它即关闭 */
   private helpMask!: Phaser.GameObjects.Rectangle;
   private helpPanel!: Phaser.GameObjects.Container;
+
+  // ---- 菜单面板（底部「菜单」按钮）----
+  private menuMask!: Phaser.GameObjects.Rectangle;
+  private menuPanel!: Phaser.GameObjects.Container;
+  /** 菜单头部那几行（节气 / 日期 / 流速 / 待播），打开时刷新 */
+  private menuInfoTexts: Phaser.GameObjects.Text[] = [];
+  /** 菜单里「流速」那一行的文字，切完流速要跟着变 */
+  private menuSpeedLabel: Phaser.GameObjects.Text | null = null;
 
   private unsubscribers: Array<() => void> = [];
 
@@ -155,7 +168,7 @@ export class UIScene extends Phaser.Scene {
   /**
    * 需要**重新求值**而不是简单平移的对象，例如底部工具栏。
    *
-   * 为什么不能也走 anchor：`slotCenterX()` / `dayButtonX()` 内部已经按视口居中过了，
+   * 为什么不能也走 anchor：`slotCenterX()` / `menuButtonX()` 内部已经按视口居中过了，
    * 再套一层「居中平移」等于把位移算两遍 —— 按钮会整体向右多偏 delta/2。
    * 症状是「地块点得中、按钮全都点不中」，因为地块在 FarmScene（不受影响）。
    * 这类对象登记成「重算」而不是「平移」，位置永远等于布局函数的返回值。
@@ -210,6 +223,7 @@ export class UIScene extends Phaser.Scene {
     this.createVolumeControl();
     this.createCraftPanel();
     this.createHelpPanel();
+    this.createMenuPanel();
     this.createSpeedControl();
     this.bindShortcuts();
 
@@ -220,7 +234,13 @@ export class UIScene extends Phaser.Scene {
     // 只订阅，不反向调用场景层 —— 层间通信全部经由事件总线
     this.unsubscribers.push(
       bus.on('time:changed', (p) => this.renderTime(p.day, p.seasonIndex)),
-      bus.on('time:speedChanged', (p) => this.renderSpeed(p.speed)),
+      bus.on('time:speedChanged', () => {
+        // 流速文字现在住在菜单里（顶栏已精简），菜单开着就同步刷新
+        if (this.menuPanel?.visible) {
+          this.renderMenuInfo();
+          this.refreshMenuSpeedLabel();
+        }
+      }),
       bus.on('money:changed', (p) => this.renderMoney(p.money)),
       bus.on('ui:message', (p) => this.showMessage(p.text, p.kind, p.ttlMs)),
       bus.on('inventory:changed', () => this.renderHotbar()),
@@ -256,7 +276,6 @@ export class UIScene extends Phaser.Scene {
 
     // UIScene 启动晚于 FarmScene 的首次广播，这里按当前状态补一次初始渲染
     this.renderTime(time.currentDay, time.currentSeasonIndex);
-    this.renderSpeed(time.speed);
     this.renderMoney(economy.money);
     this.renderHotbar();
 
@@ -282,21 +301,11 @@ export class UIScene extends Phaser.Scene {
     this.updateMinimap();
   }
 
-  /** 流速按钮 + 当日进度条（H3 自变量的界面入口） */
+  /** 当日进度条（H3 自变量的界面入口） */
   private createSpeedControl(): void {
-    // 流速按钮：放在日期与「待播」之间，点击循环 6 → 12 → 24
-    const cx = 470;
-    const rect = this.add.rectangle(cx, 20, 96, 22, SLOT_BG, 0.95);
-    rect.setStrokeStyle(1, SLOT_STROKE, 0.8);
-    rect.setInteractive({ useHandCursor: true });
-    rect.on('pointerdown', () => this.cycleSpeed());
-    this.clickables.push(rect);
-
-    this.speedText = addText(this, cx, 20, '', {
-      fontFamily: FONT_FAMILY,
-      fontSize: '12px',
-      color: '#a5d6a7',
-    }).setOrigin(0.5, 0.5);
+    // 流速按钮已从顶栏移除（顶栏精简）：切换入口在菜单的「流速 N 分/日」一行，
+    // 当前流速也显示在菜单头部。self.speedText 仍在（renderSpeed 会写它），
+    // 只是不再挂到可见的按钮上。
 
     // 当日进度条：顶栏底部一条 2px 细线，填满即自动进入下一天
     const barY = HUD_BAR_HEIGHT - 1;
@@ -307,17 +316,13 @@ export class UIScene extends Phaser.Scene {
     );
   }
 
-  /** 循环切换流速，并落到 UI 上 */
+  /** 循环切换流速（6 → 12 → 24），入口在菜单的「流速 N 分/日」一行 */
   private cycleSpeed(): void {
     const idx = SPEED_OPTIONS.indexOf(time.speed);
     const next = SPEED_OPTIONS[(idx + 1) % SPEED_OPTIONS.length] as TimeSpeedMinutes;
     time.setSpeed(next);
-    // setSpeed 会广播 time:speedChanged，renderSpeed 随之更新文字
+    // setSpeed 广播 time:speedChanged，菜单里的流速行随之刷新
     this.showMessage(`时间流速：${next} 分钟 / 游戏日`, 'info');
-  }
-
-  private renderSpeed(speed: number): void {
-    this.speedText.setText(`${speed}分/日`);
   }
 
   private createTopBar(): void {
@@ -326,26 +331,20 @@ export class UIScene extends Phaser.Scene {
     // 「已经到达边界」这件事才成立 —— 这也是把可走区铺到区域边界的前提
     this.stretch(this.add.rectangle(0, 0, VIEW_WIDTH, HUD_BAR_HEIGHT, BAR_BG, 0.68).setOrigin(0, 0));
 
+    // 顶栏只留**季节与钱**（2026-10-02）。
+    //
+    // 原本这里有四段：季节、第几日、待播种子、钱，加上流速 / 音量 / 制造 / 说明
+    // 四个按钮 —— 一整条横带塞满了字。玩家真正**每时每刻都要看**的只有
+    // 「现在什么节气」和「我有多少钱」；日期、待播、流速、以及那几个入口，
+    // 都是「想起来才查一眼」的，全部收进菜单（底部「菜单」按钮）。
+    //
+    // 判据沿用既有的那条：**每时每刻要用的留界面，想起来才查的进菜单**。
     this.seasonText = addText(this, 20, 14, '', {
       fontFamily: FONT_FAMILY,
       fontSize: '17px',
       color: '#e8f5e9',
     });
-
-    this.dayText = addText(this, 196, 17, '', {
-      fontFamily: FONT_FAMILY,
-      fontSize: '13px',
-      color: '#9ccc9c',
-    });
-
-    this.seedText = this.anchor(
-      addText(this, VIEW_WIDTH - 132, 16, '', {
-        fontFamily: FONT_FAMILY,
-        fontSize: '14px',
-        color: '#b9d6b0',
-      }).setOrigin(1, 0),
-      'right',
-    );
+    // 第几日与待播种子已挪进菜单头部（renderMenuInfo），这里不再画
 
     this.moneyText = this.anchor(
       addText(this, VIEW_WIDTH - 20, 15, '', {
@@ -402,6 +401,24 @@ export class UIScene extends Phaser.Scene {
   // -------------------------------------------------------------------------
 
   private createHotbar(): void {
+    // 格子内的排版一律按**格子尺寸的比例**算，不写死像素。
+    //
+    // 之前全是写死的（色块 y −15、宽 SLOT−20，数量 y +15，字号 11 / 12）。
+    // 格子从 52 缩到 40 之后，这些固定偏移就顶到了格子边缘 —— 数字与色块
+    // 看着要溢出格子、彼此也挤在一起。以 52 为基准等比缩放后，
+    // 格子再改尺寸，内部排版自动跟上，不用回来改一串魔数。
+    //
+    // 字号不做**线性**缩放：格子缩 23% 若字号也缩 23%，11px 会掉到 8px 看不清。
+    // 这里只让它小幅跟随（0.6 + 0.4·k），并设下限保底。
+    const SLOT_BASE = 52;
+    const k = HOTBAR_SLOT / SLOT_BASE;
+    const swatchW = HOTBAR_SLOT * 0.62;
+    const swatchDy = HOTBAR_SLOT * 0.29;
+    const labelSize = Math.max(9, Math.round(11 * (0.6 + 0.4 * k)));
+    const countSize = Math.max(10, Math.round(12 * (0.6 + 0.4 * k)));
+    const countDx = HOTBAR_SLOT * 0.1;
+    const countDy = HOTBAR_SLOT * 0.29;
+
     for (let i = 0; i < INVENTORY_SLOTS; i += 1) {
       const cx = slotCenterX(i);
 
@@ -417,14 +434,16 @@ export class UIScene extends Phaser.Scene {
 
       // 色块在文字之上、背景之下：用颜色一眼区分种子与收成
       const swatch = this.respace1(
-        this.add.rectangle(cx, SLOT_CENTER_Y - 15, HOTBAR_SLOT - 20, 8, SWATCH_SEED).setVisible(false),
+        this.add
+          .rectangle(cx, SLOT_CENTER_Y - swatchDy, swatchW, 8 * k, SWATCH_SEED)
+          .setVisible(false),
         () => slotCenterX(i),
       );
 
       const label = this.respace1(
-        addText(this, cx, SLOT_CENTER_Y + 2, '', {
+        addText(this, cx, SLOT_CENTER_Y + 2 * k, '', {
           fontFamily: FONT_FAMILY,
-          fontSize: '11px',
+          fontSize: `${labelSize}px`,
           color: '#dfeedd',
           align: 'center',
         }).setOrigin(0.5, 0.5),
@@ -432,12 +451,12 @@ export class UIScene extends Phaser.Scene {
       );
 
       const count = this.respace1(
-        addText(this, cx + HOTBAR_SLOT / 2 - 5, SLOT_CENTER_Y + 15, '', {
+        addText(this, cx + HOTBAR_SLOT / 2 - countDx, SLOT_CENTER_Y + countDy, '', {
           fontFamily: FONT_FAMILY,
-          fontSize: '12px',
+          fontSize: `${countSize}px`,
           color: '#ffd54f',
         }).setOrigin(1, 0.5),
-        () => slotCenterX(i) + HOTBAR_SLOT / 2 - 5,
+        () => slotCenterX(i) + HOTBAR_SLOT / 2 - countDx,
       );
 
       this.slotRects[i] = rect;
@@ -445,17 +464,15 @@ export class UIScene extends Phaser.Scene {
       this.slotLabels[i] = label;
       this.slotCounts[i] = count;
       this.clickables.push(rect);
+      this.hudObjects.push(rect, swatch, label, count);
     }
 
-    // 「下一天」放在最靠近工具栏处 —— 三个按钮里它最常点
-    this.clickables.push(
-      this.createButton(dayButtonX, '下一天', () => bus.emit('ui:dayAdvanceRequested', {})),
-      this.createButton(shopButtonX, '货郎 E', () => this.toggleShop()),
-      this.createButton(restartButtonX, '清档重开', () => {
-        restartGame();
-        this.showMessage('已清档，重新开始', 'warn');
-      }),
-    );
+    // 底部只留一个「菜单」按钮：下一天 / 货郎 / 清档重开 / 说明 / 音量全收进去。
+    // 原本这一条是三个按钮横向排开，占了近 300 px —— 而屏幕下缘就是区域下缘，
+    // 它直接压住了鸡舍、果园最下一排树和出门要走的路（见 menuLayout.ts 的注释）
+    const menuBtn = this.createButton(menuButtonX, '菜单', () => this.toggleMenuPanel());
+    this.hudObjects.push(menuBtn);
+    this.clickables.push(menuBtn);
   }
 
   /**
@@ -472,20 +489,24 @@ export class UIScene extends Phaser.Scene {
     // 这里原本挂着一个「工具」小标签，已删。理由：工具条的形态（竖排格子 +
     // 数字角标 + 选中描边）本身已经说明它是工具条，那两个字只是在画面左上角
     // 多占一行噪声。判据见 data/help.ts ——「看一次就够的信息进面板」
+    // 格距 46 → 36、格 40 → 32、图标 1.35 → 1.05（2026-10-02，配合背包一起缩小）。
+    // 左侧这一列原本到 y≈472，缩完到 y≈412 —— 少占 60 px，院子左上角的空地露出来
     const stripTop = 196;
+    const TOOL_SLOT = 32;
+    const TOOL_STEP = 36;
 
     TOOLS.forEach((tool, i) => {
-      const cy = stripTop + 20 + i * 46;
+      const cy = stripTop + 16 + i * TOOL_STEP;
 
-      const rect = this.add.rectangle(26, cy, 40, 40, SLOT_BG, 0.92);
+      const rect = this.add.rectangle(26, cy, TOOL_SLOT, TOOL_SLOT, SLOT_BG, 0.92);
       rect.setStrokeStyle(1, SLOT_STROKE, 0.9);
       rect.setInteractive({ useHandCursor: true });
       rect.on('pointerdown', () => this.selectTool(tool.id));
 
-      this.add.image(26, cy, icons[tool.id]).setScale(1.35);
+      const icon = this.add.image(26, cy, icons[tool.id]).setScale(1.05);
 
       // 快捷键角标：让「按数字键换工具」可被发现，而不是藏在说明书里
-      addText(this, 12, cy - 13, String(i + 1), {
+      const badge = addText(this, 26 + TOOL_SLOT / 2 - 3, cy - TOOL_SLOT / 2 + 3, String(i + 1), {
         fontFamily: FONT_FAMILY,
         fontSize: '10px',
         color: '#ffd54f',
@@ -493,6 +514,7 @@ export class UIScene extends Phaser.Scene {
 
       this.toolRects[i] = rect;
       this.clickables.push(rect);
+      this.hudObjects.push(rect, icon, badge);
     });
 
     this.renderToolSelection();
@@ -505,21 +527,10 @@ export class UIScene extends Phaser.Scene {
    * 「还差什么」，而不是点了才被告知。材料本身来自清理杂物（见 farmSystem）。
    */
   private createCraftPanel(): void {
-    const btnX = 596;
-    const btn = this.anchor(this.add.rectangle(btnX, 22, 76, 24, SLOT_BG, 0.92), 'right');
-    btn.setStrokeStyle(1, SLOT_STROKE, 0.9);
-    btn.setInteractive({ useHandCursor: true });
-    btn.on('pointerdown', () => this.toggleCraftPanel());
-    this.anchor(
-      addText(this, btnX, 22, '制造 C', {
-        fontFamily: FONT_FAMILY,
-        fontSize: '12px',
-        color: '#dfeedd',
-      }).setOrigin(0.5, 0.5),
-      'right',
-    );
+    // 顶栏不再放「制造」按钮（顶栏精简：只留季节与钱）。
+    // 入口移到菜单里的「制造 C」一行；C 键仍然直接开合。
 
-    // 面板整体登记为「贴右边」：它的按钮在顶栏右侧，面板跟着按钮走。
+    // 面板整体登记为「贴右边」：它的按钮原本在顶栏右侧，面板跟着按钮走。
     // 容器自身的 x 从 0 起算、子对象用绝对坐标，所以位移量直接加在容器上即可
     const panel = this.anchor(this.add.container(0, 0).setVisible(false), 'right');
     const px = 400;
@@ -601,26 +612,8 @@ export class UIScene extends Phaser.Scene {
    * 而那种状态下随手点在田里很容易误锄掉一块地。
    */
   private createHelpPanel(): void {
-    // 顶栏入口。音量(512) / 制造(596) / 说明(680) 排成一行贴着顶栏右侧
-    const btnX = 680;
-    const btn = this.anchor(this.add.rectangle(btnX, 22, 76, 24, SLOT_BG, 0.92), 'right');
-    btn.setStrokeStyle(1, SLOT_STROKE, 0.9);
-    btn.setInteractive({ useHandCursor: true });
-    btn.on('pointerdown', () => this.toggleHelpPanel());
-    // 深度提到遮罩之上：面板开着时它是**关闭入口**，必须点得到、看得到。
-    // ⚠️ 矩形和文字要**一起**提 —— 只提矩形的话，面板一开文字就沉进遮罩里，
-    // 看起来像按钮坏了
-    btn.setDepth(210);
-    this.anchor(
-      addText(this, btnX, 22, '说明 H', {
-        fontFamily: FONT_FAMILY,
-        fontSize: '12px',
-        color: '#dfeedd',
-      })
-        .setOrigin(0.5, 0.5)
-        .setDepth(210),
-      'right',
-    );
+    // 顶栏**不再**放「说明」按钮（2026-10-02 顶栏精简：只留季节与钱）。
+    // 入口移到菜单里的「说明 H」一行；H 键仍然直接开合，不受影响。
 
     // 遮罩压暗全屏，点它即关
     this.helpMask = this.stretch(
@@ -700,6 +693,149 @@ export class UIScene extends Phaser.Scene {
     this.helpPanel = panel;
   }
 
+  /**
+   * 菜单面板（底部「菜单」按钮）。
+   *
+   * 把「时间 / 下一天 / 货郎 / 说明 / 音量 / 清档重开」收在一起，
+   * 好让底部那条只留背包格 —— 少压住院子里的鸡舍、果园和出门的路。
+   * （完整理由见 menuLayout.ts 的注释）
+   *
+   * 头部顺带显示节气、第几日与当前流速：这几项本来散在顶栏和速度控件里，
+   * 既然玩家是「想看状态」才打开菜单，就一并摆在这里。
+   */
+  private createMenuPanel(): void {
+    this.menuMask = this.stretch(
+      this.add.rectangle(0, 0, VIEW_WIDTH, viewportHeight(), 0x000000, 0.62).setOrigin(0, 0),
+    ).setVisible(false);
+    this.menuMask.setInteractive({ useHandCursor: true });
+    this.menuMask.on('pointerdown', () => this.toggleMenuPanel(false));
+
+    const panel = this.anchor(this.add.container(0, 0).setVisible(false), 'center');
+    panel.setDepth(200);
+
+    // 坐标按 960 基准写死，横向居中交给容器的 anchor('center') ——
+    // 这里若再居中一次就会算两遍（详见 menuLayout.ts 的注释）
+    const px = MENU_PANEL_X;
+    const py = MENU_PANEL_Y;
+
+    const bg = this.add.rectangle(px, py, MENU_PANEL_W, MENU_PANEL_H, 0x101a0e, 0.96).setOrigin(0, 0);
+    bg.setStrokeStyle(1, 0x8fae88, 0.85);
+    panel.add(bg);
+
+    panel.add(
+      addText(this, px + 16, py + 10, '菜单', {
+        fontFamily: FONT_FAMILY,
+        fontSize: '14px',
+        color: '#e8f5e9',
+      }),
+    );
+
+    // 头部状态四行：节气·第几日 / 距秋分 / 流速 / 待播。每次打开刷新。
+    // 这几项原本散在顶栏（日期、待播）与速度控件（流速）里 —— 顶栏精简后统一到这里
+    const infoY = py + 32;
+    for (let i = 0; i < 4; i += 1) {
+      const t = addText(this, px + 16, infoY + i * 14, '', {
+        fontFamily: FONT_FAMILY,
+        fontSize: '11px',
+        color: '#cfe3cd',
+      });
+      panel.add(t);
+      this.menuInfoTexts.push(t);
+    }
+
+    // 行按钮：坐标一律走 menuLayout，测试点的是同一份数。
+    // 「说明」「音量」「制造」各开自己的面板、流速要留在菜单里循环切换 ——
+    // 这几行点完不收菜单（否则面板叠面板 / 切一次就被关掉）
+    const keepOpen = new Set(['说明 H', '音量', '制造 C', `流速 ${time.speed} 分/日`]);
+    const rows: Array<{ label: string; onClick: () => void }> = [
+      { label: '下一天', onClick: () => bus.emit('ui:dayAdvanceRequested', {}) },
+      { label: '货郎 E（买卖）', onClick: () => this.toggleShop() },
+      { label: '制造 C', onClick: () => this.toggleCraftPanel() },
+      { label: '说明 H', onClick: () => this.toggleHelpPanel() },
+      { label: '音量', onClick: () => this.toggleVolumePanel() },
+      {
+        label: `流速 ${time.speed} 分/日`,
+        onClick: () => {
+          this.cycleSpeed();
+          this.renderMenuInfo();
+          this.refreshMenuSpeedLabel();
+        },
+      },
+      {
+        label: '清档重开',
+        onClick: () => {
+          restartGame();
+          this.showMessage('已清档，重新开始', 'warn');
+          this.toggleMenuPanel(false);
+        },
+      },
+    ];
+
+    rows.forEach((row, i) => {
+      const cy = menuRowCenterY(i);
+      const cx = MENU_ROW_CENTER_X;
+      const w = MENU_PANEL_W - 32;
+
+      const rect = this.add.rectangle(cx, cy, w, 34, SLOT_BG, 0.95);
+      rect.setStrokeStyle(1, SLOT_STROKE, 0.9);
+      rect.setInteractive({ useHandCursor: true });
+      rect.on('pointerdown', () => {
+        row.onClick();
+        if (!keepOpen.has(row.label)) this.toggleMenuPanel(false);
+      });
+      panel.add(rect);
+
+      const label = addText(this, cx, cy, row.label, {
+        fontFamily: FONT_FAMILY,
+        fontSize: '12px',
+        color: '#dfeedd',
+      }).setOrigin(0.5, 0.5);
+      panel.add(label);
+      if (row.label.startsWith('流速')) this.menuSpeedLabel = label;
+    });
+
+    this.menuPanel = panel;
+  }
+
+  /** 切完流速后，菜单里那一行要显示新的值 */
+  private refreshMenuSpeedLabel(): void {
+    this.menuSpeedLabel?.setText(`流速 ${time.speed} 分/日`);
+  }
+
+  /** 开合菜单。传值则为显式设置，不传则取反 */
+  toggleMenuPanel(open?: boolean): void {
+    const next = open ?? !this.menuPanel.visible;
+    if (next === this.menuPanel.visible) return;
+
+    this.menuPanel.setVisible(next);
+    this.menuMask.setVisible(next);
+    if (next) {
+      this.renderMenuInfo();
+      this.menuPanel.setDepth(200);
+    }
+    bus.emit(next ? 'menu:opened' : 'menu:closed', {});
+  }
+
+  /** 菜单头部的状态行：节气·第几日 / 距秋分 / 流速 / 待播 */
+  private renderMenuInfo(): void {
+    const season = time.currentSeason;
+    const pending = this.pendingSeedName();
+    const lines = [
+      `${season.name} · 第 ${time.currentDay} 日 / ${TOTAL_DAYS}`,
+      `距离秋分还有 ${Math.max(0, TOTAL_DAYS - time.currentDay)} 日`,
+      `1 日 = ${time.speed} 分钟`,
+      pending ? `待播：${pending}` : '待播：未选种子',
+    ];
+    this.menuInfoTexts.forEach((t, i) => t.setText(lines[i] ?? ''));
+  }
+
+  /** 当前选中的待播种子名（原本显示在顶栏，顶栏精简后挪进菜单） */
+  private pendingSeedName(): string {
+    const id = hotbar.selectedSeedItemId;
+    if (!id) return '';
+    return ITEM_BY_ID.get(id)?.name ?? '';
+  }
+
   /** 开合说明面板。传值则为显式设置，不传则取反 */
   toggleHelpPanel(open?: boolean): void {
     const next = open ?? !this.helpPanel.visible;
@@ -760,19 +896,8 @@ export class UIScene extends Phaser.Scene {
    * 面板本身是临时层，点开后浮在画面右侧，不改变任何常驻布局。
    */
   private createVolumeControl(): void {
-    const btnX = 512;
-    const btn = this.anchor(this.add.rectangle(btnX, 22, 76, 24, SLOT_BG, 0.92), 'right');
-    btn.setStrokeStyle(1, SLOT_STROKE, 0.9);
-    btn.setInteractive({ useHandCursor: true });
-    btn.on('pointerdown', () => this.toggleVolumePanel());
-    this.anchor(
-      addText(this, btnX, 22, '音量', {
-        fontFamily: FONT_FAMILY,
-        fontSize: '12px',
-        color: '#dfeedd',
-      }).setOrigin(0.5, 0.5),
-      'right',
-    );
+    // 顶栏不再放「音量」按钮（顶栏精简：只留季节与钱）。
+    // 入口移到菜单里的「音量」一行。
 
     const panel = this.anchor(this.add.container(0, 0).setVisible(false), 'right');
     const px = 470;
@@ -934,6 +1059,24 @@ export class UIScene extends Phaser.Scene {
       this.regionLabel = spec.name;
       this.regionText.setText(`山间小院 · ${spec.name}`);
     }
+
+    // 工具条 / 背包 / 菜单按钮：只在**户外**（院子、村子、河边）显示，进屋即隐。
+    // 屋内没有可干的活，这一整条界面除了挡住房门与地板，没有任何作用 ——
+    // 藏起来后「这是一间可以站进来的屋子」的体感才成立。
+    // 用 id 判断而不是区域名，避免改名时这里悄悄失效。
+    const inRoom = spec.id === 'room';
+    if (inRoom !== this.hudHidden) {
+      this.hudHidden = inRoom;
+      for (const obj of this.hudObjects) obj.setVisible(!inRoom);
+    }
+  }
+
+  /**
+   * 测试专用：工具条 + 背包 + 菜单按钮这一组当前是否可见。
+   * 屋内应为 false（屋里没有活干，这一整条界面除了挡住房门没有作用）。
+   */
+  debugHudVisible(): boolean {
+    return !this.hudHidden;
   }
 
   /** 选中工具：统一走这一个事件 —— 场景层与高亮都由它驱动 */
@@ -1074,13 +1217,12 @@ export class UIScene extends Phaser.Scene {
   // 渲染
   // -------------------------------------------------------------------------
 
-  private renderTime(day: number, seasonIndex: number): void {
+  private renderTime(_day: number, seasonIndex: number): void {
     const season = SEASONS[seasonIndex];
     this.seasonText.setText(`${season.name} · ${season.palette}`);
-    // 只取节气起始日：完整区间（「6 月 5 日 — 20 日」）在顶栏会压到流速按钮，
-    // 区间末日在节气说明里不再重要 —— 玩家关心的是「今天第几日、在哪个节气」
-    const from = season.dateRange.split('—')[0].trim();
-    this.dayText.setText(`第 ${day} / ${TOTAL_DAYS} 日 · ${from}`);
+    // 日期不再画在顶栏（顶栏只留季节与钱）—— 它在菜单头部显示。
+    // 菜单开着时同步刷新，避免「菜单里还是昨天的日期」
+    if (this.menuPanel?.visible) this.renderMenuInfo();
   }
 
   private renderMoney(money: number): void {
@@ -1126,9 +1268,9 @@ export class UIScene extends Phaser.Scene {
       count.setText(String(slot.count));
     }
 
-    const sel = selected ? ITEM_BY_ID.get(selected) : undefined;
-    this.seedText.setText(sel ? `待播：${sel.name}` : '待播：无种子');
-    this.seedText.setColor(sel ? '#b9d6b0' : '#ff8a65');
+    // 待播种子不再画在顶栏（顶栏只留季节与钱）—— 它在菜单头部显示。
+    // 换了种子时若菜单正开着，一并刷新
+    if (this.menuPanel?.visible) this.renderMenuInfo();
   }
 
   /**
