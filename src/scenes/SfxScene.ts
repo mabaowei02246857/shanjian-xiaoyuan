@@ -7,7 +7,9 @@ import {
   DOOR_FILES,
   FISHING_FILES,
   GRASS_FILES,
+  NORMALIZE,
   SFX,
+  SOFTEN_HZ,
   STEP_FILES,
 } from '../data/sfx';
 import type { SynthSfx } from '../data/sfx';
@@ -64,6 +66,10 @@ export class SfxScene extends Phaser.Scene {
   private variantCursor = new Map<string, number>();
   /** 声明需要的全部音频 key（preload 时算好，create 时用来核对是否都加载成功） */
   private expectedKeys: string[] = [];
+  /** 全局低通节点（null = 浏览器不支持或回落到 HTML5 Audio，此时直连 destination） */
+  private softenNode: BiquadFilterNode | null = null;
+  /** 哪些音源已确认接到低通上（在连接处打标记，供 debugAudioChain 如实汇报） */
+  private wired = { master: false, synth: false, music: false };
 
   constructor() {
     super('SfxScene');
@@ -91,6 +97,18 @@ export class SfxScene extends Phaser.Scene {
   }
 
   create(): void {
+    /**
+     * 全局低通在**这里**装，而不是等音频解锁（2026-10-03 修正）。
+     *
+     * 最初挂在 startAudio() 里（想等 Phaser 确定用 WebAudio 还是回落 HTML5），
+     * 结果 e2e 断言「低通已装上」拿到 null —— 因为 startAudio 只在**用户首次
+     * 点击**后才跑，而无人值守的自动化里没有那一下点击。
+     *
+     * 解锁管的是「浏览器允不允许出声」，**与能不能建节点无关**；
+     * Phaser 用哪种 SoundManager 在 create 时就已定型。所以该装就装。
+     */
+    this.installSofteningFilter();
+
     // 首次手势解锁音频，然后补上环境声（见类注释第 1 点）
     const unlock = () => {
       if (this.unlocked) return;
@@ -102,6 +120,15 @@ export class SfxScene extends Phaser.Scene {
       }
     };
     this.input.on('pointerdown', unlock);
+    /**
+     * 键盘也要能解锁（2026-10-03）。
+     *
+     * 只绑 pointerdown 的话，「只用键盘、从没点过鼠标」的玩家永远听不到
+     * 环境声与背景音乐 —— 而这个游戏是**键盘优先**的（ WASD/数字键/E/H/C ），
+     * 这种玩法路径不该被静音。浏览器的自动播放策略认「用户手势」，
+     * 按键同样算，所以这里等价于把「键盘玩家」也纳入解锁。
+     */
+    this.input.keyboard?.on('keydown', unlock);
 
     // 静态映射：一个事件对应一个固定的音（映射表见 data/sfx.ts）
     for (const [event, mapping] of Object.entries(SFX)) {
@@ -255,7 +282,9 @@ export class SfxScene extends Phaser.Scene {
     if (usable.length > 0) {
       const next = this.nextVariant(cursorKey, usable);
       try {
-        this.sound.play(`${AUDIO_BASE}/${next}`, { volume: volume * audio.effective('sfx') });
+        this.sound.play(`${AUDIO_BASE}/${next}`, {
+          volume: volume * this.normalize(next) * audio.effective('sfx'),
+        });
         this.logPlay(next);
         return;
       } catch {
@@ -263,6 +292,16 @@ export class SfxScene extends Phaser.Scene {
       }
     }
     if (synth) this.playSynth(synth, volume);
+  }
+
+  /**
+   * 响度归一化系数（2026-10-03）。
+   *
+   * 素材响度差了两个数量级（门关 0.244 vs 雨声 0.0068 RMS），
+   * 不乘系数就会「换个节气声音消失、关门永远最刺耳」。表与依据见 data/sfx.ts。
+   */
+  private normalize(file: string): number {
+    return NORMALIZE[file] ?? 1;
   }
 
   /**
@@ -276,7 +315,9 @@ export class SfxScene extends Phaser.Scene {
     const key = file ? `${AUDIO_BASE}/${file}` : null;
     if (key && this.cache.audio.exists(key)) {
       try {
-        this.sound.play(key, { volume: volume * audio.effective('sfx') });
+        this.sound.play(key, {
+          volume: volume * (file ? this.normalize(file) : 1) * audio.effective('sfx'),
+        });
         this.logPlay(key);
         return;
       } catch {
@@ -307,20 +348,110 @@ export class SfxScene extends Phaser.Scene {
       volume: 0,
     });
     this.ambient.play();
-    // 淡入 0.5s 到目标音量（已乘上设置里的环境声 × 总音量），
+    // 淡入 0.5s 到目标音量（已乘上归一化系数、环境声 × 总音量），
     // 避免换季时环境声「啪」地出现
     this.tweens.add({
       targets: this.ambient,
-      volume: mapping.volume * audio.effective('ambient'),
+      volume: mapping.volume * this.normalize(mapping.file) * audio.effective('ambient'),
       duration: 500,
     });
   }
 
   /** 解锁后启动环境声、音效合成器与背景音乐 */
   private startAudio(): void {
+    // 低通已在 create 里装好；这里只补音源。
+    // 顺序很要紧：必须先有低通，后面 startSfxSynth / startBgm 的
+    // `connect(this.audioOut(ctx))` 才会接到它上面而不是直连 destination。
+    this.installSofteningFilter();
     this.setAmbient(time.currentSeasonIndex);
     this.startSfxSynth();
     this.startBgm();
+  }
+
+  /**
+   * 全局低通（2026-10-03）：所有音源汇到 destination 之前的一道柔和环节。
+   *
+   * ## 为什么要装在 destination 之前，而不是只插在 Phaser 的 master 后面
+   *
+   * 本项目有**三条**独立的音源链路，它们各自直连 destination：
+   *   1. mp3 音效 —— Phaser 自己管（masterVolumeNode → destination）
+   *   2. 合成音效 —— startSfxSynth 建的 sfxBus → destination
+   *   3. 背景音乐 —— startBgm 建的 bgmBus → destination
+   * 只在 master 后面插 filter 只能盖住第 1 条，另外两条照样刺耳。
+   * 所以做法是：**先建 filter 并接上 destination，再把三条链全部改接到 filter**。
+   *
+   * ## 为什么一刀切而不是逐音处理
+   *
+   * 刺耳的根因是**素材本身的高频**（硬币 1.049、草地脚步 0.954 明亮度），
+   * 一刀低通正好对症；实测本来就很闷的音（click 0.052、door-close 0.004）
+   * 在 7 kHz 下几乎不受影响。逐音各自处理要接管整条 decode 链路，收益却差不多。
+   */
+  private installSofteningFilter(): void {
+    // 幂等：create 与 startAudio 都会调，重复建节点会多出一条并行的音频链
+    if (this.softenNode) return;
+    const ctx = this.webAudioContext();
+    if (!ctx) return; // 回落到 HTML5 Audio 时没有节点可插，安静运行
+    try {
+      const filter = ctx.createBiquadFilter();
+      filter.type = 'lowpass';
+      filter.frequency.value = SOFTEN_HZ;
+      // Q 取最小：纯低通滤波，不要它把某个频段「峰化」回来（那反而更刺耳）
+      filter.Q.value = 0.0001;
+      filter.connect(ctx.destination);
+      this.softenNode = filter;
+
+      // Phaser 的 master 原来直连 destination，摘下来改接到 filter
+      const master = (this.sound as Phaser.Sound.WebAudioSoundManager).masterVolumeNode;
+      if (master) {
+        try {
+          master.disconnect();
+        } catch {
+          // 尚未连过 destination 时会抛，忽略即可
+        }
+        master.connect(filter);
+        this.wired.master = true;
+      }
+    } catch {
+      // 浏览器不支持 BiquadFilter 时保持原样直连（宁可响一点，不要没声音）
+      this.softenNode = null;
+    }
+  }
+
+  /**
+   * 测试专用：音频链路的实际状态。
+   *
+   * 「更柔和」是听感，无头环境验不了；但**链路**能验：低通装上没有、
+   * 三条音源有没有都汇到它上面、响度归一化的系数是多少。
+   *
+   * ⚠️ 连接关系是**在连接处记录的标记**，不是事后反查 ——
+   * Web Audio 没有「某节点的输出连到了谁」的 API，用 `numberOfInputs`
+   * 那种全局量去推断会得到假阳性。
+   */
+  debugAudioChain(): {
+    softenHz: number | null;
+    masterIntoFilter: boolean;
+    synthBusIntoFilter: boolean;
+    musicBusIntoFilter: boolean;
+    samples: Record<string, number>;
+  } {
+    return {
+      softenHz: this.softenNode ? this.softenNode.frequency.value : null,
+      masterIntoFilter: this.wired.master,
+      synthBusIntoFilter: this.wired.synth,
+      musicBusIntoFilter: this.wired.music,
+      // 归一化系数抽样：这几个是「最响」与「最轻」的两端，最能说明有没有在起作用
+      samples: {
+        'door-close': this.normalize('door-close'),
+        rain: this.normalize('rain'),
+        coin: this.normalize('coin'),
+        step_grass: this.normalize('step-grass'),
+      },
+    };
+  }
+
+  /** 音源该接到哪里：有低通就接低通，没有就直连 destination */
+  private audioOut(ctx: AudioContext): AudioNode {
+    return this.softenNode ?? ctx.destination;
   }
 
   /** 从 Phaser 的 WebAudio 管理器取 AudioContext（它已处理手势限制） */
@@ -342,7 +473,8 @@ export class SfxScene extends Phaser.Scene {
 
     const bus2 = ctx.createGain();
     bus2.gain.value = audio.effective('sfx');
-    bus2.connect(ctx.destination);
+    bus2.connect(this.audioOut(ctx));
+    if (this.softenNode) this.wired.synth = true;
 
     this.sfxBus = bus2;
     this.synth = new SfxSynth(ctx, bus2);
@@ -356,7 +488,8 @@ export class SfxScene extends Phaser.Scene {
 
     const bus2 = ctx.createGain();
     bus2.gain.value = audio.effective('music');
-    bus2.connect(ctx.destination);
+    bus2.connect(this.audioOut(ctx));
+    if (this.softenNode) this.wired.music = true;
 
     this.musicBus = bus2;
     this.bgm = new BgmSynth(ctx, bus2);
@@ -373,7 +506,8 @@ export class SfxScene extends Phaser.Scene {
     if (this.ambient) {
       const seasonId = time.currentSeason.id;
       const mapping = AMBIENT_BY_SEASON[seasonId];
-      const base = mapping ? mapping.volume : 0.12;
+      // 归一化系数也要跟着音量设置走，否则改完音量环境声又变回「轻到听不见」
+      const base = mapping ? mapping.volume * this.normalize(mapping.file) : 0.12;
       (this.ambient as Phaser.Sound.WebAudioSound).setVolume(base * audio.effective('ambient'));
     }
   }

@@ -297,6 +297,19 @@ game.events.once(Phaser.Core.Events.READY, () => {
       };
       return { playing: scene.bgm?.isPlaying ?? false };
     },
+    /**
+     * 音频链路状态（2026-10-03）。
+     *
+     * 「更柔和」是听感改动，无头环境验证不了 —— 但**链路本身**可以验：
+     * 全局低通有没有真的装上、三条音源是不是都汇到它上面、响度归一化
+     * 系数有没有真的乘进去。这些没生效的话，改动等于没做。
+     */
+    audioChain: () => {
+      const scene = game.scene.getScene('SfxScene') as unknown as {
+        debugAudioChain: () => unknown;
+      };
+      return scene.debugAudioChain();
+    },
     // 清空音效留痕：每次断言前调用，避免读到上一步的残留
     clearSfxLog: () => {
       const log = (globalThis as unknown as { __SFX_LOG__?: string[] }).__SFX_LOG__;
@@ -483,10 +496,12 @@ game.events.once(Phaser.Core.Events.READY, () => {
       const scene = game.scene.getScene('FarmScene') as unknown as { debugSignTexts: () => string[] };
       return scene.debugSignTexts();
     },
-    /** 工具条 + 背包 + 菜单按钮这一组当前是否可见（屋内应为 false） */
-    hudVisible: () => {
-      const ui = game.scene.getScene('UIScene') as unknown as { debugHudVisible: () => boolean };
-      return ui.debugHudVisible();
+    /** 工具条 / 背包当前是否可见（屋内：工具条 false、背包 true） */
+    hudVisible: (what: 'tool' | 'bag' = 'tool') => {
+      const ui = game.scene.getScene('UIScene') as unknown as {
+        debugHudVisible: (w?: 'tool' | 'bag') => boolean;
+      };
+      return ui.debugHudVisible(what);
     },
 
     /** 开合货郎摊位（测试用；等价于按 E） */

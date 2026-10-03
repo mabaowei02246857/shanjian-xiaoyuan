@@ -185,7 +185,11 @@ export class BgmSynth {
       if (level !== null && level !== undefined) {
         const semi = PENTATONIC[Math.min(Math.max(level, 0), PENTATONIC.length - 1)];
         // 音长略长于一个音符间距（1.5 拍），让音与音相互搭上，而不是断成一截截
-        this.note(m.root * 2 ** (semi / 12), at, m.beat * 1.5, 0.15);
+        //
+        // 用 sine 而不是 triangle（2026-10-03）：triangle 的奇次谐波在基频附近
+        // 就有明显存在感，而这条是**全场最响、出现最频繁**的音（peak 0.15），
+        // 「背景音乐难听」主要就是它。sine 纯净、柔和，旋律线条仍然清楚。
+        this.note(m.root * 2 ** (semi / 12), at, m.beat * 1.5, 0.115, 'sine');
       }
     }
 
@@ -255,7 +259,9 @@ export class BgmSynth {
     at: number,
     duration: number,
     peak: number,
-    type: OscillatorType = 'triangle',
+    // 默认 sine：triangle 的谐波在这个音区太扎耳（见上方旋律处的注释）。
+    // 要更「亮」的效果请显式传参，别改默认值 —— 默认值是「柔和」。
+    type: OscillatorType = 'sine',
   ): void {
     const osc = this.ctx.createOscillator();
     osc.type = type;
@@ -263,7 +269,12 @@ export class BgmSynth {
 
     const filter = this.ctx.createBiquadFilter();
     filter.type = 'lowpass';
-    filter.frequency.value = 1800;
+    /**
+     * 1800 → 1400 Hz（2026-10-03，配合 sine 一起把亮度压下去）。
+     * 旋律音高随调式浮动，五声音阶在较高把位时基频本身就有 400~500 Hz，
+     * 截止留 1400 既保住旋律线条，又削掉 sine 之外的残余谐波。
+     */
+    filter.frequency.value = 1400;
 
     const gain = this.ctx.createGain();
     // 快起慢落：起音 12ms 避免爆音，其余时间指数衰减到接近 0

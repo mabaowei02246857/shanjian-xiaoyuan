@@ -127,11 +127,18 @@ export class UIScene extends Phaser.Scene {
   // ---- 工具条（左侧竖排：干不同的活用不同的工具） ----
   private toolRects: Phaser.GameObjects.Rectangle[] = [];
   /**
-   * 工具条 + 背包格 + 底部菜单按钮 —— 这些是「干活时才需要」的界面。
-   * 进屋之后（屋内只有门、没有活干）整组隐藏，把画面还给这间屋子本身。
-   * 顶栏（季节/钱）与小地图是常驻的，不在这里面。
+   * **工具条** —— 屋里没有可干的活，这一列藏起来，把画面还给这间屋子本身。
+   *
+   * ⚠️ 只藏工具条，背包与菜单按钮**必须留着**（2026-10-03 修正）。
+   * 最初藏的是「工具条 + 背包 + 菜单按钮」整组，理由是「屋里用不到」。
+   * 结果玩家**开局就中招**：`PLAYER_SPAWN = (16, 23)` 落在屋内区域（第 20–39 行），
+   * 于是第一屏空空的、背包也不见了，看起来像没加载出来。
+   *
+   * 判据还是那条：**每时每刻要用的留界面，想起来才查的进菜单**。
+   * 锄头镰刀在屋里用不上 → 藏；背包（我有什么）与菜单（下一天 / 买种子）
+   * 在屋里照样要用 → 留。
    */
-  private hudObjects: Array<Phaser.GameObjects.Rectangle | Phaser.GameObjects.Image | Phaser.GameObjects.Text> = [];
+  private toolBarObjects: Array<Phaser.GameObjects.Rectangle | Phaser.GameObjects.Image | Phaser.GameObjects.Text> = [];
   /** 是否正躲在屋里（用于只在状态翻转时切显隐，避免每帧无谓 setVisible） */
   private hudHidden = false;
   private selectedTool: ToolId = 'hoe';
@@ -229,7 +236,24 @@ export class UIScene extends Phaser.Scene {
 
     // 先按当前视口摆一次，再订阅后续变化
     this.relayout();
-    this.unsubscribers.push(onViewportChange(() => this.relayout()));
+    /**
+     * 视口变化时**两件事都要做**：重排布局 + 重设相机缩放。
+     *
+     * ⚠️ 漏掉后者会表现成「浏览器放大后底部栏飘到半空中」（2026-10-03 实测）。
+     * 因为缩放不是布局的一部分：`applyRenderScale` 要按**当前** zoom 重新
+     * setZoom + centerOn，而 zoom 是从画布尺寸推出来的。浏览器放大 → 画布
+     * CSS 尺寸变了 → zoom 变了 → 相机却还留着旧 zoom，于是整个界面被按旧倍率
+     * 画在新尺寸的画布上：底部栏被推到画面外，顶栏字被放得巨大。
+     *
+     * `relayout()` 只动 anchors / stretchy / respace 三类**布局**对象，
+     * 碰不到相机 —— 两者是并列的两步，缺一不可。
+     */
+    this.unsubscribers.push(
+      onViewportChange(() => {
+        applyRenderScale(this);
+        this.relayout();
+      }),
+    );
 
     // 只订阅，不反向调用场景层 —— 层间通信全部经由事件总线
     this.unsubscribers.push(
@@ -464,15 +488,13 @@ export class UIScene extends Phaser.Scene {
       this.slotLabels[i] = label;
       this.slotCounts[i] = count;
       this.clickables.push(rect);
-      this.hudObjects.push(rect, swatch, label, count);
     }
 
     // 底部只留一个「菜单」按钮：下一天 / 货郎 / 清档重开 / 说明 / 音量全收进去。
     // 原本这一条是三个按钮横向排开，占了近 300 px —— 而屏幕下缘就是区域下缘，
-    // 它直接压住了鸡舍、果园最下一排树和出门要走的路（见 menuLayout.ts 的注释）
-    const menuBtn = this.createButton(menuButtonX, '菜单', () => this.toggleMenuPanel());
-    this.hudObjects.push(menuBtn);
-    this.clickables.push(menuBtn);
+    // 它直接压住了鸡舍、果园最下一排树和出门要走的路（见 menuLayout.ts 的注释）。
+    // 背包与这个按钮**任何区域都常驻**（屋里也要看背包、也要点下一天）
+    this.clickables.push(this.createButton(menuButtonX, '菜单', () => this.toggleMenuPanel()));
   }
 
   /**
@@ -514,7 +536,7 @@ export class UIScene extends Phaser.Scene {
 
       this.toolRects[i] = rect;
       this.clickables.push(rect);
-      this.hudObjects.push(rect, icon, badge);
+      this.toolBarObjects.push(rect, icon, badge);
     });
 
     this.renderToolSelection();
@@ -1060,22 +1082,29 @@ export class UIScene extends Phaser.Scene {
       this.regionText.setText(`山间小院 · ${spec.name}`);
     }
 
-    // 工具条 / 背包 / 菜单按钮：只在**户外**（院子、村子、河边）显示，进屋即隐。
-    // 屋内没有可干的活，这一整条界面除了挡住房门与地板，没有任何作用 ——
-    // 藏起来后「这是一间可以站进来的屋子」的体感才成立。
-    // 用 id 判断而不是区域名，避免改名时这里悄悄失效。
+    // 工具条只在**户外**显示，进屋即隐。背包与菜单按钮任何区域都留着 ——
+    // 屋里用不到锄头镰刀，但「我有什么」和「下一天」在屋里照样要看。
+    // （曾经把整组底部界面都藏掉，结果出生点就在屋里 —— 玩家开局第一屏是空的。）
     const inRoom = spec.id === 'room';
     if (inRoom !== this.hudHidden) {
       this.hudHidden = inRoom;
-      for (const obj of this.hudObjects) obj.setVisible(!inRoom);
+      for (const obj of this.toolBarObjects) obj.setVisible(!inRoom);
     }
   }
 
   /**
-   * 测试专用：工具条 + 背包 + 菜单按钮这一组当前是否可见。
-   * 屋内应为 false（屋里没有活干，这一整条界面除了挡住房门没有作用）。
+   * 测试专用：界面某一部分当前是否可见。
+   *
+   * @param what 'tool'（默认）= 左侧工具条，屋内应为 false；
+   *             'bag' = 背包格，**任何区域都应为 true**。
+   *             两者拆开是因为它们的需求相反 —— 屋里用不到锄头镰刀，
+   *             但「我有什么」在屋里照样要看。
    */
-  debugHudVisible(): boolean {
+  debugHudVisible(what: 'tool' | 'bag' = 'tool'): boolean {
+    if (what === 'bag') {
+      const rect = this.slotRects[0];
+      return !!rect && rect.visible;
+    }
     return !this.hudHidden;
   }
 

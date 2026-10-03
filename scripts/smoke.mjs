@@ -650,8 +650,38 @@ async function main() {
         : '无缺失',
   );
 
-  const analyticsRaw = await evaluate(client, `localStorage.getItem('sjy.analytics.v1')`);
-  check('埋点已写入本地存储（第 2 周闸门 M2 第三项）', typeof analyticsRaw === 'string' && analyticsRaw.length > 2, `${analyticsRaw ? JSON.parse(analyticsRaw).length : 0} 条记录`);
+  // ---- 音频链路（2026-10-03「更柔和」的改动是否真的生效）----
+  //
+  // 「柔和」是听感，无头环境验不了；但**链路**能验，而且必须验：
+  // 素材响度差 36 倍（门关 0.244 vs 雨声 0.0068 RMS）、硬币与脚步明亮度 ~1.0 极刺耳，
+  // 修法是「全局低通 + 按实测 RMS 归一化」。这两样没接上，整套改动等于没做。
+  console.log('\n[8b] 音频链路：全局低通 + 响度归一化');
+  // 先按一次键：浏览器的自动播放策略要求「用户手势」之后才允许出声，
+  // 而环境声 / 背景音乐 / 合成音三条总线是在 startAudio 里建的。
+  // 不按这一下，断言就只能证明「低通装上了」，证不了「三条音源都汇进它」。
+  //
+  // 用 Shift 而不是 H/E/C —— 任何键都能解锁，但游戏里绑了功能的键会顺手
+  // 打开某个面板，后面 [9] 段的埋点断言（要点地块播种）就被面板挡住了。
+  await pressKey(client, 'Shift', 'ShiftLeft', 16);
+  await sleep(600);
+  const chain = JSON.parse(await evaluate(client, `JSON.stringify(window.__SJY__.debug.audioChain())`));
+  check(
+    '全局低通已装上（削掉硬币/脚步的刺耳高频）',
+    chain.softenHz === 7000,
+    `截止频率 ${chain.softenHz} Hz`,
+  );
+  check(
+    '三条音源都汇到低通（mp3 / 合成音 / 背景音乐）',
+    chain.masterIntoFilter && chain.synthBusIntoFilter && chain.musicBusIntoFilter,
+    `mp3=${chain.masterIntoFilter} 合成音=${chain.synthBusIntoFilter} 音乐=${chain.musicBusIntoFilter}`,
+  );
+  check(
+    '响度归一化在起作用（最响的压下来、最轻的补上去）',
+    chain.samples['door-close'] < 1 && chain.samples.rain > 1 && chain.samples.coin > 1,
+    `门关 ×${chain.samples['door-close']}、雨声 ×${chain.samples.rain}、硬币 ×${chain.samples.coin}、脚步 ×${chain.samples.step_grass}`,
+  );
+
+  const analyticsRaw = await evaluate(client, `localStorage.getItem('sjy.analytics.v1')`);  check('埋点已写入本地存储（第 2 周闸门 M2 第三项）', typeof analyticsRaw === 'string' && analyticsRaw.length > 2, `${analyticsRaw ? JSON.parse(analyticsRaw).length : 0} 条记录`);
 
   // ---- 场景 9：埋点指标面板（流程表 5.6）----
   //
@@ -830,17 +860,20 @@ async function main() {
     signTexts.length ? `现有牌子：${signTexts.join('、')}` : '一处牌子都没有',
   );
 
-  // 屋内没有活干 → 工具条 / 背包 / 菜单按钮整组隐藏，把画面还给这间屋子
+  // 屋里没有可干的活 → 工具条藏起来把画面还给屋子。
+  // 但**背包与菜单按钮必须仍在**：屋里照样要看「我有什么」、要点「下一天」。
+  // （曾经把整组底部界面都藏掉，而出生点就在屋里 —— 玩家开局第一屏是空的。）
   await evaluate(client, `window.__SJY__.debug.warp(16, 22)`);
   await sleep(600);
-  const hudInRoom = await evaluate(client, `window.__SJY__.debug.hudVisible()`);
+  const toolInRoom = await evaluate(client, `window.__SJY__.debug.hudVisible()`);
+  const bagInRoom = await evaluate(client, `window.__SJY__.debug.hudVisible('bag')`);
   await evaluate(client, `window.__SJY__.debug.warp(16, 10)`);
   await sleep(600);
-  const hudOutRoom = await evaluate(client, `window.__SJY__.debug.hudVisible()`);
+  const toolOutRoom = await evaluate(client, `window.__SJY__.debug.hudVisible()`);
   check(
-    '屋内隐藏工具栏与背包，进屋即出、回来即现',
-    hudInRoom === false && hudOutRoom === true,
-    `屋内可见=${hudInRoom}，院子可见=${hudOutRoom}`,
+    '屋内藏工具条、但背包仍在（出屋即现工具条）',
+    toolInRoom === false && toolOutRoom === true && bagInRoom === true,
+    `屋内：工具条=${toolInRoom} 背包=${bagInRoom}；院子：工具条=${toolOutRoom}`,
   );
 
   // 设施与工具挂钩：拿错工具时拦住，并说清该换哪一件

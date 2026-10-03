@@ -139,3 +139,80 @@ export const AMBIENT_BY_SEASON: Record<string, SfxMapping> = {
 
 /** 音频文件的根路径（public/ 下的文件构建后原样进产物根目录） */
 export const AUDIO_BASE = 'audio';
+
+/**
+ * 响度归一化系数（2026-10-03）。
+ *
+ * ## 为什么需要这张表
+ *
+ * 素材是从 freesound 零散挑的，**彼此的响度差了两个数量级**。实测 RMS：
+ *
+ *   door-close 0.2441  ← 最响
+ *   crickets  0.0735
+ *   wind       0.0405
+ *   birds      0.0139
+ *   rain       0.0068  ← 几乎听不见
+ *   click      0.0192
+ *
+ * 门关一声比雨声背景**响 36 倍**。于是「换个节气」听起来不是换环境，
+ * 而是「声音突然没了」；而关门声永远是最刺耳的那一下。
+ * **难听的根因不是素材不好，是响度没对齐。**
+ *
+ * 系数 = 目标 RMS ÷ 实测 RMS，播放时乘上去。目标取 0.055 左右 ——
+ * 刻意压在低位：操作音本来就高频，响一点就吵（见 SFX 表上方那句）。
+ *
+ * 换素材后重测这三列（时长 / RMS / 明亮度）再更新这张表即可，
+ * 调音时不用回来动播放器的代码。
+ */
+export const NORMALIZE: Record<string, number> = {
+  // 环境声：把四个节气拉到同一响度，否则换季等于「声音消失」
+  birds: 3.4, // RMS 0.0139
+  crickets: 0.75, // RMS 0.0735
+  wind: 1.35, // RMS 0.0405
+  rain: 6.0, // RMS 0.0068 —— 雨声几乎听不见，这里补得最多
+  // 操作音
+  till: 2.1, // RMS 0.026
+  sow: 1.9, // RMS 0.0294
+  water: 7.0, // RMS 0.0064 —— 整段极轻，浇一次水几乎没反馈
+  success: 0.5, // RMS 0.2279 —— 本来就最响，且有 0.29% 削波
+  coin: 3.0, // RMS 0.0074
+  click: 1.0, // RMS 0.0192，本来就轻，UI 音压住一点更耐听
+  trade: 2.4, // RMS 0.0152
+  // 脚步：全场最高频，靠低通柔化（见 SfxScene 的 SOFTEN_HZ）而不是靠压音量
+  'step-grass': 0.8, // RMS 0.0681
+  'step-grass-2': 0.8,
+  'step-grass-3': 0.8,
+  'step-wood': 1.6, // RMS 0.0258
+  'step-wood-2': 1.6,
+  'step-sand': 1.2, // RMS 0.0457
+  'step-sand-2': 1.2,
+  'step-sand-3': 1.2,
+  'grass-cut': 1.15, // RMS 0.048
+  'grass-cut-2': 1.15,
+  'door-open': 0.9, // RMS 0.0556
+  'door-open-2': 0.9,
+  'door-close': 0.4, // RMS 0.2441 —— 全场最响
+  'door-close-2': 0.4,
+  cast: 0.7, // RMS 0.0822
+  'cast-2': 0.7,
+  splash: 1.6, // RMS 0.0337
+  'splash-2': 1.6,
+  bite: 0.6, // RMS 0.0946
+  'bite-2': 0.6,
+  reel: 1.3, // RMS 0.0418
+};
+
+/**
+ * 全局低通截止频率（Hz）—— 挂在 master 之后、所有音共用。
+ *
+ * 实测「明亮度」（相邻采样差分的平均绝对值 / 平均幅度，越高越刺耳）：
+ *
+ *   coin 1.049  ← 硬币的金属高频，最刺耳
+ *   step-grass 0.954  ← 草地脚步的「唰」，第二刺耳
+ *   water 0.775 / sow 0.677 / crickets 0.668
+ *   click 0.052 / door-close 0.004  ← 本来就闷，不受影响
+ *
+ * 走路是全场最高频的音效，而玩家一次操作要听好几次 —— 刺耳的代价被放大数倍。
+ * 7 kHz 削掉硬币/脚步的刺、又不至于把闷音压得更闷，是「柔而不糊」的位置。
+ */
+export const SOFTEN_HZ = 7000;
