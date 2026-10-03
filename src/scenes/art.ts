@@ -836,8 +836,16 @@ export function makeWeedTexture(scene: Phaser.Scene): string {
 }
 
 /**
- * 枯枝纹理（需求 13 的木料来源）：几根交叉的干树枝。
- * 与杂草的区别要一眼可辨 —— 褐色、直、无叶。
+ * 枯枝纹理（需求 13 的木料来源）：一摞交叉的干柴。
+ *
+ * ⚠️ 这一版是**重画**过的。原来只有三条 2~3 px 细线、颜色偏暗红，
+ * 铺在草地上远看就是杂色 —— 玩家完全认不出那是能捡的木头，
+ * 于是「木料没有获取方式」。**可见性不是审美问题，是玩法问题：认不出 = 不存在。**
+ *
+ * 三处都为了让它从草皮里跳出来：
+ *   1. 底下垫一层深色阴影，把柴堆从草地上「托」起来
+ *   2. 木棍加粗（7 px 深棕描边 + 4 px 亮木色芯子）
+ *   3. 交叉成三根、占满整格，不再是贴底的细线
  */
 export function makeBranchTexture(scene: Phaser.Scene): string {
   const key = 'sjy-branch';
@@ -845,22 +853,39 @@ export function makeBranchTexture(scene: Phaser.Scene): string {
 
   const g = offscreen(scene);
   const cx = TILE / 2;
-  const gy = TILE - 8;
-  g.lineStyle(3, 0x7a5a38, 1);
-  g.beginPath();
-  g.moveTo(cx - 12, gy);
-  g.lineTo(cx + 11, gy - 14);
-  g.strokePath();
-  g.lineStyle(2, 0x8f6a44, 1);
-  g.beginPath();
-  g.moveTo(cx - 8, gy - 2);
-  g.lineTo(cx + 6, gy - 18);
-  g.strokePath();
-  g.lineStyle(2, 0x6b4a2e, 1);
-  g.beginPath();
-  g.moveTo(cx - 2, gy - 6);
-  g.lineTo(cx + 12, gy - 4);
-  g.strokePath();
+  const cy = TILE / 2 + 2;
+
+  // ① 阴影底：让柴堆有「落在地上」的体积，而不是浮在草皮上
+  g.fillStyle(0x2b1d10, 0.34);
+  g.fillEllipse(cx, cy + 9, 25, 9);
+
+  // ② 三根交叉木棍：先深棕描边加粗，再压亮木色芯子
+  //    色相刻意压灰（0x8f7048 而非 0xa9784a）：带红的棕在草地上会读成「落叶」，
+  //    而落叶是背景噪声不是可拾取物 —— 木料要看着像木头，不像掉下来的东西
+  const sticks: ReadonlyArray<readonly [number, number, number, number]> = [
+    [-11, 8, 10, -9],
+    [-10, -4, 11, 7],
+    [-2, 10, 8, -11],
+  ];
+  for (const [x1, y1, x2, y2] of sticks) {
+    g.lineStyle(7, 0x3a2814, 1);
+    g.beginPath();
+    g.moveTo(cx + x1, cy + y1);
+    g.lineTo(cx + x2, cy + y2);
+    g.strokePath();
+  }
+  for (const [x1, y1, x2, y2] of sticks) {
+    g.lineStyle(4, 0x9c8055, 1);
+    g.beginPath();
+    g.moveTo(cx + x1, cy + y1);
+    g.lineTo(cx + x2, cy + y2);
+    g.strokePath();
+  }
+
+  // ③ 节疤：让木纹不像三根塑料条
+  g.fillStyle(0x5f472c, 1);
+  g.fillCircle(cx - 4, cy + 1, 1.6);
+  g.fillCircle(cx + 5, cy - 3, 1.4);
 
   g.generateTexture(key, TILE, TILE);
   g.destroy();

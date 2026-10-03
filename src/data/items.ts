@@ -20,6 +20,15 @@ export interface ItemConfig {
   name: string;
   /** 种子为买入价，收成为卖出价（单位：文） */
   price: number;
+  /**
+   * 一句话说明「这东西能干什么」（2026-10-03）。
+   *
+   * 只给**物资**写，作物/鱼饵的用法本来就显而易见。
+   * 写它的理由：木料全靠「清枯枝」一个来源，玩家捡到「木料」两个字之后
+   * 没有任何地方告诉他它干嘛用 —— 不解释，他就当成捡了个没用的东西。
+   * **物品的用途要在拿到它的第一屏就说清楚，而不是等玩家去翻说明书。**
+   */
+  desc?: string;
 }
 
 /** 由作物编号构造种子物品编号 */
@@ -120,9 +129,9 @@ const MISC_ITEMS: readonly ItemConfig[] = [
   { id: WILD_IDS.egg, kind: 'produce', cropId: 'wild', name: '鸡蛋', price: 14 },
   { id: WILD_IDS.preserve, kind: 'produce', cropId: 'wild', name: '酱菜', price: 45 },
 
-  { id: MATERIAL_IDS.fiber, kind: 'material', cropId: 'material', name: '纤维', price: 3 },
-  { id: MATERIAL_IDS.stone, kind: 'material', cropId: 'material', name: '石料', price: 4 },
-  { id: MATERIAL_IDS.wood, kind: 'material', cropId: 'material', name: '木料', price: 5 },
+  { id: MATERIAL_IDS.fiber, kind: 'material', cropId: 'material', name: '纤维', price: 3, desc: '清杂草得来的。按 C 制造：2 份搓 3 个鱼饵' },
+  { id: MATERIAL_IDS.stone, kind: 'material', cropId: 'material', name: '石料', price: 4, desc: '搬石头得来的。按 C 制造：做木箱、大号水壶都要它' },
+  { id: MATERIAL_IDS.wood, kind: 'material', cropId: 'material', name: '木料', price: 5, desc: '捡枯枝得来的 —— 修水车要 20 份（终局条件），也能做木箱、大号水壶' },
 ];
 
 /** 全部物品（作物对 + 鱼饵/鱼）。 */

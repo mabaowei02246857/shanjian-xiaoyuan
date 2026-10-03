@@ -5,7 +5,7 @@ import { GRID_ORIGIN_Y, RENDER_SCALE, TILE, VIEW_HEIGHT, WORLD_WIDTH } from './c
 import { currentZoom, legacyOffsetX, setCanvasSize, viewportWidth } from './layout';
 import { analytics, bus, economy, facility, farm, inventory, time } from './context';
 import { FACILITIES, type Facility } from './data/facilities';
-import { BAIT_ID, FISH_ID } from './data/items';
+import { BAIT_ID, FISH_ID, ITEM_BY_ID } from './data/items';
 import type { ToolId } from './data/tools';
 import { ORIGIN_X } from './data/worldMap';
 import { bottomBarLayout } from './scenes/bottomBarLayout';
@@ -460,6 +460,17 @@ game.events.once(Phaser.Core.Events.READY, () => {
         debugFacilityVisible: (fid: string) => { total: number; visible: number };
       };
       return scene.debugFacilityVisible(id);
+    },
+    /**
+     * 每种物资点一下背包格会显示什么（测试用）。
+     *
+     * 「木料没有获取方式」这件事的根因不是来源缺失，而是**玩家不知道它能干什么**：
+     * 捡到「木料」两个字之后没有任何地方告诉他用途，于是当成没用的东西。
+     * 这条断言守住「点背包里的木料要说清它的用途与来源」。
+     */
+    materialHint: (itemId: string) => {
+      const item = ITEM_BY_ID.get(itemId);
+      return { kind: item?.kind ?? null, name: item?.name ?? null, desc: item?.desc ?? null };
     },
     /**
      * 场景里所有木牌/标语的文字（测试用）。

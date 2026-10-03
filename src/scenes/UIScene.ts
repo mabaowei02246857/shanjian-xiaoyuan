@@ -1210,6 +1210,13 @@ export class UIScene extends Phaser.Scene {
       this.showMessage(`${item.name}是收成，按 E 去货郎那儿卖掉`, 'info');
       return;
     }
+    // 物资（纤维 / 石料 / 木料）不可播种，但更要解释清楚它能干什么 ——
+    // 木料只有「清枯枝」一个来源，不说明用途，玩家会以为捡了个没用的东西。
+    // 用途写在物品表里（items.ts 的 desc），这里只负责把它显示出来。
+    if (item?.kind === 'material') {
+      this.showMessage(`${item.name}：${item.desc ?? '按 C 打开制造面板看看能做什么'}`, 'info');
+      return;
+    }
     hotbar.select(slot.itemId);
   }
 

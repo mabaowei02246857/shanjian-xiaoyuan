@@ -919,6 +919,20 @@ async function main() {
     check('清枯枝 → 木料 +1（修水车要 20 份）', woodAfter === woodBefore + 1, `木料 ${woodBefore} → ${woodAfter}`);
   }
 
+  // 「木料没有获取方式」的真正根因不是来源缺失，而是**玩家不知道它能干什么**：
+  // 捡到「木料」两个字之后没有任何地方告诉他用途，于是当成捡了个没用的东西。
+  // 因此每种物资都必须带一句「这是什么 / 从哪来 / 能干嘛」。
+  const woodHint = JSON.parse(await evaluate(client, `JSON.stringify(window.__SJY__.debug.materialHint('material:wood'))`));
+  check(
+    '木料说得出用途与来源（点背包格会显示）',
+    woodHint.kind === 'material' && /枯枝/.test(String(woodHint.desc)) && /水车|木箱|水壶/.test(String(woodHint.desc)),
+    `${woodHint.name}：${woodHint.desc ?? '（没有说明）'}`,
+  );
+  for (const mid of ['material:fiber', 'material:stone']) {
+    const h = JSON.parse(await evaluate(client, `JSON.stringify(window.__SJY__.debug.materialHint('${mid}'))`));
+    check(`${h.name} 也带用途说明`, h.kind === 'material' && !!h.desc, h.desc ?? '（没有说明）');
+  }
+
   // ---- 区域边界：相邻区域的可走区首尾相接，不拦住就会「穿区」 ----
   // 上一版的 bug：在河边顶行往上走能直接走进村子（第 59 行也「可走」），
   // 而相机还锁在河边 —— 人在屏幕上越走越远、脱离画面
