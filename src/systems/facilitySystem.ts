@@ -1,6 +1,6 @@
 import type { EventBus } from '../bus';
 import { FACILITIES, type Facility } from '../data/facilities';
-import { ITEM_BY_ID, WILD_IDS } from '../data/items';
+import { ITEM_BY_ID, MATERIAL_IDS, WILD_IDS } from '../data/items';
 import { TOOLS_BY_ID, toolHotkey, type ToolId } from '../data/tools';
 import type { InventorySystem } from './inventorySystem';
 import type { TimeSystem } from './timeSystem';
@@ -133,14 +133,8 @@ export class FacilitySystem {
     // 工具前置。与地块操作同一套模型：工具不对，活就干不了，
     // 且提示必须**可执行**（告诉玩家按哪个键换成哪一件），
     // 而不是一句「工具不对」让人自己去猜
-    if (f.tool && f.tool !== heldTool) {
-      const name = TOOLS_BY_ID.get(f.tool)?.name ?? f.tool;
-      return {
-        ok: false,
-        reason: 'wrong-tool',
-        message: `${f.name}${f.verb}要拿着${name} —— 按 ${toolHotkey(f.tool)} 换过来`,
-      };
-    }
+    const toolCheck = this.checkTool(f, heldTool);
+    if (!toolCheck.ok) return toolCheck;
 
     // 前置物品（渡口要鱼饵）
     if (f.requires && !this.inventory.has(f.requires.itemId, 1)) {
@@ -153,7 +147,7 @@ export class FacilitySystem {
 
     switch (f.action) {
       case 'gather':
-        return this.gather(f);
+        return this.gather(f, heldTool);
       case 'craft':
         return this.craft(f);
       default:
@@ -161,14 +155,54 @@ export class FacilitySystem {
     }
   }
 
+  /**
+   * 工具前置校验（2026-10-04 支持多工具）。
+   *
+   * 合并林间与树林之后，树林**没有单一门槛工具**了：拿镰刀能捡菌、拿斧头能伐木。
+   * `tool` 是单值（其余设施仍旧用它），`tools` 是多值 —— 两者都在这张表里声明，
+   * 系统层只认「持有没有其中之一」，具体能干什么由 gather() 按工具分流。
+   *
+   * 失败提示必须**可执行**：列出所有可用的工具与对应按键。
+   */
+  private checkTool(f: Facility, heldTool?: ToolId): FacilityUseResult {
+    const allowed = f.tools ?? (f.tool ? [f.tool] : undefined);
+    if (!allowed || allowed.length === 0) {
+      return { ok: true, message: '' };
+    }
+    if (heldTool && allowed.includes(heldTool)) {
+      return { ok: true, message: '' };
+    }
+    const names = allowed.map((t) => `${TOOLS_BY_ID.get(t)?.name ?? t}（按 ${toolHotkey(t)}）`);
+    return {
+      ok: false,
+      reason: 'wrong-tool',
+      message: `${f.name}要用${names.join(' 或 ')}`,
+    };
+  }
+
   /** 采 / 收 / 拾：按当日第几次轮换产出，避免同一处反复点出一样的东西 */
-  private gather(f: Facility): FacilityUseResult {
+  private gather(f: Facility, heldTool?: ToolId): FacilityUseResult {
     const yields = f.yields ?? [];
     if (yields.length === 0) {
       return { ok: false, reason: 'no-yield', message: `${f.name}今天没有可收的东西` };
     }
     const idx = (this.used.get(f.id) ?? 0) % yields.length;
-    const picked = yields[idx];
+    let picked = yields[idx];
+
+    // 多工具设施（合并后的树林）：拿什么决定采到什么。
+    // 只在**这次拿到的产出与工具明显不符**时才重选 ——
+    // 比如玩家拿斧头却轮换到了蘑菇，就换成木料。
+    // 这样「斧头 = 木料、镰刀/篮子 = 林间产出」这条规则对玩家是稳定的，
+    // 而轮换的乐趣仍然保留在同工具的多次采集之间。
+    if (f.tools && f.tools.length > 1 && heldTool) {
+      const matches = (y: { itemId: string }): boolean =>
+        (heldTool === 'axe' && y.itemId === MATERIAL_IDS.wood) ||
+        (heldTool !== 'axe' && y.itemId !== MATERIAL_IDS.wood);
+      if (!matches(picked)) {
+        const better = yields.find(matches);
+        if (better) picked = better;
+      }
+    }
 
     if (f.requires) this.inventory.remove(f.requires.itemId, 1);
     const res = this.inventory.add(picked.itemId, picked.qty);
@@ -234,8 +268,34 @@ export class FacilitySystem {
    * 失败路径与 use() 一样：不产生任何副作用，且给出可执行的提示。
    */
   hit(f: Facility, spotIndex: number, heldTool?: ToolId): FacilityHitResult {
-    const needed = f.hits ?? 1;
+    const needed = this.hitsNeeded(f, spotIndex);
     const key = `${f.id}:${spotIndex}`;
+
+    // 拿斧头但点的是菌丛（反之亦然）→ 明确说这个点不对，
+    // 而不是让玩家敲三下才发现拿错了东西
+    const tree = (f.woodSpots ?? []).includes(spotIndex);
+    if ((f.woodSpots?.length ?? 0) > 0) {
+      if (heldTool === 'axe' && !tree) {
+        return {
+          ok: false,
+          reason: 'wrong-target',
+          message: '那不是树 —— 拿镰刀或篮子才能采',
+          needed,
+          hits: this.hitCounts.get(key) ?? 0,
+          done: false,
+        };
+      }
+      if (heldTool && heldTool !== 'axe' && tree) {
+        return {
+          ok: false,
+          reason: 'wrong-target',
+          message: '树要用斧头砍（按 7 换）',
+          needed,
+          hits: this.hitCounts.get(key) ?? 0,
+          done: false,
+        };
+      }
+    }
 
     // 这个点位已经不在画面上了：次数用完了，或它早被别的路径结算掉
     const gone = this.spentSpots(f) >= f.dailyUses;
@@ -298,6 +358,20 @@ export class FacilitySystem {
       done: true,
       gained: r.gained,
     };
+  }
+
+  /**
+   * 这个点位要敲几下（2026-10-04：按点位类型定，不是整处设施一个值）。
+   *
+   * 合并后的树林里「树敲 3 下、菌丛 1 下」—— 用一个 `hits` 表达不了，
+   * 所以从 woodSpots 推。`f.hits` 仍然保留为「整处统一几次」的写法，
+   * 单一类型点位的设施仍旧用它。
+   */
+  hitsNeeded(f: Facility, spotIndex: number): number {
+    if ((f.woodSpots?.length ?? 0) > 0) {
+      return (f.woodSpots ?? []).includes(spotIndex) ? 3 : 1;
+    }
+    return f.hits ?? 1;
   }
 
   /** 这个点位已经敲到第几下（界面用它画进度） */

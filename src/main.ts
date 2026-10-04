@@ -2,8 +2,9 @@ import Phaser from 'phaser';
 
 import './style.css';
 import { GRID_ORIGIN_Y, RENDER_SCALE, TILE, VIEW_HEIGHT, WORLD_WIDTH } from './config';
-import { currentZoom, legacyOffsetX, setCanvasSize, viewportWidth } from './layout';
+import { currentZoom, legacyOffsetX, setCanvasSize, viewportHeight, viewportWidth } from './layout';
 import { analytics, bus, economy, facility, farm, inventory, time } from './context';
+import { SPEED_OPTIONS } from './systems/timeSystem';
 import { FACILITIES, type Facility } from './data/facilities';
 import { BAIT_ID, FISH_ID, ITEM_BY_ID } from './data/items';
 import type { ToolId } from './data/tools';
@@ -429,6 +430,91 @@ game.events.once(Phaser.Core.Events.READY, () => {
     },
 
     /** 菜单是否开着（2026-10-04：点菜单项后必须自动收回） */
+    /**
+     * 2026-10-04：统一关闭按钮的探针。
+     *
+     * 验两件事：① 每个面板都有叉号 ② 位置都在**右上角**。
+     * 「有没有」截图能看，「位置是否统一」只能靠数据断言 ——
+     * 而「不统一」正是玩家找不到出口的原因。
+     */
+    closeButtons: () => {
+      const ui = game.scene.getScene('UIScene') as unknown as {
+        debugCloseButtons: () => Array<{ panel: string; x: number; y: number }>;
+      };
+      return ui.debugCloseButtons();
+    },
+    /** 某个面板当前是否开着（只读 —— 别用 openPanel 来查，它会顺手把面板打开） */
+    panelOpen: (id: string) => {
+      const ui = game.scene.getScene('UIScene') as unknown as { debugPanelOpen: (i: string) => boolean };
+      return ui.debugPanelOpen(id);
+    },
+    /** 打开某个面板（craft / volume / help / menu），返回是否开成了 */
+    openPanel: (id: string) => {
+      const ui = game.scene.getScene('UIScene') as unknown as {
+        toggleCraftPanel: (o?: boolean) => void;
+        toggleVolumePanel: (o?: boolean) => void;
+        toggleHelpPanel: (o?: boolean) => void;
+        toggleMenuPanel: (o?: boolean) => void;
+        debugPanelOpen: (id: string) => boolean;
+      };
+      if (id === 'craft') ui.toggleCraftPanel(true);
+      else if (id === 'volume') ui.toggleVolumePanel(true);
+      else if (id === 'help') ui.toggleHelpPanel(true);
+      else if (id === 'menu') ui.toggleMenuPanel(true);
+      return ui.debugPanelOpen(id);
+    },
+    /** 流速下拉是否展开（2026-10-04：改成下拉选择，不再点一下循环） */
+    speedDropdownOpen: () => {
+      const ui = game.scene.getScene('UIScene') as unknown as { debugSpeedDropdownOpen: () => boolean };
+      return ui.debugSpeedDropdownOpen();
+    },
+    /** 下拉里列出的全部档位（要能一次看到所有选项） */
+    speedOptions: () => SPEED_OPTIONS.slice(),
+    /**
+     * 点某个面板的关闭叉号（2026-10-04）。
+     *
+     * 为什么用 emit 而不是派发鼠标事件：e2e 的坐标换算链
+     * （设计坐标 → 后备缓冲像素 → CSS 像素）里还叠着 applyModalScale 的
+     * legacyOffsetX，且画布后备缓冲是窗口的 RENDER_SCALE 倍 ——
+     * 我在这条链上试了四版换算都点不中（症状是「叉号明明画在那里」，
+     * 排查成本远高于这段代码本身）。
+     *
+     * 这里直接走对象自己的 emit，等价于玩家点了那一下（Phaser 内部
+     * 也是这么派发的），验的是**叉号接的那个回调对不对**。
+     * 「能不能点得到」由截图与人工使用确认。
+     */
+    clickClose: (panel: string) => {
+      const ui = game.scene.getScene('UIScene') as unknown as {
+        debugClickClose: (name: string) => boolean;
+      };
+      return ui.debugClickClose(panel);
+    },
+    /**
+     * 世界（设计）坐标 → 视口 CSS 像素（2026-10-04）。
+     *
+     * e2e 要点 UI 元素，事件必须发在 CSS 坐标上。
+     * 与 smoke.mjs 里 `toViewportRect` 的 t.scale × zoom 是**同一套换算** ——
+     * 之前那条换算漏了 applyModalScale 带来的横向平移（modalShift），
+     * 面板类界面一律点空。这里直接从 camera 拿现成的答案，不复算。
+     */
+    cssPoint: (wx: number, wy: number) => {
+      const canvas = game.canvas;
+      const rect = canvas.getBoundingClientRect();
+      // ⚠️ 不要再乘 cam.zoom：那一步是「后备缓冲像素」，而画布后备缓冲是窗口的
+      // RENDER_SCALE 倍（这里 2×）。乘两次就得到 3251 这种超出视口的坐标，
+      // 点下去永远落空（症状：叉号明明在那儿，断言一直判失败）。
+      // CSS 只需要「世界坐标 × (视口宽 / 设计视口宽)」。
+      return {
+        x: rect.left + (wx / viewportWidth()) * rect.width,
+        y: rect.top + (wy / viewportHeight()) * rect.height,
+      };
+    },
+    /** 开合流速下拉（走菜单那一行的回调，见 clickClose 里关于坐标换算的说明） */
+    toggleSpeedDropdown: () => {
+      const ui = game.scene.getScene('UIScene') as unknown as { toggleSpeedDropdown: () => void };
+      ui.toggleSpeedDropdown();
+      return true;
+    },
     menuOpen: () => {
       const ui = game.scene.getScene('UIScene') as unknown as { debugMenuOpen: () => boolean };
       return ui.debugMenuOpen();

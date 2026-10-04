@@ -120,22 +120,38 @@ export class ShopScene extends Phaser.Scene {
     });
   }
 
+  /**
+   * 右上角关闭叉号（2026-10-04）。
+   *
+   * 原本是一个底部的「收摊（Esc 或 E）」按钮。功能不缺，问题是**位置不统一**：
+   * 菜单/说明/制造/音量的关闭在右上角，摊位在底部正中，
+   * 玩家每次都要重新找一遍出口。改成与其它面板同位置的叉号。
+   *
+   * Esc 与 E 仍然有效 —— 快捷键是「加速手段」，不是「唯一手段」。
+   */
   private createCloseButton(): void {
-    const w = 132;
-    const h = 36;
-    const cx = VIEW_WIDTH / 2;
-    const cy = PANEL.y + PANEL.h + 24;
+    const cx = PANEL.x + PANEL.w - 22;
+    const cy = PANEL.y + 22;
 
-    const rect = this.add.rectangle(cx, cy, w, h, COLOR_ROW, 0.98);
-    rect.setStrokeStyle(1, COLOR_STROKE, 0.9);
-    rect.setInteractive({ useHandCursor: true });
-    rect.on('pointerdown', () => this.close());
-
-    addText(this, cx, cy, '收摊（Esc 或 E）', {
+    const bg = this.add.rectangle(cx, cy, 26, 26, COLOR_ROW, 0.98);
+    bg.setStrokeStyle(1, COLOR_STROKE, 1);
+    const glyph = addText(this, cx, cy, '×', {
       fontFamily: FONT_FAMILY,
-      fontSize: '13px',
-      color: '#dfeedd',
+      fontSize: '18px',
+      color: '#cfe3cd',
     }).setOrigin(0.5, 0.5);
+
+    const hit = this.add.rectangle(cx, cy, 30, 30, 0xffffff, 0.001);
+    hit.setInteractive({ useHandCursor: true });
+    hit.on('pointerdown', () => this.close());
+    hit.on('pointerover', () => {
+      bg.setFillStyle(0x3d5233, 1);
+      glyph.setColor('#ffd54f');
+    });
+    hit.on('pointerout', () => {
+      bg.setFillStyle(COLOR_ROW, 0.98);
+      glyph.setColor('#cfe3cd');
+    });
   }
 
   private close(): void {

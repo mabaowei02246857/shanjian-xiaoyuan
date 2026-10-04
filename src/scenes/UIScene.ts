@@ -28,7 +28,6 @@ import { judgeFestival } from '../systems/festivalSystem';
 import { FARM_COLS, FARM_ROWS } from '../systems/farmSystem';
 import { INVENTORY_SLOTS } from '../systems/inventorySystem';
 import { SPEED_OPTIONS } from '../systems/timeSystem';
-import type { TimeSpeedMinutes } from '../systems/timeSystem';
 import { makeToolTextures } from './art';
 import { BUTTON_W, SLOT_CENTER_Y, menuButtonX, slotCenterX } from './bottomBarLayout';
 import {
@@ -166,6 +165,18 @@ export class UIScene extends Phaser.Scene {
   private menuInfoTexts: Phaser.GameObjects.Text[] = [];
   /** 菜单里「流速」那一行的文字，切完流速要跟着变 */
   private menuSpeedLabel: Phaser.GameObjects.Text | null = null;
+  /** 流速下拉浮层（null = 未展开） */
+  private speedDropdown: Phaser.GameObjects.Container | null = null;
+  /** 登记所有关闭叉号：面板归属 + 坐标 + 命中区（供测试断言统一性） */
+  private closeButtons: Array<{
+    panel: Phaser.GameObjects.Container;
+    name: string;
+    x: number;
+    y: number;
+    hit: Phaser.GameObjects.Rectangle;
+  }> = [];
+  /** 正在建叉号的面板名（addCloseX 内部用） */
+  private closeButtonOwner = '';
 
   private unsubscribers: Array<() => void> = [];
 
@@ -197,6 +208,88 @@ export class UIScene extends Phaser.Scene {
   private anchor<T extends { x: number }>(obj: T, mode: 'right' | 'center'): T {
     this.anchors.push({ obj, x0: obj.x, mode });
     return obj;
+  }
+
+  /**
+   * 面板右上角的关闭叉号（2026-10-04）。
+   *
+   * 之前每个面板的退出方式都不一样：说明/菜单靠点遮罩、摊位按 ESC、
+   * 制造与音量**根本没有出口**（只能按 C / 音量键再按一次）——
+   * 「同一个界面家族，关闭方式却要看说明书」本身就是可用性问题。
+   * 统一成右上角一个叉号，位置与大小全都一样，形成肌肉记忆。
+   *
+   * 三个部件都做出来（底板 + 描边 + 叉），因为：
+   *  - 底板 + 描边 → 在深色面板上能看清边界（13px 的裸叉在 0.96 底色上很淡）
+   *  - 26×26 → 足够大，桌面端不会点不中
+   *  - hover 变色 → 告诉玩家它可点
+   */
+  private addCloseX(
+    panel: Phaser.GameObjects.Container,
+    x: number,
+    y: number,
+    onClose: () => void,
+  ): void {
+    const bg = this.add.rectangle(x, y, 26, 26, 0x1d2a1c, 0.95).setOrigin(0.5, 0.5);
+    bg.setStrokeStyle(1, SLOT_STROKE, 1);
+    const x1 = this.add.text(x, y, '×', {
+      fontFamily: FONT_FAMILY,
+      fontSize: '18px',
+      color: '#cfe3cd',
+    }).setOrigin(0.5, 0.5);
+    const hit = this.add.rectangle(x, y, 30, 30, 0xffffff, 0.001).setOrigin(0.5, 0.5);
+    hit.setInteractive({ useHandCursor: true });
+    hit.on('pointerdown', () => onClose());
+    // 悬停变亮：这是「这个真的能点」的最便宜的可供性提示
+    hit.on('pointerover', () => {
+      bg.setFillStyle(0x3d5233, 1);
+      x1.setColor('#ffd54f');
+    });
+    hit.on('pointerout', () => {
+      bg.setFillStyle(0x1d2a1c, 0.95);
+      x1.setColor('#cfe3cd');
+    });
+    panel.add(bg);
+    panel.add(x1);
+    panel.add(hit);
+    // 记下位置供测试断言「每个面板的叉号都在右上角」——
+    // 「有没有」能靠截图看，「位置对不对、是不是同一个地方」只能靠数据
+    this.closeButtons.push({ panel, name: this.closeButtonOwner, x, y, hit });
+  }
+
+  /**
+   * 测试专用：已登记的关闭叉号，含**屏幕绝对坐标**。
+   *
+   * 必须加上容器的位移（anchor 会把面板容器按「贴右 / 居中」平移），
+   * 否则报出去的是建面板时的设计坐标，与实际点击位置差一个 anchor 的量 ——
+   * 点下去命不中，断言会一直判失败（而功能其实是好的）。
+   */
+  debugCloseButtons(): Array<{ panel: string; x: number; y: number }> {
+    return this.closeButtons.map((b) => ({
+      panel: b.name,
+      x: b.x + b.panel.x,
+      y: b.y + b.panel.y,
+    }));
+  }
+
+  /** 测试专用：点某个面板的关闭叉号（走它自己的 emit，理由见 main.ts 的 clickClose） */
+  debugClickClose(name: string): boolean {
+    const b = this.closeButtons.find((x) => x.name === name);
+    if (!b) return false;
+    b.hit.emit('pointerdown');
+    return true;
+  }
+
+  /** 测试专用：某个面板当前是否开着 */
+  debugPanelOpen(id: string): boolean {
+    if (id === 'craft') return this.craftPanel?.visible ?? false;
+    if (id === 'volume') return this.volumePanel?.visible ?? false;
+    if (id === 'help') return this.helpPanel.visible;
+    return this.menuPanel.visible;
+  }
+
+  /** 测试专用：流速下拉是否展开 */
+  debugSpeedDropdownOpen(): boolean {
+    return this.speedDropdown !== null;
   }
 
   /** 登记一个「位置由布局函数重新算出」的对象 */
@@ -349,15 +442,6 @@ export class UIScene extends Phaser.Scene {
     this.dayProgressBar = this.stretch(
       this.add.rectangle(0, barY, VIEW_WIDTH, 2, 0x8bc34a, 0.7).setOrigin(0, 0.5),
     );
-  }
-
-  /** 循环切换流速（6 → 12 → 24），入口在菜单的「流速 N 分/日」一行 */
-  private cycleSpeed(): void {
-    const idx = SPEED_OPTIONS.indexOf(time.speed);
-    const next = SPEED_OPTIONS[(idx + 1) % SPEED_OPTIONS.length] as TimeSpeedMinutes;
-    time.setSpeed(next);
-    // setSpeed 广播 time:speedChanged，菜单里的流速行随之刷新
-    this.showMessage(`时间流速：${next} 分钟 / 游戏日`, 'info');
   }
 
   private createTopBar(): void {
@@ -579,6 +663,8 @@ export class UIScene extends Phaser.Scene {
       fontSize: '11px',
       color: '#9ccc9c',
     }));
+    this.closeButtonOwner = 'craft';
+    this.addCloseX(panel, px + pw - 14, py + 12, () => this.toggleCraftPanel(false));
 
     RECIPES.forEach((recipe, i) => {
       const ry = py + 26 + i * rowH;
@@ -623,9 +709,11 @@ export class UIScene extends Phaser.Scene {
     this.renderCraftPanel();
   }
 
-  private toggleCraftPanel(): void {
+  /** 传值则显式开关（右上角叉号用），不传则取反 */
+  toggleCraftPanel(open?: boolean): void {
     if (!this.craftPanel) return;
-    const next = !this.craftPanel.visible;
+    const next = open ?? !this.craftPanel.visible;
+    if (next === this.craftPanel.visible) return;
     this.craftPanel.setVisible(next);
     if (next) this.renderCraftPanel();
   }
@@ -681,13 +769,8 @@ export class UIScene extends Phaser.Scene {
         color: '#e8f5e9',
       }),
     );
-    panel.add(
-      addText(this, px + pw - 16, py + 12, '按 H 或点面板外收起', {
-        fontFamily: FONT_FAMILY,
-        fontSize: '10px',
-        color: '#8fae88',
-      }).setOrigin(1, 0),
-    );
+    this.closeButtonOwner = 'help';
+    this.addCloseX(panel, px + pw - 16, py + 16, () => this.toggleHelpPanel(false));
 
     let y = py + headH;
     for (const sec of HELP_SECTIONS) {
@@ -762,6 +845,8 @@ export class UIScene extends Phaser.Scene {
         color: '#e8f5e9',
       }),
     );
+    this.closeButtonOwner = 'menu';
+    this.addCloseX(panel, px + MENU_PANEL_W - 16, py + 20, () => this.toggleMenuPanel(false));
 
     // 头部状态四行：节气·第几日 / 距秋分 / 流速 / 待播。每次打开刷新。
     // 这几项原本散在顶栏（日期、待播）与速度控件（流速）里 —— 顶栏精简后统一到这里
@@ -786,19 +871,22 @@ export class UIScene extends Phaser.Scene {
     //
     // 菜单是**入口**，面板才是内容。入口完成使命就该让位，
     // 需要再点「菜单」开一次即可（比在一层半透明菜单底下找内容省事得多）。
-    const rows: Array<{ label: string; onClick: () => void }> = [
+    // keepOpen：点完不立刻收菜单的行（2026-10-04）。
+    // 菜单项本身点完就收是对的（那是「跳转」），但**下拉选择器**不是跳转 ——
+    // 点了「流速」只是展开选项，展开期间菜单必须留着，否则选项列表跟着一起消失。
+    const rows: Array<{ label: string; onClick: () => void; keepOpen?: boolean }> = [
       { label: '下一天', onClick: () => bus.emit('ui:dayAdvanceRequested', {}) },
       { label: '货郎 E（买卖）', onClick: () => this.toggleShop() },
       { label: '制造 C', onClick: () => this.toggleCraftPanel() },
       { label: '说明 H', onClick: () => this.toggleHelpPanel() },
       { label: '音量', onClick: () => this.toggleVolumePanel() },
       {
-        label: `流速 ${time.speed} 分/日`,
-        onClick: () => {
-          this.cycleSpeed();
-          this.renderMenuInfo();
-          this.refreshMenuSpeedLabel();
-        },
+        // 流速：下拉选择（2026-10-04）。原来是「点一下循环 6→12→24」——
+        // 想从 6 调到 24 要点三下，而玩家无法预知会跳到哪里、
+        // 也没有「看一眼所有选项」的机会。三个固定档位就该像下拉菜单那样列出来。
+        label: `流速 ${time.speed} 分/日 ▾`,
+        keepOpen: true,
+        onClick: () => this.toggleSpeedDropdown(),
       },
       {
         label: '清档重开',
@@ -818,10 +906,11 @@ export class UIScene extends Phaser.Scene {
       rect.setStrokeStyle(1, SLOT_STROKE, 0.9);
       rect.setInteractive({ useHandCursor: true });
       rect.on('pointerdown', () => {
-        row.onClick();
         // 先收菜单再执行动作：openXxx() 里可能同步 setVisible，
-        // 反过来收会把刚开的面板又关掉
-        this.toggleMenuPanel(false);
+        // 反过来收会把刚开的面板又关掉。但 keepOpen 的行（流速下拉）不收。
+        this.closeSpeedDropdown();
+        if (!row.keepOpen) this.toggleMenuPanel(false);
+        row.onClick();
       });
       panel.add(rect);
 
@@ -842,11 +931,77 @@ export class UIScene extends Phaser.Scene {
     this.menuSpeedLabel?.setText(`流速 ${time.speed} 分/日`);
   }
 
+  /**
+   * 流速下拉浮层（2026-10-04）。
+   *
+   * 为什么不是「点一下循环」：三个固定档位是**有限枚举**，
+   * 有限枚举就该一次列全 —— 玩家要能从 6 一步跳到 24，
+   * 而循环切换既要点对次数、又无法预知会跳到哪里。
+   *
+   * 浮层挂在菜单容器之外、但深度高于菜单：菜单一旦收起它也得跟着收
+   * （toggleMenuPanel / closeSpeedDropdown 都会调）。
+   */
+  toggleSpeedDropdown(): void {
+    if (this.speedDropdown) {
+      this.closeSpeedDropdown();
+      return;
+    }
+
+    const rowIndex = 5; // 「流速」是菜单第 6 行
+    const cx = MENU_ROW_CENTER_X;
+    // 向上弹：菜单下半部分被屏幕下缘切掉，往下展开会跑出可视区
+    const itemH = 30;
+    const cy = menuRowCenterY(rowIndex) - 8 - (itemH * SPEED_OPTIONS.length) / 2;
+
+    const box = this.anchor(this.add.container(0, 0), 'center');
+    box.setDepth(PANEL_DEPTH + 10);
+    this.speedDropdown = box;
+
+    const h = itemH * SPEED_OPTIONS.length + 8;
+    const w = MENU_PANEL_W - 32;
+    const bg = this.add.rectangle(cx, cy, w, h, 0x16210f, 0.98).setOrigin(0.5, 0.5);
+    bg.setStrokeStyle(1, SLOT_STROKE_SELECTED, 0.95);
+    box.add(bg);
+
+    SPEED_OPTIONS.forEach((opt, i) => {
+      const y = cy - h / 2 + 4 + itemH * (i + 0.5);
+      const on = opt === time.speed;
+      const r = this.add.rectangle(cx, y, w - 8, itemH - 4, on ? 0x2e3d24 : 0x1d2a1c, 0.98);
+      r.setStrokeStyle(1, on ? SLOT_STROKE_SELECTED : SLOT_STROKE, on ? 1 : 0.6);
+      r.setInteractive({ useHandCursor: true });
+      r.on('pointerdown', () => {
+        time.setSpeed(opt);
+        this.renderMenuInfo();
+        this.refreshMenuSpeedLabel();
+        this.showMessage(`时间流速：${opt} 分钟 / 游戏日`, 'info');
+        // 选完就收：下拉的标准行为，也避免浮层一直压着菜单
+        this.closeSpeedDropdown();
+        this.toggleMenuPanel(false);
+      });
+      box.add(r);
+      box.add(
+        addText(this, cx, y, `${opt} 分钟 / 游戏日${on ? '  ✓' : ''}`, {
+          fontFamily: FONT_FAMILY,
+          fontSize: '12px',
+          color: on ? '#ffe9a8' : '#cfe3cd',
+        }).setOrigin(0.5, 0.5),
+      );
+    });
+  }
+
+  /** 收起流速下拉（幂等：没展开时什么都不做） */
+  private closeSpeedDropdown(): void {
+    if (!this.speedDropdown) return;
+    this.speedDropdown.destroy(true);
+    this.speedDropdown = null;
+  }
+
   /** 开合菜单。传值则为显式设置，不传则取反 */
   toggleMenuPanel(open?: boolean): void {
     const next = open ?? !this.menuPanel.visible;
     if (next === this.menuPanel.visible) return;
 
+    if (!next) this.closeSpeedDropdown(); // 菜单一收，下拉必须跟着走
     this.menuPanel.setVisible(next);
     this.menuMask.setVisible(next);
     if (next) {
@@ -967,6 +1122,16 @@ export class UIScene extends Phaser.Scene {
     bg.setStrokeStyle(1, SLOT_STROKE, 0.9);
     panel.add(bg);
 
+    // 标题 + 关闭叉号（2026-10-04）。原来这块只有 4 行滑条、没有标题也没有出口，
+    // 玩家不知道它是什么、也不知道怎么关 —— 只能再按一次音量键。
+    panel.add(addText(this, px + 12, py + 5, '音量', {
+      fontFamily: FONT_FAMILY,
+      fontSize: '11px',
+      color: '#9ccc9c',
+    }));
+    this.closeButtonOwner = 'volume';
+    this.addCloseX(panel, px + pw - 14, py + 12, () => this.toggleVolumePanel(false));
+
     AUDIO_CHANNELS.forEach((ch, i) => {
       const y = py + 20 + i * rowH;
       panel.add(addText(this, px + 14, y - 7, CHANNEL_LABELS[ch], {
@@ -1007,7 +1172,7 @@ export class UIScene extends Phaser.Scene {
       this.volumeTexts.set(ch, val);
     });
 
-    panel.add(addText(this, px + 14, py + 14 + rowH * AUDIO_CHANNELS.length - 4, '调完点「音量」收起', {
+    panel.add(addText(this, px + 14, py + 14 + rowH * AUDIO_CHANNELS.length - 4, '改动即时生效', {
       fontFamily: FONT_FAMILY,
       fontSize: '10px',
       color: '#7d9a76',
@@ -1017,9 +1182,11 @@ export class UIScene extends Phaser.Scene {
     this.renderVolumePanel();
   }
 
-  private toggleVolumePanel(): void {
+  /** 传值则显式开关（右上角叉号用），不传则取反 */
+  toggleVolumePanel(open?: boolean): void {
     if (!this.volumePanel) return;
-    const next = !this.volumePanel.visible;
+    const next = open ?? !this.volumePanel.visible;
+    if (next === this.volumePanel.visible) return;
     this.volumePanel.setVisible(next);
     if (next) this.renderVolumePanel();
   }

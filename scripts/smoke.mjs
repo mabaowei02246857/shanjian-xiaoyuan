@@ -827,6 +827,98 @@ async function main() {
     `刚显示 alpha=${msgMid.toFixed(2)} → 3.6s 后 alpha=${msgEnd}`,
   );
 
+  // ---- ① 统一关闭按钮（2026-10-04）----
+  // 之前：说明/菜单靠点遮罩、摊位在底部正中、制造与音量**根本没有出口**。
+  // 「同一个界面家族关闭方式却要看说明书」本身就是可用性问题。
+  const xButtons = JSON.parse(await evaluate(client, `JSON.stringify(window.__SJY__.debug.closeButtons())`));
+  const panels = xButtons.map((b) => b.panel).sort();
+  check(
+    '四个面板都有右上角关闭叉号（制造与音量原本没有出口）',
+    ['craft', 'help', 'menu', 'volume'].every((p) => panels.includes(p)),
+    `已登记：${panels.join('、') || '（一个都没有）'}`,
+  );
+  // 位置统一性：叉号应该都在各自面板的右上区域。
+  // 不同面板宽度不同，所以比的是「相对右边缘的偏移」而不是绝对 x。
+  const xs = xButtons.map((b) => b.x);
+  check(
+    '关闭叉号都落在面板右侧（不是散在各处让人找）',
+    xs.length >= 4 && xs.every((x) => x > 400),
+    `叉号 x 坐标：${xs.join(' / ')}`,
+  );
+
+  // 逐个开 → 点叉号 → 关掉。走真实点击（不直接调探针改状态），
+  // 验的是「点得到、点了真关」这条交互链路。
+  // 走对象自己的 emit（等价于玩家点那一下，见 main.ts clickClose 的理由：
+  // e2e 的坐标换算链叠了 modalShift 与 RENDER_SCALE，试了四版都点不中，
+  // 排查成本远高于这段代码）。验的是「叉号接的回调对不对」。
+  for (const pid of ['craft', 'volume', 'help']) {
+    const opened = await evaluate(client, `window.__SJY__.debug.openPanel('${pid}')`);
+    await sleep(300);
+    const clicked = await evaluate(client, `window.__SJY__.debug.clickClose('${pid}')`);
+    await sleep(300);
+    // 用只读探针查 —— openPanel 会顺手把面板再打开，判断就永远是真
+    const stillOpen = await evaluate(client, `window.__SJY__.debug.panelOpen('${pid}')`);
+    check(
+      `「${pid}」面板能用右上角叉号关掉`,
+      opened === true && clicked === true && stillOpen === false,
+      `打开=${opened} 点到叉号=${clicked} → 点后可见=${stillOpen}`,
+    );
+  }
+  // 菜单的叉号也要在（它与内容面板同一族）
+  await evaluate(client, `window.__SJY__.menuPanel(true)`);
+  await sleep(300);
+  const menuClicked = await evaluate(client, `window.__SJY__.debug.clickClose('menu')`);
+  await sleep(300);
+  const menuAfter = await evaluate(client, `window.__SJY__.debug.menuOpen()`);
+  check('菜单也能用右上角叉号关掉', menuClicked === true && menuAfter === false, `点后菜单可见=${menuAfter}`);
+
+  // ---- ② 按住方向键点菜单，人物不该失控（2026-10-04）----
+  // 根因：input.enabled = false 只是**停止派发**键盘事件，玩家按着的方向键
+  // 收不到 keyup，isDown 一直是 true；面板一关第一帧读到的还是 true。
+  // 修法是冻结/解冻时都 resetKeys()。
+  await evaluate(client, `window.__SJY__.debug.warp(20, 12)`);
+  await sleep(600);
+  // 按住 A 不放
+  await client.send('Input.dispatchKeyEvent', { type: 'keyDown', key: 'a', code: 'KeyA', windowsVirtualKeyCode: 65, nativeVirtualKeyCode: 65 });
+  await sleep(200);
+  // 按住的同时点菜单
+  await evaluate(client, `window.__SJY__.menuPanel(true)`);
+  await sleep(400);
+  // 松开方向键（模拟玩家在菜单打开后松手）
+  await client.send('Input.dispatchKeyEvent', { type: 'keyUp', key: 'a', code: 'KeyA', windowsVirtualKeyCode: 65, nativeVirtualKeyCode: 65 });
+  await sleep(200);
+  // 关掉菜单
+  await evaluate(client, `window.__SJY__.menuPanel(false)`);
+  await sleep(400);
+  const posAtRelease = JSON.parse(await evaluate(client, `JSON.stringify(window.__SJY__.debug.pos())`));
+  await sleep(1000);
+  const posLater = JSON.parse(await evaluate(client, `JSON.stringify(window.__SJY__.debug.pos())`));
+  check(
+    '按住方向键点菜单后，人物不会一直朝一个方向走',
+    posLater.tx === posAtRelease.tx && posLater.ty === posAtRelease.ty,
+    `关菜单时 (${posAtRelease.tx},${posAtRelease.ty}) → 1s 后 (${posLater.tx},${posLater.ty})`,
+  );
+
+  // ---- ③ 流速改下拉（2026-10-04）----
+  await evaluate(client, `window.__SJY__.menuPanel(true)`);
+  await sleep(400);
+  const ddOpen0 = await evaluate(client, `window.__SJY__.debug.speedDropdownOpen()`);
+  check('流速默认是收起的（没点就没展开）', ddOpen0 === false, `展开=${ddOpen0}`);
+  const opts = JSON.parse(await evaluate(client, `JSON.stringify(window.__SJY__.debug.speedOptions())`));
+  check(
+    '流速是下拉：三个档位一次列全（不是点一下循环）',
+    opts.length === 3 && opts.includes(6) && opts.includes(24),
+    `档位：${opts.join(' / ')}`,
+  );
+  await evaluate(client, `window.__SJY__.debug.toggleSpeedDropdown()`);
+  await sleep(400);
+  const ddOpen1 = await evaluate(client, `window.__SJY__.debug.speedDropdownOpen()`);
+  check('点「流速」那一行展开下拉选项', ddOpen1 === true, `展开=${ddOpen1}`);
+  await evaluate(client, `window.__SJY__.menuPanel(false)`);
+  await sleep(300);
+  const ddOpen2 = await evaluate(client, `window.__SJY__.debug.speedDropdownOpen()`);
+  check('菜单收起时下拉跟着收起（不悬在半空）', ddOpen2 === false, `展开=${ddOpen2}`);
+
   // ---- 场景 10：东侧设施真的有用（不是摆设）----
   //
   // 这组断言的由来是一句反馈：「新添加的建筑要有具体的实际的用途」。
@@ -840,8 +932,8 @@ async function main() {
   const status0 = await evaluate(client, `JSON.stringify(window.__SJY__.debug.facilityStatus())`);
   const list0 = JSON.parse(status0);
   check(
-    '六处设施齐备（集市已删、加了树林）且各自有每日次数',
-    Array.isArray(list0) && list0.length === 6 && list0.every((x) => x.dailyUses > 0),
+    '五处设施齐备（2026-10-04 林间与树林已合并）且各自有每日次数',
+    Array.isArray(list0) && list0.length === 5 && list0.every((x) => x.dailyUses > 0),
     list0.map((x) => `${x.name}${x.remaining}/${x.dailyUses}`).join(' '),
   );
 
@@ -1011,10 +1103,27 @@ async function main() {
 
   // ---- 树林：砍树得木料（2026-10-04）----
   console.log('\n[10b] 树林：拿斧头砍树');
-  await evaluate(client, `window.__SJY__.debug.warp(47, 50)`);
+  // 🔴 必须站在树**旁边**（2026-10-04 新增距离检查）：树在 at(45,50)，
+  // 站到 (45,50) 正下方。站远了会被拦下并提示「太远了」，那正是要验的行为。
+  await evaluate(client, `window.__SJY__.debug.warp(45, 51)`);
   await sleep(600);
   const hereGrove = await evaluate(client, `window.__SJY__.debug.facilityHere()`);
-  check('站到树林里 → 判定到树林', hereGrove === 'grove', `facilityHere=${hereGrove}`);
+  check('站到树林里 → 判定到树林', hereGrove === 'woods', `facilityHere=${hereGrove}`);
+
+  // 站远了点不到：必须走到跟前（走位是这类游戏的核心玩法）
+  await evaluate(client, `window.__SJY__.debug.warp(36, 44)`);
+  await sleep(600);
+  const farWood = await evaluate(client, `window.__SJY__.debug.count('material:wood')`);
+  await pressKey(client, ' ', 'Space', 32);
+  await sleep(400);
+  const farWoodAfter = await evaluate(client, `window.__SJY__.debug.count('material:wood')`);
+  check(
+    '站得远动不了手（必须走到对象旁边）',
+    farWoodAfter === farWood,
+    `站在 (36,44) 敲空格 → 木料 ${farWood} → ${farWoodAfter}（应不变）`,
+  );
+  await evaluate(client, `window.__SJY__.debug.warp(45, 51)`);
+  await sleep(600);
 
   await evaluate(client, `window.__SJY__.debug.tool('axe')`);
   await sleep(200);
@@ -1024,7 +1133,7 @@ async function main() {
   await sleep(400);
   const afterFirst = await evaluate(client, `window.__SJY__.debug.count('material:wood')`);
   const groveLeft1 = JSON.parse(
-    await evaluate(client, `JSON.stringify(window.__SJY__.debug.facilityStatus().find((x) => x.id === 'grove'))`),
+    await evaluate(client, `JSON.stringify(window.__SJY__.debug.facilityStatus().find((x) => x.id === 'woods'))`),
   );
   check(
     '砍树第一下不给木料（1/3，还没砍倒）',

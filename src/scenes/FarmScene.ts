@@ -29,7 +29,6 @@ import {
   DOOR_YARD,
   FARM_TILE_X,
   FARM_TILE_Y,
-  GROVE_RECT,
   COOP_RECT,
   DOCK_RECT,
   MARKET_RECT,
@@ -1036,17 +1035,26 @@ export class FarmScene extends Phaser.Scene {
       (WORKSHOP_RECT.y2 - WORKSHOP_RECT.y1 + 1) * TILE,
     );
 
-    // ---- 村东：林间（采集地）----
-    // 密一点的树丛，与「可以进去捡东西的地方」在视觉上区分开
-    for (let i = 0; i < 34; i += 1) {
-      const gx = WOODS_RECT.x1 + 1 + ((i * 7) % (WOODS_RECT.x2 - WOODS_RECT.x1 - 1));
-      const gy = WOODS_RECT.y1 + 1 + ((i * 5) % (WOODS_RECT.y2 - WOODS_RECT.y1 - 1));
-      // 让出一条南北向的走道，避免把林子画成一堵墙
-      if (gx === WOODS_RECT.x1 + 5 || gy === WOODS_RECT.y1 + 6) continue;
+    // ---- 村东：树林（2026-10-04 合并林间 + 树林，捡菌与伐木同一处）----
+    // 一整片林子的地面。原来是两块（林间 30–44、树林 45–49），
+    // 中间靠压深一档的地面色来暗示「这边捡、那边砍」—— 试玩反馈分不出来，
+    // 因为操作方式完全一样、屏幕上也看不出区别。合成一片后这个暗示不再需要。
+    g.fillStyle(0x2f4a24, 0.4);
+    g.fillRect(
+      WOODS_RECT.x1 * TILE,
+      WOODS_RECT.y1 * TILE,
+      (WOODS_RECT.x2 - WOODS_RECT.x1 + 1) * TILE,
+      (WOODS_RECT.y2 - WOODS_RECT.y1 + 1) * TILE,
+    );
+    for (let i = 0; i < 46; i += 1) {
+      const gx = WOODS_RECT.x1 + ((i * 5) % (WOODS_RECT.x2 - WOODS_RECT.x1));
+      const gy = WOODS_RECT.y1 + ((i * 3) % (WOODS_RECT.y2 - WOODS_RECT.y1));
+      // 留出两条南北走道，别把林子画成一堵推不动的墙
+      if (gx === WOODS_RECT.x1 + 3 || gx === WOODS_RECT.x1 + 12) continue;
       this.add
         .image((gx + 0.5) * TILE, (gy + 1) * TILE, keys.tree)
         .setOrigin(0.5, 1)
-        .setScale(0.8)
+        .setScale(0.9)
         .setDepth(DEPTH_SCENERY);
     }
     // 林间**不立路牌**（2026-10-02）：它的用法就该和割草一样 ——
@@ -1055,30 +1063,7 @@ export class FarmScene extends Phaser.Scene {
     // 而且牌子上的标语本身也是界面噪声。产出物就摆在林子里，看见了点即可。
     // （⚠️ 若日后还要在这里加路牌：下标不能贴着区域第一行 —— makeSign 会把
     //  文字挂在牌子上方 54 px 处，贴边放会越过区域边界画到上一屏去。）
-
-    // ---- 村东：树林（2026-10-04，砍树得木料）----
-    // 一小片更密的林子，与林间隔一道；地面压深一点，
-    // 让「这片是要砍的、那片是进去捡的」在颜色上就分得开
-    g.fillStyle(0x2f4a24, 0.4);
-    g.fillRect(
-      GROVE_RECT.x1 * TILE,
-      GROVE_RECT.y1 * TILE,
-      (GROVE_RECT.x2 - GROVE_RECT.x1 + 1) * TILE,
-      (GROVE_RECT.y2 - GROVE_RECT.y1 + 1) * TILE,
-    );
-    for (let i = 0; i < 26; i += 1) {
-      const gx = GROVE_RECT.x1 + ((i * 5) % (GROVE_RECT.x2 - GROVE_RECT.x1));
-      const gy = GROVE_RECT.y1 + ((i * 3) % (GROVE_RECT.y2 - GROVE_RECT.y1));
-      // 留出一条南北走道，别把林子画成一堵推不动的墙
-      if (gx === GROVE_RECT.x1 + 2) continue;
-      this.add
-        .image((gx + 0.5) * TILE, (gy + 1) * TILE, keys.tree)
-        .setOrigin(0.5, 1)
-        .setScale(0.9)
-        .setDepth(DEPTH_SCENERY);
-    }
-    // 同样不立路牌（与林间一致）：要砍的是树，不是牌子。
-    // 玩家看见树 → 拿斧头 → 点它。5 棵可砍的树由 facilities 的 spots 标出，
+    // 5 个可采点（3 处菌丛 + 2 棵可砍的树）由 facilities 的 spots 标出，
     // 画在上面的这些只是背景林。
 
     // ---- 村东：集市 ----
@@ -1189,25 +1174,30 @@ export class FarmScene extends Phaser.Scene {
          * 树贴图复用东侧地块那套（makeSceneryTextures 的 tree），
          * 与林间那一带的树是同一种，语义上「林间捡菌 / 树林伐木」也就读得通了。
          */
-        const isGrove = f.kind === 'grove';
-        const groveKey = isGrove ? makeSceneryTextures(this).tree : null;
+        // 只有带树的设施（目前是合并后的树林）才需要树贴图
+        const hasTrees = (f.woodSpots?.length ?? 0) > 0;
+        const groveKey = hasTrees ? makeSceneryTextures(this).tree : null;
         this.facilityPickups.set(
           f.id,
           spots.map((s, i) => {
-            const img = groveKey
+            // 这一格是树还是可摘的东西？**同一处设施里两者混在一起**（合并后），
+            // 所以每格各看各的：树画整棵树 + 「可砍」标记，菌丛画小图标。
+            // 数据来自 facilities 的 woodSpots（系统层与画面层共用同一份下标）
+            const isTree = (f.woodSpots ?? []).includes(i);
+            const img = isTree
               ? this.add
-                  .image(s.x, s.y + 12, groveKey)
+                  .image(s.x, s.y + 12, groveKey!)
                   .setOrigin(0.5, 1)
                   .setScale(1.15)
               : this.add.image(s.x, s.y, picks[f.visual!.icon]);
             img.setDepth(DEPTH_SCENERY + 2).setInteractive({ useHandCursor: true });
 
             // 可砍的树要**看得出来能砍**（2026-10-04）。
-            // 截图比对发现：那 5 棵可砍树与周围 26 棵背景林是同一张贴图、同样大小，
+            // 截图比对发现：可砍树与背景林是同一张贴图、同样大小，
             // 玩家根本分不出「这棵能砍、那棵只是背景」——
             // 一屏一区把这个问题放大得很明显（整片林子长得一模一样）。
             // 标记只加在可交互的那几棵上，背景树不加。
-            if (isGrove) {
+            if (isTree) {
               const mark = this.add
                 .text(s.x, s.y + 20, '可砍', {
                   fontFamily: FONT_FAMILY,
@@ -1218,8 +1208,21 @@ export class FarmScene extends Phaser.Scene {
                 .setStroke('#3a2a10', 4)
                 .setDepth(DEPTH_SCENERY + 3);
               this.groveMarks.push(mark);
+            } else {
+              // 菌丛 / 果子也标一下，标明「这个能点」——
+              // 与「可砍」成对出现，玩家才明白「林子里的东西分两类，都要点」
+              const mark = this.add
+                .text(s.x, s.y + 14, '可采', {
+                  fontFamily: FONT_FAMILY,
+                  fontSize: '12px',
+                  color: '#c5e6a0',
+                })
+                .setOrigin(0.5, 0.5)
+                .setStroke('#2a3a1c', 4)
+                .setDepth(DEPTH_SCENERY + 3);
+              this.groveMarks.push(mark);
             }
-            // 带上序号：摘掉的必须**是玩家点的这一颗**（见 pickedSpots 的注释）
+            // 带上序号：摘掉的必须**是玩家点的那一个**（见 pickedSpots 的注释）
             img.on('pointerdown', () => this.hitFacilitySpot(f, i));
             return img;
           }),
@@ -1292,6 +1295,8 @@ export class FarmScene extends Phaser.Scene {
         img.setAlpha(1);
         img.setAngle(0);
         img.setScale(img.texture.key === this.sceneryTree?.texture.key ? 1.15 : 1);
+        // 标记与对象同生共死：对象回来（「可砍」/「可采」），标记也得回来
+        this.groveMarks[i]?.setVisible(!gone);
         // 摘过的点不再响应点击 —— 它已经不在画面上了
         if (gone) img.disableInteractive();
         else img.setInteractive({ useHandCursor: true });
@@ -1311,9 +1316,16 @@ export class FarmScene extends Phaser.Scene {
     let bestD = Infinity;
     const px = (this.tx + 0.5) * TILE;
     const py = (this.ty + 0.5) * TILE;
+    const woods = (f.woodSpots?.length ?? 0) > 0;
     spots.forEach((s, i) => {
       if (this.pickedSpots.get(f.id)?.has(i)) return; // 已经拿走的不算
+      // 合并后的树林里树与菌丛混在一起：拿斧头只该「看到」树，
+      // 拿镰刀/篮子只该「看到」菌丛 —— 否则空格会去敲最近的那个异类，
+      // 然后玩家得到一句「那不是树」，读起来像出 bug 而不像操作规则
+      if (woods && (f.woodSpots ?? []).includes(i) !== (this.tool === 'axe')) return;
       const d = Math.hypot(s.x - px, s.y - py);
+      // 同一个距离上限：点得到就必须站得到，按空格也不例外
+      if (d > (f.reach ?? 1) * TILE) return;
       if (d < bestD) {
         bestD = d;
         best = i;
@@ -1376,6 +1388,21 @@ export class FarmScene extends Phaser.Scene {
       const img = list?.[spotIndex];
       if (!img || !img.visible) return; // 已经摘走/砍倒的那个点位
 
+      // 🔴 必须**站在对象旁边**才能操作（2026-10-04）。
+      // 原来的注释说「看得见就隐含就在附近」—— 在「一屏一区」下不成立：
+      // 一个区域占满整屏，站在林子西头也能点到东头那棵树，中间隔了几十格。
+      // 走位是这类游戏的核心玩法，绕开它就等于把它删了。
+      const spot = f.visual!.spots[spotIndex];
+      // 可及半径由数据声明（reach）：林子里的东西贴地（1 格），
+      // 树上的果子挂高处（3 格）—— 见 facilities.ts 里 reach 的说明
+      const reach = (f.reach ?? 1) * TILE;
+      const dx = Math.abs(spot.x - this.px);
+      const dy = Math.abs(spot.y - this.py);
+      if (dx > reach || dy > reach) {
+        bus.emit('ui:message', { text: '太远了 —— 走到跟前再动手', kind: 'warn' });
+        return;
+      }
+
       const r = facility.hit(f, spotIndex, this.tool);
       if (!r.ok) {
         if (r.reason !== 'already-gone' && r.message) {
@@ -1414,7 +1441,7 @@ export class FarmScene extends Phaser.Scene {
       }
       this.floatTextAt(
         img.x,
-        img.y - (f.kind === 'grove' ? 58 : 16),
+        img.y - ((f.woodSpots ?? []).includes(spotIndex) ? 58 : 16),
         `${r.hits}/${r.needed}`,
         '#ffd54f',
       );
@@ -1431,12 +1458,12 @@ export class FarmScene extends Phaser.Scene {
         targets: img,
         alpha: 0,
         scale: f.kind === 'grove' ? img.scale * 0.75 : img.scale * 1.4,
-        y: img.y - (f.kind === 'grove' ? 6 : 10),
+        y: img.y - ((f.woodSpots ?? []).includes(spotIndex) ? 6 : 10),
         duration: 220,
         onComplete: () => {
           img.setVisible(false);
           img.setAlpha(1);
-          img.setScale(f.kind === 'grove' ? 1.15 : 1);
+          img.setScale((f.woodSpots ?? []).includes(spotIndex) ? 1.15 : 1);
           img.disableInteractive();
         },
       });
@@ -2273,9 +2300,25 @@ export class FarmScene extends Phaser.Scene {
    * 否则摊位面板底下的地块仍会响应点击（Phaser 的输入是按场景分发的，
    * 上层场景挡住画面并挡不住下层场景的命中判定）。
    */
+  /**
+   * 冻结 / 解冻下层输入（面板打开时用）。
+   *
+   * 🔴 冻结时必须 `resetKeys()`，否则会出「人物一直朝一个方向走」：
+   * `input.enabled = false` 只是**停止派发**键盘事件，玩家按着的方向键
+   * 因此收不到 keyup —— `keyA.isDown` 一直是 true。面板一关就恢复派发，
+   * 第一帧读到的还是那个 true，人物立刻朝那个方向走（而玩家的手指早松了）。
+   *
+   * 这不是「面板挡住了移动」，是**键的状态被冻结在了按下那一刻**。
+   * `resetKeys()` 把所有键复位到未按下。
+   */
   private setFarmInputEnabled(enabled: boolean): void {
     this.input.enabled = enabled;
-    if (this.input.keyboard) this.input.keyboard.enabled = enabled;
+    if (this.input.keyboard) {
+      this.input.keyboard.enabled = enabled;
+      // 冻结与解冻**都要**复位：冻结解决「松手收不到 keyup」，
+      // 解冻再复位一次兜住「冻结期间按过其它键」（面板开着也能按 H/C/E）
+      this.input.keyboard.resetKeys();
+    }
   }
 
   // -------------------------------------------------------------------------
