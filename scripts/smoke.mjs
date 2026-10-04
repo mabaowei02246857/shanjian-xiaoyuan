@@ -899,6 +899,69 @@ async function main() {
     `关菜单时 (${posAtRelease.tx},${posAtRelease.ty}) → 1s 后 (${posLater.tx},${posLater.ty})`,
   );
 
+  // ---- 点菜单里的选项时，不该顺手触发人物动作（2026-10-04）----
+  // `input.enabled = false` 拦不住 `kb.on('keydown-SPACE', …)` 这类
+  // 在创建时注册好的回调 —— 实测菜单开着时按空格照样锄地/采摘。
+  // 真正的闸门是 inputGateOpen，菜单开合时它翻转。
+  await evaluate(client, `window.__SJY__.menuPanel(false)`);
+  await evaluate(client, `window.__SJY__.debug.warp(20, 10)`);
+  await sleep(600);
+  await evaluate(client, `window.__SJY__.menuPanel(true)`);
+  await sleep(400);
+  const gateClosed = await evaluate(client, `window.__SJY__.debug.inputGateOpen()`);
+  check('菜单打开时下层玩法输入被闸门关掉', gateClosed === false, `inputGateOpen=${gateClosed}`);
+
+  // 站在可采点旁边，让「按空格」**本来应该有效果** ——
+  // 否则「什么都没发生」可能只是因为那里本来就没东西可采
+  await evaluate(client, `window.__SJY__.menuPanel(false)`);
+  await evaluate(client, `window.__SJY__.debug.warp(33, 45)`);
+  await sleep(600);
+  await evaluate(client, `window.__SJY__.debug.tool('sickle')`);
+  await sleep(200);
+  await evaluate(client, `window.__SJY__.menuPanel(true)`);
+  await sleep(400);
+  const pickBefore = await evaluate(client, `window.__SJY__.debug.count('produce:mushroom')`);
+  await pressKey(client, ' ', 'Space', 32);
+  await sleep(500);
+  const pickAfter = await evaluate(client, `window.__SJY__.debug.count('produce:mushroom')`);
+  check(
+    '菜单里按空格不会顺手采掉东西（站在可采点旁边验）',
+    pickAfter === pickBefore,
+    `站在可采点旁按空格 → 蘑菇 ${pickBefore} → ${pickAfter}（不该变）`,
+  );
+
+  // 数字键换工具同样要关掉：在菜单里瞄到键盘是常事
+  const toolBefore = await evaluate(client, `window.__SJY__.debug.toolNow()`);
+  await pressKey(client, '1', 'Digit1', 49);
+  await sleep(400);
+  const toolAfter = await evaluate(client, `window.__SJY__.debug.toolNow()`);
+  check(
+    '菜单里按数字不会顺手换工具',
+    toolAfter === toolBefore,
+    `工具 ${toolBefore} → ${toolAfter}（菜单开着时按 1）`,
+  );
+
+  await evaluate(client, `window.__SJY__.menuPanel(false)`);
+  await sleep(400);
+  const gateOpen = await evaluate(client, `window.__SJY__.debug.inputGateOpen()`);
+  check('菜单关掉后闸门重新放行（不能永久卡死）', gateOpen === true, `inputGateOpen=${gateOpen}`);
+  // 放行之后要**重新有用**，否则就是另一种卡死。
+  // 去树林里验 —— 那里按空格确定会有效果（菜地里按空格可能什么也没发生，
+  // 拿「位置没变」当证据是无效断言）。
+  await evaluate(client, `window.__SJY__.debug.warp(33, 45)`);
+  await sleep(600);
+  await evaluate(client, `window.__SJY__.debug.tool('sickle')`);
+  await sleep(200);
+  const woodsBefore = await evaluate(client, `window.__SJY__.debug.count('produce:mushroom')`);
+  await pressKey(client, ' ', 'Space', 32);
+  await sleep(500);
+  const woodsAfter = await evaluate(client, `window.__SJY__.debug.count('produce:mushroom')`);
+  check(
+    '菜单关掉后空格重新有效（闸门不是单向的）',
+    woodsAfter > woodsBefore,
+    `关菜单后走到树旁按空格 → 蘑菇 ${woodsBefore} → ${woodsAfter}`,
+  );
+
   // ---- ③ 流速改下拉（2026-10-04）----
   await evaluate(client, `window.__SJY__.menuPanel(true)`);
   await sleep(400);
@@ -1103,15 +1166,15 @@ async function main() {
 
   // ---- 树林：砍树得木料（2026-10-04）----
   console.log('\n[10b] 树林：拿斧头砍树');
-  // 🔴 必须站在树**旁边**（2026-10-04 新增距离检查）：树在 at(45,50)，
-  // 站到 (45,50) 正下方。站远了会被拦下并提示「太远了」，那正是要验的行为。
-  await evaluate(client, `window.__SJY__.debug.warp(45, 51)`);
+  // 🔴 必须站在树**旁边**（2026-10-04 新增距离检查）：
+  // 树在 at(42,50)，站到它正下方。站远了会被拦下并提示往哪边走。
+  await evaluate(client, `window.__SJY__.debug.warp(42, 51)`);
   await sleep(600);
   const hereGrove = await evaluate(client, `window.__SJY__.debug.facilityHere()`);
   check('站到树林里 → 判定到树林', hereGrove === 'woods', `facilityHere=${hereGrove}`);
 
   // 站远了点不到：必须走到跟前（走位是这类游戏的核心玩法）
-  await evaluate(client, `window.__SJY__.debug.warp(36, 44)`);
+  await evaluate(client, `window.__SJY__.debug.warp(33, 40)`);
   await sleep(600);
   const farWood = await evaluate(client, `window.__SJY__.debug.count('material:wood')`);
   await pressKey(client, ' ', 'Space', 32);
@@ -1120,14 +1183,17 @@ async function main() {
   check(
     '站得远动不了手（必须走到对象旁边）',
     farWoodAfter === farWood,
-    `站在 (36,44) 敲空格 → 木料 ${farWood} → ${farWoodAfter}（应不变）`,
+    `站在 (33,40) 敲空格 → 木料 ${farWood} → ${farWoodAfter}（应不变）`,
   );
-  await evaluate(client, `window.__SJY__.debug.warp(45, 51)`);
+  await evaluate(client, `window.__SJY__.debug.warp(42, 51)`);
   await sleep(600);
 
   await evaluate(client, `window.__SJY__.debug.tool('axe')`);
   await sleep(200);
   const woodBeforeChop = await evaluate(client, `window.__SJY__.debug.count('material:wood')`);
+  const groveBeforeChop = JSON.parse(
+    await evaluate(client, `JSON.stringify(window.__SJY__.debug.facilityStatus().find((x) => x.id === 'woods'))`),
+  );
   // ---- 敲击累积（2026-10-04）：第一下只该「咚」一下，不该给木料 ----
   await pressKey(client, ' ', 'Space', 32);
   await sleep(400);
@@ -1140,10 +1206,13 @@ async function main() {
     afterFirst === woodBeforeChop,
     `木料 ${woodBeforeChop} → ${afterFirst}，剩余次数 ${groveLeft1.remaining}/${groveLeft1.dailyUses}`,
   );
+  // 基准是**按下第一下之前的剩余次数**，不是 dailyUses ——
+  // 同一轮里前面已经采过别的东西（采菌/砍树断言是连着的），
+  // 假设「一开始是满的」会误判成回归。
   check(
     '砍一半不消耗每日次数（不能因为手滑白掉一天额度）',
-    groveLeft1.remaining === groveLeft1.dailyUses,
-    `剩余 ${groveLeft1.remaining}/${groveLeft1.dailyUses}`,
+    groveLeft1.remaining === groveBeforeChop.remaining,
+    `砍前剩余 ${groveBeforeChop.remaining} → 砍一下后 ${groveLeft1.remaining}（应不变）`,
   );
   // 第二下
   await pressKey(client, ' ', 'Space', 32);
@@ -1176,16 +1245,25 @@ async function main() {
     `legL 峰值 ${peakLeg.toFixed(2)}`,
   );
 
-  // 走路：两条腿要反相摆动 —— 截一帧看不出来，必须连采两次比
+  // 走路：两条腿要反相摆动。
+  // 🔴 连采 5 次而不是 2 次：摆动是 sin 曲线，采两帧很容易**双双落在过零点附近**，
+  // 实测出现过 (-0.014, 0.016) 这种读数 → 判成「没动」，
+  // 而同一地点同一时刻的峰值其实是 0.24。动画类断言一律取峰值。
   await client.send('Input.dispatchKeyEvent', { type: 'keyDown', key: 'd', code: 'KeyD', windowsVirtualKeyCode: 68, nativeVirtualKeyCode: 68 });
   await sleep(140);
-  const walk1 = JSON.parse(await evaluate(client, `JSON.stringify(window.__SJY__.debug.parts())`));
-  await sleep(190);
-  const walk2 = JSON.parse(await evaluate(client, `JSON.stringify(window.__SJY__.debug.parts())`));
+  const walk = [];
+  for (let i = 0; i < 5; i += 1) {
+    walk.push(JSON.parse(await evaluate(client, `JSON.stringify(window.__SJY__.debug.parts())`)));
+    await sleep(90);
+  }
   await client.send('Input.dispatchKeyEvent', { type: 'keyUp', key: 'd', code: 'KeyD', windowsVirtualKeyCode: 68, nativeVirtualKeyCode: 68 });
-  const legsMoving = Math.abs(walk1.legL - walk2.legL) > 0.05 || Math.abs(walk1.legR - walk2.legR) > 0.05;
-  const legsOpposite = Math.abs(walk1.legL + walk1.legR) < 0.02;
-  check('走路时两条腿反相摆动（有真的在走）', legsMoving && legsOpposite, `采样1 legL=${walk1.legL} legR=${walk1.legR} → 采样2 legL=${walk2.legL} legR=${walk2.legR}`);
+  const walkPeak = Math.max(...walk.map((p) => Math.abs(p.legL)));
+  const walkOpposite = walk.every((p) => Math.abs(p.legL + p.legR) < 0.02);
+  check(
+    '走路时两条腿反相摆动（有真的在走）',
+    walkPeak > 0.1 && walkOpposite,
+    `legL 采样 ${walk.map((p) => p.legL.toFixed(3)).join(' / ')} 峰值 ${walkPeak.toFixed(3)}`,
+  );
 
   // ---- 停下就不该再动（2026-10-04）----
   // movingNow 是在「有方向键输入」的分支里赋值的，松开后若不清掉，

@@ -299,6 +299,25 @@ describe('树林（2026-10-04 合并林间与树林）：拿什么工具决定�
     expect(w.facility.hitsNeeded(woods(), MUSH)).toBe(1);
   });
 
+  it('可采点不能太稀疏（否则玩家按空格永远碰不到，看着像次数坏了）', () => {
+    // 2026-10-04 实测踩过：5 个点散在 13×8 的范围、最远隔 14.8 格，
+    // 而林子有 20×17 格 —— 玩家进林子随便走一步就是「附近没有」，
+    // 牌子却写着还剩 4 次。玩家据此认定「剩余数量判断错了」。
+    // 判据：相邻两点最远不超过 5 格 —— 走三四步必能碰到下一件。
+    // 判据是**相邻两点**（按 spots 顺序串成一条链），不是任意两点：
+    // 5 个点不可能两两都近，又要铺满 20 格宽的林子 ——
+    // 玩家实际体验是「沿链子一个一个走过去采」，所以只要相邻的够近就行。
+    // 用切比雪夫（走方格路线的实际步数）而不是欧氏。
+    const spots = f('woods').visual!.spots;
+    for (let i = 1; i < spots.length; i += 1) {
+      const d = Math.max(Math.abs(spots[i].x - spots[i - 1].x), Math.abs(spots[i].y - spots[i - 1].y)) / 32;
+      expect(
+        d,
+        `第 ${i} 与第 ${i - 1} 个可采点隔 ${d.toFixed(1)} 格，玩家走过去就会以为次数坏了`,
+      ).toBeLessThanOrEqual(5);
+    }
+  });
+
   it('木料是修水车（20 份）的主来源：一天 5 次里 2 次给 4 份 = 8 份', () => {
     const w = makeWorld();
     const before = w.inventory.countOf(MATERIAL_IDS.wood);

@@ -515,6 +515,36 @@ game.events.once(Phaser.Core.Events.READY, () => {
       ui.toggleSpeedDropdown();
       return true;
     },
+    /** 下层玩法输入此刻是否放行（2026-10-04：面板打开时必须为 false） */
+    inputGateOpen: () => {
+      const scene = game.scene.getScene('FarmScene') as unknown as { inputGateOpen: boolean };
+      return scene.inputGateOpen;
+    },
+    /** 当前手持工具（测「菜单里按数字不该换工具」） */
+    toolNow: () => {
+      const scene = game.scene.getScene('FarmScene') as unknown as { tool: string };
+      return scene.tool;
+    },
+    /** 各点位当前是否还亮着（排查「牌子卡住不再计数」） */
+    pickupVisible: (id: string) => {
+      const scene = game.scene.getScene('FarmScene') as unknown as {
+        facilityPickups: Map<string, Phaser.GameObjects.Image[]>;
+      };
+      const list = scene.facilityPickups.get(id) ?? [];
+      return list.map((im) => im.visible);
+    },
+    /** 已拿走的点位序号 */
+    picked: (id: string) => {
+      const scene = game.scene.getScene('FarmScene') as unknown as {
+        pickedSpots: Map<string, Set<number>>;
+      };
+      return [...(scene.pickedSpots.get(id) ?? [])].sort((a, b) => a - b);
+    },
+    /** 某点位已敲了几下（验证砍树的 3 下累积） */
+    hitProgress: (id: string, spot: number) => {
+      const f = FACILITIES.find((x) => x.id === id);
+      return f ? facility.hitProgress(f, spot) : -1;
+    },
     menuOpen: () => {
       const ui = game.scene.getScene('UIScene') as unknown as { debugMenuOpen: () => boolean };
       return ui.debugMenuOpen();

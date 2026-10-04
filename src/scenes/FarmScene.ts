@@ -507,6 +507,10 @@ export class FarmScene extends Phaser.Scene {
      * 放在开头用的是**上一帧**的 movingNow，差一帧（16ms）看不出来，
      * 却换来了「任何时候都在动」的正确性。
      */
+    // 面板打开时整个玩法循环停摆：人物既不走也不挥，
+    // 否则菜单点着点着角色在背后继续朝一个方向滑（实测会动）
+    if (!this.inputGateOpen) return;
+
     this.animatePlayer(delta);
 
     // 过渡状态兜底：黑幕已经透明却还标着「过渡中」= 状态不一致，1 秒后强制复位。
@@ -1151,7 +1155,11 @@ export class FarmScene extends Phaser.Scene {
         // 免得玩家从牌子进去却得到「凭空少一次」的结果
         const idx = this.nearestSpotIndex(f);
         if (idx === undefined) {
-          bus.emit('ui:message', { text: `${f.name}今天已经${f.verb}完了，明天再来`, kind: 'warn' });
+          if (facility.remaining(f) <= 0) {
+            bus.emit('ui:message', { text: `${f.name}今天已经${f.verb}完了，明天再来`, kind: 'warn' });
+          } else {
+            bus.emit('ui:message', { text: this.reachHint(f), kind: 'info' });
+          }
           return;
         }
         this.hitFacilitySpot(f, idx);
@@ -1310,10 +1318,27 @@ export class FarmScene extends Phaser.Scene {
    * 牌子热区与空格键共用它：三条输入路径（点果子 / 点牌子 / 按空格）
    * 落到的是**同一个具体对象**，玩家不会遇到「点果子要瞄、按空格却是随便一处」。
    */
+  /**
+   * 找**伸手可及**的那个产出物（按空格 / 点木牌时用）。
+   *
+   * 2026-10-04 重写。原来只按「最近 + 不超过 reach」筛，实测出两个问题：
+   *
+   *  ① 林子有 20×17 格、5 个点最远隔 14.8 格，玩家随便走一步，
+   *     按空格得到的回复是「附近没有」—— 而牌子明明写着还剩 4 次。
+   *     玩家据此认定「次数判断错了」，其实是**点位太稀疏**。
+   *  ② 距离筛选直接 return undefined，把「附近没有」和「次数用完」
+   *     混成同一句提示，进一步加深误解。
+   *
+   * 现在的规则：**先看脚下伸手能不能碰到（reach 内）**，
+   * 碰不到就明确让玩家走过去，而不是给一句含混的「太远了」。
+   * 点位本身也铺开了（沿主走道间距 3.6 格，见 facilities.ts）。
+   */
   private nearestSpotIndex(f: Facility): number | undefined {
     const spots = f.visual?.spots ?? [];
     let best: number | undefined;
     let bestD = Infinity;
+    let bestAny: number | undefined;
+    let bestAnyD = Infinity;
     const px = (this.tx + 0.5) * TILE;
     const py = (this.ty + 0.5) * TILE;
     const woods = (f.woodSpots?.length ?? 0) > 0;
@@ -1324,14 +1349,40 @@ export class FarmScene extends Phaser.Scene {
       // 然后玩家得到一句「那不是树」，读起来像出 bug 而不像操作规则
       if (woods && (f.woodSpots ?? []).includes(i) !== (this.tool === 'axe')) return;
       const d = Math.hypot(s.x - px, s.y - py);
-      // 同一个距离上限：点得到就必须站得到，按空格也不例外
+      // 顺手记下「整个林子里最近的那个」，用于给玩家指方向
+      if (d < bestAnyD) {
+        bestAnyD = d;
+        bestAny = i;
+      }
+      // 伸手可及：点得到就必须站得到，按空格也不例外
       if (d > (f.reach ?? 1) * TILE) return;
       if (d < bestD) {
         bestD = d;
         best = i;
       }
     });
+    // 一个都碰不到时，把「最近的还剩几格」报给调用方去指路
+    if (best === undefined) this.nearestOutOfReach = bestAny;
+    else this.nearestOutOfReach = undefined;
     return best;
+  }
+
+  /** 最近但碰不到的点位序号（undefined = 身边就有可采的） */
+  private nearestOutOfReach: number | undefined;
+
+  /** 给「碰不到」的情况生成一句指路的话：往哪边、还有几格 */
+  private reachHint(f: Facility): string {
+    const i = this.nearestOutOfReach;
+    const spots = f.visual?.spots ?? [];
+    if (i === undefined || spots[i] === undefined) {
+      return `${f.name}里没有你能${f.verb}的东西了`;
+    }
+    const s = spots[i];
+    const dx = s.x - this.px;
+    const dy = s.y - this.py;
+    const dir = Math.abs(dx) > Math.abs(dy) ? (dx > 0 ? '往右' : '往左') : dy > 0 ? '往下' : '往上';
+    const cells = Math.max(Math.abs(dx), Math.abs(dy)) / TILE;
+    return `往${dir}走约 ${Math.round(cells)} 格就能碰到它`;
   }
 
   /**
@@ -1399,7 +1450,10 @@ export class FarmScene extends Phaser.Scene {
       const dx = Math.abs(spot.x - this.px);
       const dy = Math.abs(spot.y - this.py);
       if (dx > reach || dy > reach) {
-        bus.emit('ui:message', { text: '太远了 —— 走到跟前再动手', kind: 'warn' });
+        // 提示要说清「往哪边走」。只说「太远了」的话玩家不知道该往哪挪，
+        // 于是反复点同一个地方 —— 看起来就像「次数用完了」
+        this.nearestOutOfReach = spotIndex;
+        bus.emit('ui:message', { text: this.reachHint(f), kind: 'warn' });
         return;
       }
 
@@ -2217,6 +2271,7 @@ export class FarmScene extends Phaser.Scene {
     // F：站在门/路牌上（或紧邻）切地图 —— 键盘玩家的完整替代路径，
     // 不依赖鼠标右键（触控板与部分设备上右键事件并不可靠）
     kb.on('keydown-F', () => {
+      if (!this.inputGateOpen) return;
       const near = DOORS.find(
         (d) => Math.abs(d.at.x - this.tx) <= 1 && Math.abs(d.at.y - this.ty) <= 1,
       );
@@ -2226,11 +2281,15 @@ export class FarmScene extends Phaser.Scene {
 
     // R：强制复位卡住的过渡（自救入口）。
     // 万一出现「全黑/动不了」，玩家不必刷新页面也能脱身
-    kb.on('keydown-R', () => this.forceRecoverTransition());
+    kb.on('keydown-R', () => {
+      if (!this.inputGateOpen) return;
+      this.forceRecoverTransition();
+    });
 
     // Space 操作「脚下的格」；站在田埂/屋里时则操作面前一格。
     // 这是键盘玩家的完整操作路径：移动 + Space + 工具条，全程不用碰鼠标。
     kb.on('keydown-SPACE', () => {
+      if (!this.inputGateOpen) return;
       // 设施优先于农活：站在果园/鸡舍/晒场这些地方按空格，
       // 玩家的意图显然是「用这处设施」而不是「锄脚下这块地」。
       // 设施都画在农田网格之外，两者本来也不会重叠，这里只是把意图写明确。
@@ -2241,10 +2300,19 @@ export class FarmScene extends Phaser.Scene {
         this.deferAction(() => {
           const idx = this.nearestSpotIndex(near);
           if (idx === undefined) {
-            bus.emit('ui:message', {
-              text: `${near.name}今天已经${near.verb}完了，明天再来`,
-              kind: 'warn',
-            });
+            // 🔴 这两种情况必须分开说（2026-10-04）
+            // 之前一律报「今天已经采集完了」，但绝大多数时候其实是
+            // **玩家站的这片没有可采的对象**（林子很大，5 个点散在各处）。
+            // 报错了原因，玩家反复按空格、看着牌子不动，
+            // 结论是「次数判断错了」—— 而次数其实还剩 4。
+            if (facility.remaining(near) <= 0) {
+              bus.emit('ui:message', {
+                text: `${near.name}今天已经${near.verb}完了，明天再来`,
+                kind: 'warn',
+              });
+            } else {
+              bus.emit('ui:message', { text: this.reachHint(near), kind: 'info' });
+            }
             return;
           }
           this.hitFacilitySpot(near, idx);
@@ -2311,7 +2379,21 @@ export class FarmScene extends Phaser.Scene {
    * 这不是「面板挡住了移动」，是**键的状态被冻结在了按下那一刻**。
    * `resetKeys()` 把所有键复位到未按下。
    */
+  /**
+   * 面板打开时，下层输入**是否放行**。
+   *
+   * 🔴 不能只靠 `input.enabled = false`。实测（2026-10-04）：那样设之后
+   * 按空格仍然会触发锄地/采摘 —— 因为 `kb.on('keydown-SPACE', …)` 这类回调
+   * 在**创建时**就挂在 KeyboardPlugin 的 emitter 上了，
+   * `keyboard.enabled` 只影响插件自己的 update，不影响已注册的监听器。
+   *
+   * 所以真正的闸门是这个布尔：所有键鼠回调第一行都问它。
+   * 菜单里点任何一项、面板开关，都不该顺手在田里干一下活。
+   */
+  inputGateOpen = true;
+
   private setFarmInputEnabled(enabled: boolean): void {
+    this.inputGateOpen = enabled;
     this.input.enabled = enabled;
     if (this.input.keyboard) {
       this.input.keyboard.enabled = enabled;

@@ -1392,6 +1392,10 @@ export class UIScene extends Phaser.Scene {
     kb.on('keydown', (event: KeyboardEvent) => {
       const idx = TOOLS.map((_, i) => String(i + 1)).indexOf(event.key);
       if (idx < 0) return;
+      // 面板开着时不换工具（2026-10-04）：在菜单里顺手按个数字，
+      // 底下那块地的工具就变了 —— 玩家点「说明」时瞄到键盘是常事
+      if (this.menuPanel?.visible) return;
+      if (this.helpPanel?.visible) return;
       const tool = TOOLS[idx];
       if (tool) this.selectTool(tool.id);
     });
