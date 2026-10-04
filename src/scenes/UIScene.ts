@@ -66,6 +66,17 @@ const SWATCH_PRODUCE = 0xf9a825;
 const COLOR_PANEL_UI = 0x1a2417;
 
 /**
+ * 界面层深度：菜单是**入口**，从它打开的面板是**内容**。
+ *
+ * 两者原本都是 200，于是点开「说明」后菜单仍盖在说明书上（深度相同时
+ * 按添加顺序绘制，谁后加谁在上面，但菜单的半透明遮罩与底板一起压着，
+ * 实际读起来就是「一层菜单糊在内容上」）。
+ * 分成两级后：内容恒在菜单之上；再配合「点项目即收菜单」，入口不会挡内容。
+ */
+const MENU_DEPTH = 200;
+const PANEL_DEPTH = 210;
+
+/**
  * 小地图（需求 15）的屏幕位置与缩放。
  *
  * 世界 1600×2688 → 取宽 80px，scale = 80/1600 = 0.05，高 134px；放在右上角顶栏之下。
@@ -657,7 +668,7 @@ export class UIScene extends Phaser.Scene {
     const py = Math.max(HUD_BAR_HEIGHT + 8, (viewportHeight() - ph) / 2);
 
     const panel = this.anchor(this.add.container(0, 0).setVisible(false), 'center');
-    panel.setDepth(200);
+    panel.setDepth(PANEL_DEPTH);
 
     const bg = this.add.rectangle(px, py, pw, ph, 0x101a0e, 0.96).setOrigin(0, 0);
     bg.setStrokeStyle(1, 0x8fae88, 0.85);
@@ -733,7 +744,7 @@ export class UIScene extends Phaser.Scene {
     this.menuMask.on('pointerdown', () => this.toggleMenuPanel(false));
 
     const panel = this.anchor(this.add.container(0, 0).setVisible(false), 'center');
-    panel.setDepth(200);
+    panel.setDepth(MENU_DEPTH);
 
     // 坐标按 960 基准写死，横向居中交给容器的 anchor('center') ——
     // 这里若再居中一次就会算两遍（详见 menuLayout.ts 的注释）
@@ -767,8 +778,14 @@ export class UIScene extends Phaser.Scene {
 
     // 行按钮：坐标一律走 menuLayout，测试点的是同一份数。
     // 「说明」「音量」「制造」各开自己的面板、流速要留在菜单里循环切换 ——
-    // 这几行点完不收菜单（否则面板叠面板 / 切一次就被关掉）
-    const keepOpen = new Set(['说明 H', '音量', '制造 C', `流速 ${time.speed} 分/日`]);
+    // 点了任何一项都**收回菜单**（2026-10-04）。
+    //
+    // 原来有一份 keepOpen 白名单，说明/音量/制造/流速点完不收，于是：
+    // 菜单停在 depth 200，而弹出的面板在它下面 —— 玩家点完「说明」，
+    // 看到的是一层菜单压着说明书，「读不清」就是这么来的。
+    //
+    // 菜单是**入口**，面板才是内容。入口完成使命就该让位，
+    // 需要再点「菜单」开一次即可（比在一层半透明菜单底下找内容省事得多）。
     const rows: Array<{ label: string; onClick: () => void }> = [
       { label: '下一天', onClick: () => bus.emit('ui:dayAdvanceRequested', {}) },
       { label: '货郎 E（买卖）', onClick: () => this.toggleShop() },
@@ -788,7 +805,6 @@ export class UIScene extends Phaser.Scene {
         onClick: () => {
           restartGame();
           this.showMessage('已清档，重新开始', 'warn');
-          this.toggleMenuPanel(false);
         },
       },
     ];
@@ -803,7 +819,9 @@ export class UIScene extends Phaser.Scene {
       rect.setInteractive({ useHandCursor: true });
       rect.on('pointerdown', () => {
         row.onClick();
-        if (!keepOpen.has(row.label)) this.toggleMenuPanel(false);
+        // 先收菜单再执行动作：openXxx() 里可能同步 setVisible，
+        // 反过来收会把刚开的面板又关掉
+        this.toggleMenuPanel(false);
       });
       panel.add(rect);
 
@@ -833,9 +851,27 @@ export class UIScene extends Phaser.Scene {
     this.menuMask.setVisible(next);
     if (next) {
       this.renderMenuInfo();
-      this.menuPanel.setDepth(200);
+      this.menuPanel.setDepth(MENU_DEPTH);
     }
     bus.emit(next ? 'menu:opened' : 'menu:closed', {});
+  }
+
+  /** 测试专用：菜单此刻是否开着（点菜单项后应当自动收回） */
+  debugMenuOpen(): boolean {
+    return this.menuPanel.visible;
+  }
+
+  /** 测试专用：说明面板此刻是否开着 */
+  debugHelpOpen(): boolean {
+    return this.helpPanel.visible;
+  }
+
+  /**
+   * 测试专用：提示条的不透明度。
+   * 应当能淡到 **0**（原实现停在 0.3，那层半透明残影一直压在背包上方）。
+   */
+  debugMessageAlpha(): number {
+    return this.messageText.alpha;
   }
 
   /** 菜单头部的状态行：节气·第几日 / 距秋分 / 流速 / 待播 */
@@ -866,7 +902,7 @@ export class UIScene extends Phaser.Scene {
     this.helpPanel.setVisible(next);
     this.helpMask.setVisible(next);
     // 遮罩跟着面板走：后开的那个要压在上面，否则关掉再开时会被别的面板盖住
-    if (next) this.helpPanel.setDepth(200);
+    if (next) this.helpPanel.setDepth(PANEL_DEPTH);
 
     bus.emit(next ? 'help:opened' : 'help:closed', {});
   }
@@ -1329,11 +1365,17 @@ export class UIScene extends Phaser.Scene {
     this.messageText.setVisible(true);
 
     this.messageTween?.remove();
+    // 淡到**完全消失**（原来停在 alpha 0.3）。这条提示压在背包上方，
+    // 长期留一层半透明文字会一直挡着那一格 —— 玩家看到背包里少了东西、
+    // 又被一句残影糊住，读起来像显示 bug。淡出后还要 setVisible(false)，
+    // 否则不可见但仍参与布局与命中。
     this.messageTween = this.tweens.add({
       targets: this.messageText,
-      alpha: 0.3,
+      alpha: 0,
       delay: ttlMs,
       duration: 600,
+      ease: 'Quad.easeIn',
+      onComplete: () => this.messageText.setVisible(false),
     });
   }
 }

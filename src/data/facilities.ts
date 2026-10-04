@@ -96,6 +96,18 @@ export interface Facility {
    * 否则会出现「牌子说还能采 3 次，树上只挂着 2 颗果子」这种自相矛盾。
    */
   visual?: { icon: PickupIcon; spots: ReadonlyArray<PickupSpot> };
+  /**
+   * 每个产出物要**敲几下**才拿到（2026-10-04）。
+   *
+   * 原来的交互是「站到设施范围内按空格，次数 −1」—— 那不是采果子和割草的区别，
+   * 只是「点一下按钮」。玩家看不到自己在对哪个东西下手，也不需要瞄。
+   *
+   * 现在改成：**左键点那个具体的对象**，敲 hits 下它才消失。
+   * 采果子/收蛋/拾菌是 1（伸手就摘，点了就没）；砍树是 3（要抡几下才倒）。
+   *
+   * 不写 = 1 下。
+   */
+  hits?: number;
 }
 
 export const FACILITIES: readonly Facility[] = [
@@ -202,9 +214,11 @@ export const FACILITIES: readonly Facility[] = [
     tool: 'axe',
     visual: {
       icon: 'preserve',
-      // 五棵树：站在任意一棵旁边按空格即可砍
+      // 五棵树：走到哪棵点哪棵，每棵要砍 3 下才倒
       spots: [at(46, 44), at(48, 46), at(46, 50), at(48, 53), at(46, 55)],
     },
+    // 砍树要抡几下才倒 —— 这一条就是「点一下按钮」与「砍树」的区别
+    hits: 3,
   },
   {
     id: 'dock',

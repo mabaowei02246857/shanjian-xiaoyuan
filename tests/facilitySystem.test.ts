@@ -254,6 +254,103 @@ describe('树林：砍树得木料（2026-10-04）', () => {
   });
 });
 
+describe('敲击累积（2026-10-04）——「点一下按钮」与「砍树」的区别', () => {
+  it('砍树要敲满 3 下才给木料，前两下不结算也不消耗每日次数', () => {
+    const w = makeWorld();
+    const grove = f('grove');
+    const before = w.inventory.countOf(MATERIAL_IDS.wood);
+
+    for (let i = 1; i < grove.hits!; i += 1) {
+      const r = w.facility.hit(grove, 0, 'axe');
+      expect(r.ok).toBe(true);
+      expect(r.done).toBe(false);
+      expect(r.hits).toBe(i);
+      // 关键：**没敲满就不给东西**，否则「敲 3 下」和「点 3 次按钮」没区别
+      expect(r.gained).toBeUndefined();
+      expect(w.inventory.countOf(MATERIAL_IDS.wood)).toBe(before);
+      // 也没消耗每日次数 —— 砍到一半松手不该白掉一整天的额度
+      expect(w.facility.remaining(grove)).toBe(grove.dailyUses);
+    }
+
+    const last = w.facility.hit(grove, 0, 'axe');
+    expect(last.ok).toBe(true);
+    expect(last.done).toBe(true);
+    expect(w.inventory.countOf(MATERIAL_IDS.wood)).toBe(before + 4);
+    expect(w.facility.remaining(grove)).toBe(grove.dailyUses - 1);
+  });
+
+  it('采果子一下就摘走（hits 缺省 = 1），不等第二下', () => {
+    const w = makeWorld();
+    const orchard = f('orchard');
+    const before = w.inventory.countOf(WILD_IDS.berry);
+
+    const r = w.facility.hit(orchard, 0, 'basket');
+    expect(r.ok).toBe(true);
+    expect(r.done).toBe(true);
+    expect(w.inventory.countOf(WILD_IDS.berry)).toBe(before + 1);
+  });
+
+  it('进度记在**点位**上：同一棵没砍倒，不影响旁边那棵从头开始', () => {
+    const w = makeWorld();
+    const grove = f('grove');
+
+    w.facility.hit(grove, 0, 'axe'); // 第 0 棵砍了 1 下
+    expect(w.facility.hitProgress(grove, 0)).toBe(1);
+    expect(w.facility.hitProgress(grove, 1)).toBe(0);
+
+    // 砍满第 1 棵（3 下）
+    w.facility.hit(grove, 1, 'axe');
+    w.facility.hit(grove, 1, 'axe');
+    const done = w.facility.hit(grove, 1, 'axe');
+    expect(done.done).toBe(true);
+
+    // 第 0 棵的进度仍在（第 1 下），没被旁边那棵的结算清掉
+    expect(w.facility.hitProgress(grove, 0)).toBe(1);
+  });
+
+  it('拿错工具时一下都不算（不记进度）', () => {
+    const w = makeWorld();
+    const grove = f('grove');
+    const r = w.facility.hit(grove, 0, 'basket');
+    expect(r.ok).toBe(false);
+    expect(r.reason).toBe('wrong-tool');
+    expect(w.facility.hitProgress(grove, 0)).toBe(0);
+    expect(w.facility.remaining(grove)).toBe(grove.dailyUses);
+  });
+
+  it('换日把砍到一半的进度清掉（树不会带着昨天的刀口回来）', () => {
+    const w = makeWorld();
+    const grove = f('grove');
+    w.facility.hit(grove, 0, 'axe');
+    w.facility.hit(grove, 0, 'axe');
+    expect(w.facility.hitProgress(grove, 0)).toBe(2);
+
+    w.time.advanceDay();
+    expect(w.facility.hitProgress(grove, 0)).toBe(0);
+  });
+
+  it('每日次数用完后，那个点位不再响应', () => {
+    const w = makeWorld();
+    const coop = f('coop');
+    for (let i = 0; i < coop.dailyUses; i += 1) w.facility.hit(coop, i, 'basket');
+    expect(w.facility.remaining(coop)).toBe(0);
+
+    const r = w.facility.hit(coop, 0, 'basket');
+    expect(r.ok).toBe(false);
+  });
+
+  it('砍到一半的进度要存进档（刷新页面不该白砍两下）', () => {
+    const w = makeWorld();
+    const grove = f('grove');
+    w.facility.hit(grove, 0, 'axe');
+    w.facility.hit(grove, 0, 'axe');
+
+    const w2 = makeWorld();
+    w2.facility.load(JSON.parse(JSON.stringify(w.facility.toJSON())), w.time.currentDay);
+    expect(w2.facility.hitProgress(grove, 0)).toBe(2);
+  });
+});
+
 describe('按位置找设施', () => {
   it('站在设施判定半径内能找到它', () => {
     const w = makeWorld();

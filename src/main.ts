@@ -406,16 +406,49 @@ game.events.once(Phaser.Core.Events.READY, () => {
      */
     facilityPick: (id: string, spotIndex: number) => {
       const f = FACILITIES.find((x) => x.id === id);
-      if (!f) return { result: { ok: false, message: `没有这个设施：${id}` }, picked: [] as number[] };
+      if (!f) return { result: { ok: false, message: `没有这个设施：${id}` }, picked: [], hits: 0 };
       const scene = game.scene.getScene('FarmScene') as unknown as {
-        useFacility: (f: Facility, i?: number) => { ok: boolean; reason?: string; message: string };
+        hitFacilitySpot: (f: Facility, i?: number) => void;
         pickedSpots: Map<string, Set<number>>;
       };
-      const result = scene.useFacility(f, spotIndex);
-      return {
-        result,
-        picked: [...(scene.pickedSpots.get(id) ?? [])].sort((a, b) => a - b),
-      };
+      // 走真实路径：点一下 = 敲一下。砍树第一下不该给木料（2026-10-04）
+      //
+      // 必须**等一拍**再读：hitFacilitySpot 内部是 deferAction（延后一帧执行，
+      // 见那儿的注释 —— 输入回调里直接改状态会与 Phaser 的命中测试打架）。
+      // 同步读会读到「还没点」的状态，`picked` 恒为空。
+      return new Promise((resolve) => {
+        game.events.once(Phaser.Core.Events.POST_STEP, () => {
+          resolve({
+            result: { ok: true, message: '' },
+            picked: [...(scene.pickedSpots.get(id) ?? [])].sort((a, b) => a - b),
+            hits: facility.hitProgress(f, spotIndex),
+          });
+        });
+        scene.hitFacilitySpot(f, spotIndex);
+      });
+    },
+
+    /** 菜单是否开着（2026-10-04：点菜单项后必须自动收回） */
+    menuOpen: () => {
+      const ui = game.scene.getScene('UIScene') as unknown as { debugMenuOpen: () => boolean };
+      return ui.debugMenuOpen();
+    },
+
+    /** 说明面板是否开着（用来验「点菜单项后菜单让位给内容」） */
+    helpOpen: () => {
+      const ui = game.scene.getScene('UIScene') as unknown as { debugHelpOpen: () => boolean };
+      return ui.debugHelpOpen();
+    },
+
+    /** 提示条当前的不透明度（2026-10-04：应淡到 0，不能停在 0.3 半透明） */
+    messageAlpha: () => {
+      const ui = game.scene.getScene('UIScene') as unknown as { debugMessageAlpha: () => number };
+      return ui.debugMessageAlpha();
+    },
+    /** 主动发一条提示（测淡出逻辑时需要一条必定显示的消息做触发源） */
+    uiMessage: (text: string, kind: 'info' | 'success' | 'warn') => {
+      bus.emit('ui:message', { text, kind });
+      return true;
     },
 
     metricsPanel: (open: boolean) => {

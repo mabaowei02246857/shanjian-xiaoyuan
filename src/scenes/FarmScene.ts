@@ -11,7 +11,6 @@ import {
 import { onViewportChange, viewportHeight, viewportWidth } from '../layout';
 import { advanceOneDay, facility, farm, hotbar, inventory, loadOrStartNew, saveNow, time } from '../context';
 import { FACILITIES, type Facility } from '../data/facilities';
-import type { FacilityUseResult } from '../systems/facilitySystem';
 import { CROP_BY_ID } from '../data/crops';
 import { BAIT_ID, FISH_ID, ITEM_BY_ID } from '../data/items';
 import { FISHING_TOOL, TOOLS_BY_ID, type ToolId } from '../data/tools';
@@ -223,6 +222,8 @@ export class FarmScene extends Phaser.Scene {
    * 树上只挂着 2 颗果子」这种自相矛盾。
    */
   private facilityPickups = new Map<string, Phaser.GameObjects.Image[]>();
+  /** 树林里「可砍」标记（与可砍的树一一对应；砍倒时一起消失、换日一起回来） */
+  private groveMarks: Phaser.GameObjects.Text[] = [];
   /**
    * 立过的牌子/标语文字（只增不减，重开时随场景重建）。
    * 存在的理由是**可被测试读**：林间那块「林间 · 拾取」路牌被删了，
@@ -552,7 +553,14 @@ export class FarmScene extends Phaser.Scene {
 
     const vx = (right ? 1 : 0) - (left ? 1 : 0);
     const vy = (down ? 1 : 0) - (up ? 1 : 0);
-    if (vx === 0 && vy === 0) return;
+    if (vx === 0 && vy === 0) {
+      // 松开方向键的这一帧必须**清掉** movingNow，不能直接 return。
+      // 它在下面由「真的挪动了没有」赋值，而那条路只在有输入时才跑 ——
+      // 于是站着不动时它一直停在上一次的 true，腿就永远在摆
+      // （2026-10-04：上一轮把动画挪到帧首修好了挥臂，却漏了这个，动画变成「不论什么时候都在动」）
+      this.movingNow = false;
+      return;
+    }
 
     // 先定朝向：横向优先（斜向按键时不至于出现「朝上却往右走」的错位感）
     if (left) this.face('left');
@@ -1150,8 +1158,18 @@ export class FarmScene extends Phaser.Scene {
       hit.setInteractive({ useHandCursor: true });
       hit.on('pointerdown', () => {
         const current = facility.at(this.tx, this.ty);
-        if (current?.id === f.id) this.useFacility(f);
-        else bus.emit('ui:message', { text: `走到${f.name}跟前再操作（${f.verb}）`, kind: 'warn' });
+        if (current?.id !== f.id) {
+          bus.emit('ui:message', { text: `走到${f.name}跟前再操作（${f.verb}）`, kind: 'warn' });
+          return;
+        }
+        // 点牌子 → 敲最近的那个具体产出物。与直接点果子是同一条路径，
+        // 免得玩家从牌子进去却得到「凭空少一次」的结果
+        const idx = this.nearestSpotIndex(f);
+        if (idx === undefined) {
+          bus.emit('ui:message', { text: `${f.name}今天已经${f.verb}完了，明天再来`, kind: 'warn' });
+          return;
+        }
+        this.hitFacilitySpot(f, idx);
       });
 
       // 看得见的产出物 —— 点它本身就是采摘，不必先走到牌子跟前。
@@ -1183,8 +1201,26 @@ export class FarmScene extends Phaser.Scene {
                   .setScale(1.15)
               : this.add.image(s.x, s.y, picks[f.visual!.icon]);
             img.setDepth(DEPTH_SCENERY + 2).setInteractive({ useHandCursor: true });
+
+            // 可砍的树要**看得出来能砍**（2026-10-04）。
+            // 截图比对发现：那 5 棵可砍树与周围 26 棵背景林是同一张贴图、同样大小，
+            // 玩家根本分不出「这棵能砍、那棵只是背景」——
+            // 一屏一区把这个问题放大得很明显（整片林子长得一模一样）。
+            // 标记只加在可交互的那几棵上，背景树不加。
+            if (isGrove) {
+              const mark = this.add
+                .text(s.x, s.y + 20, '可砍', {
+                  fontFamily: FONT_FAMILY,
+                  fontSize: '13px',
+                  color: '#ffd54f',
+                })
+                .setOrigin(0.5, 0.5)
+                .setStroke('#3a2a10', 4)
+                .setDepth(DEPTH_SCENERY + 3);
+              this.groveMarks.push(mark);
+            }
             // 带上序号：摘掉的必须**是玩家点的这一颗**（见 pickedSpots 的注释）
-            img.on('pointerdown', () => this.useFacility(f, i));
+            img.on('pointerdown', () => this.hitFacilitySpot(f, i));
             return img;
           }),
         );
@@ -1251,12 +1287,39 @@ export class FarmScene extends Phaser.Scene {
       list.forEach((img, i) => {
         const gone = taken?.has(i) ?? false;
         img.setVisible(!gone);
+        // 连 alpha / scale 一起复位：finishSpot 的 tween 结束才恢复，
+        // 若中途被重绘打断（换日、读档），会留下一棵半透明的树
         img.setAlpha(1);
+        img.setAngle(0);
+        img.setScale(img.texture.key === this.sceneryTree?.texture.key ? 1.15 : 1);
         // 摘过的点不再响应点击 —— 它已经不在画面上了
         if (gone) img.disableInteractive();
         else img.setInteractive({ useHandCursor: true });
       });
     }
+  }
+
+  /**
+   * 找玩家最近的那个**还没拿走**的产出物（世界格坐标比较）。
+   *
+   * 牌子热区与空格键共用它：三条输入路径（点果子 / 点牌子 / 按空格）
+   * 落到的是**同一个具体对象**，玩家不会遇到「点果子要瞄、按空格却是随便一处」。
+   */
+  private nearestSpotIndex(f: Facility): number | undefined {
+    const spots = f.visual?.spots ?? [];
+    let best: number | undefined;
+    let bestD = Infinity;
+    const px = (this.tx + 0.5) * TILE;
+    const py = (this.ty + 0.5) * TILE;
+    spots.forEach((s, i) => {
+      if (this.pickedSpots.get(f.id)?.has(i)) return; // 已经拿走的不算
+      const d = Math.hypot(s.x - px, s.y - py);
+      if (d < bestD) {
+        bestD = d;
+        best = i;
+      }
+    });
+    return best;
   }
 
   /**
@@ -1294,28 +1357,126 @@ export class FarmScene extends Phaser.Scene {
     }
   }
 
-  /** 使用一处设施，把结果原样交给提示条 */
-  private useFacility(f: Facility, spotIndex?: number): FacilityUseResult {
-    // 手持工具要传进去：设施不是「工具规则之外的例外」
-    const r = facility.use(f, this.tool);
-    bus.emit('ui:message', { text: r.message, kind: r.ok ? 'success' : 'warn' });
+  /**
+   * 左键点一个产出物：敲一下，敲满才拿走（2026-10-04）。
+   *
+   * 与旧路径（`useFacility`，走木牌或空格）的区别就是这一条：
+   * **玩家必须点中那个具体的东西**，而且一次点击只推进一下。
+   * 采果子/收蛋/拾菌 1 下就摘走，砍树 3 下才倒。
+   *
+   * 为什么要多这一步：原交互是「站在范围内按空格 → 次数 −1」，
+   * 采果子、收蛋、砍树**长得完全一样**，玩家既不用瞄、也看不到自己在干什么，
+   * 那不是「割草挖石头」，只是点一下按钮。视觉反馈要跟着每一次敲击走
+   * （东西晃一下、飘出「1/3」），玩家才知道「我在砍它，还差两下」。
+   */
+  private hitFacilitySpot(f: Facility, spotIndex: number): void {
+    // 交互动作一律延后一拍（见 deferAction 的注释：输入回调里直接改状态会卡死）
+    this.deferAction(() => {
+      const list = this.facilityPickups.get(f.id);
+      const img = list?.[spotIndex];
+      if (!img || !img.visible) return; // 已经摘走/砍倒的那个点位
 
-    // 成功才挥动：失败时挥一下会像「砍空了」，反而让人以为是自己操作错了
-    if (r.ok) this.swingTool();
-
-    // 成功且是「点某个产出物」触发的：记下**是哪一颗**被摘走了。
-    // 走木牌那条路径时没有 spotIndex，alignPickedSpots 会补一个 —— 也合理，
-    // 点牌子和点果子等价，只是不知道玩家心里想的是哪一颗
-    if (r.ok && spotIndex !== undefined) {
-      let set = this.pickedSpots.get(f.id);
-      if (!set) {
-        set = new Set<number>();
-        this.pickedSpots.set(f.id, set);
+      const r = facility.hit(f, spotIndex, this.tool);
+      if (!r.ok) {
+        if (r.reason !== 'already-gone' && r.message) {
+          bus.emit('ui:message', { text: r.message, kind: 'warn' });
+        }
+        return;
       }
-      set.add(spotIndex);
+
+      // 每一下都挥工具 + 给视觉反馈 —— 哪怕还没敲满
+      this.swingTool();
+
+      if (r.done) {
+        this.finishSpot(f, spotIndex, r.message);
+        return;
+      }
+
+      // 没敲满：东西晃一下 + 飘出进度，别让玩家以为点击没生效
+      this.tweens.add({
+        targets: img,
+        x: img.x + 3,
+        duration: 55,
+        yoyo: true,
+        repeat: 1,
+        onComplete: () => img.setX(f.visual!.spots[spotIndex].x),
+      });
+      // 树比图标晃得明显（幅度大、还有轻微角度）
+      if (f.kind === 'grove') {
+        this.tweens.add({
+          targets: img,
+          angle: { from: -2.5, to: 2.5 },
+          duration: 90,
+          yoyo: true,
+          repeat: 1,
+          onComplete: () => img.setAngle(0),
+        });
+      }
+      this.floatTextAt(
+        img.x,
+        img.y - (f.kind === 'grove' ? 58 : 16),
+        `${r.hits}/${r.needed}`,
+        '#ffd54f',
+      );
+    });
+  }
+
+  /** 一个产出物被敲掉：飘字、消失、刷新牌子 */
+  private finishSpot(f: Facility, spotIndex: number, message: string): void {
+    if (message) bus.emit('ui:message', { text: message, kind: 'success' });
+
+    const img = this.facilityPickups.get(f.id)?.[spotIndex];
+    if (img) {
+      this.tweens.add({
+        targets: img,
+        alpha: 0,
+        scale: f.kind === 'grove' ? img.scale * 0.75 : img.scale * 1.4,
+        y: img.y - (f.kind === 'grove' ? 6 : 10),
+        duration: 220,
+        onComplete: () => {
+          img.setVisible(false);
+          img.setAlpha(1);
+          img.setScale(f.kind === 'grove' ? 1.15 : 1);
+          img.disableInteractive();
+        },
+      });
     }
+
+    // 记下是哪一个点位被拿走 —— 渲染层靠它决定哪几个还亮着
+    let set = this.pickedSpots.get(f.id);
+    if (!set) {
+      set = new Set<number>();
+      this.pickedSpots.set(f.id, set);
+    }
+    set.add(spotIndex);
+
+    if (f.kind === 'grove') this.spawnWoodChips(f.visual!.spots[spotIndex]);
     this.renderFacilityState();
-    return r;
+    saveNow();
+  }
+
+  /** 树倒下时的木屑：几片棕色小方块向上散开 */
+  private spawnWoodChips(spot: { x: number; y: number }): void {
+    for (let i = 0; i < 6; i += 1) {
+      const chip = this.add.rectangle(
+        spot.x + (i - 2.5) * 5,
+        spot.y - 4,
+        4,
+        3,
+        i % 2 === 0 ? 0x9c8055 : 0x6b4a2e,
+        1,
+      );
+      chip.setDepth(DEPTH_CROP + 1);
+      this.tweens.add({
+        targets: chip,
+        y: chip.y - 18 - i * 2,
+        x: chip.x + (i - 2.5) * 4,
+        angle: 180,
+        alpha: 0,
+        duration: 520,
+        onComplete: () => chip.destroy(),
+      });
+    }
   }
 
   /** 摆出水车并让它转起来（幂等：已摆过就不再摆） */
@@ -2048,7 +2209,19 @@ export class FarmScene extends Phaser.Scene {
       // 设施都画在农田网格之外，两者本来也不会重叠，这里只是把意图写明确。
       const near = facility.at(this.tx, this.ty);
       if (near) {
-        this.deferAction(() => this.useFacility(near));
+        // 空格同样落到**最近的那个具体产出物**上（砍树就是砍一下，不是砍倒）。
+        // 键盘与鼠标必须是同一套结果，否则「键盘少一块功能」的老问题又回来了
+        this.deferAction(() => {
+          const idx = this.nearestSpotIndex(near);
+          if (idx === undefined) {
+            bus.emit('ui:message', {
+              text: `${near.name}今天已经${near.verb}完了，明天再来`,
+              kind: 'warn',
+            });
+            return;
+          }
+          this.hitFacilitySpot(near, idx);
+        });
         return;
       }
 

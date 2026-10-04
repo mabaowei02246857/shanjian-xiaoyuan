@@ -143,6 +143,8 @@ export interface GameEventMap {
    * 从而判断这些新内容是不是真的被玩家用起来了，而不是看一眼就走。
    */
   'facility:used': { facilityId: string; kind: string; used: number; day: number };
+  /** 敲击一个产出物（砍树的第 1、2 下都发这个，hits === needed 时才算拿走） */
+  'facility:struck': { facilityId: string; spotIndex: number; hits: number; needed: number };
 
   /** 制造完成（需求 13） */
   'craft:done': { recipeId: string; itemId?: string; qty?: number; capacity?: number; upgrade?: string };

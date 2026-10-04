@@ -788,6 +788,45 @@ async function main() {
   const restored = await evaluate(client, `window.__SJY__.debug.inputEnabled()`);
   check('关掉面板后下层输入恢复（否则角色再也走不动）', restored === true, `FarmScene.input.enabled=${restored}`);
 
+  // ---- 菜单：点项目后必须自动收回（2026-10-04）----
+  // 原实现有一份 keepOpen 白名单（说明/音量/制造/流速点完不收），
+  // 于是菜单停在 depth 200 压着弹出的面板，玩家看到的是「一层菜单糊在内容上」。
+  await evaluate(client, `window.__SJY__.menuPanel(true)`);
+  await sleep(500);
+  const menuUp = await evaluate(client, `window.__SJY__.debug.menuOpen()`);
+  check('菜单能打开', menuUp === true, `menuOpen=${menuUp}`);
+
+  // 用坐标点「说明 H」那一行（MENU_ROW_CENTER_X / 第 4 行）——
+  // 走真实点击，验证的是「点了就收」这个交互，而不是探针改状态
+  const tMenu = await viewportTransform(client);
+  // modalShift：面板类界面整体下移避让顶栏，菜单行坐标要跟着加，否则点空
+  await clickCanvas(client, tMenu, L.menu.rowCenterX + modalShift(), L.menu.helpButtonY);
+  await sleep(700);
+  const menuAfterClick = await evaluate(client, `window.__SJY__.debug.menuOpen()`);
+  const helpOpen = await evaluate(client, `window.__SJY__.debug.helpOpen()`);
+  check(
+    '点菜单项后菜单自动收回，内容面板不再被压住',
+    menuAfterClick === false && helpOpen === true,
+    `菜单可见=${menuAfterClick}，说明面板可见=${helpOpen}`,
+  );
+  await evaluate(client, `window.__SJY__.debug.helpPanel(false)`);
+  await sleep(400);
+
+  // ---- 提示条：淡出到 0，不能停在半透明（2026-10-04）----
+  // 触发源选「下一天」：它必定发一条 ui:message，而砍树第一下（未敲满）
+  // 刻意不发消息 —— 用它当触发源会读到 alpha=0，测的就不是淡出逻辑了
+  await evaluate(client, `window.__SJY__.debug.uiMessage('木料说明测试', 'info')`);
+  await sleep(200);
+  const msgMid = await evaluate(client, `window.__SJY__.debug.messageAlpha()`);
+  // ttl 2.2s + 淡出 0.6s = 约 2.8s 后应当完全消失
+  await sleep(3400);
+  const msgEnd = await evaluate(client, `window.__SJY__.debug.messageAlpha()`);
+  check(
+    '背包上方的提示会渐变到完全消失（不长期留半透明残影）',
+    msgMid > 0.8 && msgEnd === 0,
+    `刚显示 alpha=${msgMid.toFixed(2)} → 3.6s 后 alpha=${msgEnd}`,
+  );
+
   // ---- 场景 10：东侧设施真的有用（不是摆设）----
   //
   // 这组断言的由来是一句反馈：「新添加的建筑要有具体的实际的用途」。
@@ -830,7 +869,11 @@ async function main() {
 
   // 点位记录：摘掉的必须是**玩家点的那一颗**。
   // 曾经按「前 N 个亮」来画 —— 点第三颗、灭的是第一颗，玩家以为点错了地方
-  const pick = JSON.parse(await evaluate(client, `JSON.stringify(window.__SJY__.debug.facilityPick('orchard', 2))`));
+  // 探针内部是 Promise（等一帧再读状态），外面要 await 后才能 JSON.stringify ——
+  // 直接 stringify 一个 Promise 会得到 undefined
+  const pick = JSON.parse(
+    await evaluate(client, `window.__SJY__.debug.facilityPick('orchard', 2).then((r) => JSON.stringify(r))`),
+  );
   check(
     '点第 2 号产出物 → 灭的是第 2 号（不是按顺序补位）',
     pick.result.ok === true && Array.isArray(pick.picked) && pick.picked.includes(2),
@@ -976,21 +1019,42 @@ async function main() {
   await evaluate(client, `window.__SJY__.debug.tool('axe')`);
   await sleep(200);
   const woodBeforeChop = await evaluate(client, `window.__SJY__.debug.count('material:wood')`);
-  // 走真实路径（按空格），这样挥臂动画也会被触发
+  // ---- 敲击累积（2026-10-04）：第一下只该「咚」一下，不该给木料 ----
   await pressKey(client, ' ', 'Space', 32);
-  // 挥动窗口只有 320ms，单次采样撞上帧边界就���到 0。窗口内连采三次取峰值。
+  await sleep(400);
+  const afterFirst = await evaluate(client, `window.__SJY__.debug.count('material:wood')`);
+  const groveLeft1 = JSON.parse(
+    await evaluate(client, `JSON.stringify(window.__SJY__.debug.facilityStatus().find((x) => x.id === 'grove'))`),
+  );
+  check(
+    '砍树第一下不给木料（1/3，还没砍倒）',
+    afterFirst === woodBeforeChop,
+    `木料 ${woodBeforeChop} → ${afterFirst}，剩余次数 ${groveLeft1.remaining}/${groveLeft1.dailyUses}`,
+  );
+  check(
+    '砍一半不消耗每日次数（不能因为手滑白掉一天额度）',
+    groveLeft1.remaining === groveLeft1.dailyUses,
+    `剩余 ${groveLeft1.remaining}/${groveLeft1.dailyUses}`,
+  );
+  // 第二下
+  await pressKey(client, ' ', 'Space', 32);
+  await sleep(400);
+  // 第三下：这一下砍倒树。挥臂动画要**紧接着**采样 ——
+  // 窗口只有 320ms，先 sleep(400) 再采就采到动画结束之后了（全 0）。
+  await pressKey(client, ' ', 'Space', 32);
   const swings = [];
-  for (let i = 0; i < 3; i += 1) {
+  for (let i = 0; i < 4; i += 1) {
     swings.push(JSON.parse(await evaluate(client, `JSON.stringify(window.__SJY__.debug.parts())`)));
-    await sleep(70);
+    await sleep(65);
   }
   const peakArm = Math.max(...swings.map((p) => Math.abs(p.armR ?? 0)));
   const peakLeg = Math.max(...swings.map((p) => Math.abs(p.legL ?? 1)));
+  await sleep(300);
   const woodAfterChop = await evaluate(client, `window.__SJY__.debug.count('material:wood')`);
   check(
-    '按空格砍树 → 木料 +4（走真实路径，不是探针）',
+    '砍满 3 下 → 树倒，木料 +4（走真实路径，不是探针）',
     woodAfterChop === woodBeforeChop + 4,
-    `木料 ${woodBeforeChop} → ${woodAfterChop}`,
+    `木料 ${woodBeforeChop} → ${woodAfterChop}（第 3 下才结算）`,
   );
   check(
     '挥工具时右臂抡起来（不是只有腿在动）',
@@ -1013,6 +1077,23 @@ async function main() {
   const legsMoving = Math.abs(walk1.legL - walk2.legL) > 0.05 || Math.abs(walk1.legR - walk2.legR) > 0.05;
   const legsOpposite = Math.abs(walk1.legL + walk1.legR) < 0.02;
   check('走路时两条腿反相摆动（有真的在走）', legsMoving && legsOpposite, `采样1 legL=${walk1.legL} legR=${walk1.legR} → 采样2 legL=${walk2.legL} legR=${walk2.legR}`);
+
+  // ---- 停下就不该再动（2026-10-04）----
+  // movingNow 是在「有方向键输入」的分支里赋值的，松开后若不清掉，
+  // 腿会一直摆 —— 表现是「人物不论什么时候都在动」。
+  // 采样三次取峰值：单帧可能正落在摆动的过零点上。
+  await sleep(500);
+  const idlePeaks = [];
+  for (let i = 0; i < 3; i += 1) {
+    idlePeaks.push(Math.abs(JSON.parse(await evaluate(client, `JSON.stringify(window.__SJY__.debug.parts())`)).legL));
+    await sleep(120);
+  }
+  const idleLeg = Math.max(...idlePeaks);
+  check(
+    '松开方向键后腿停下（不站着原地踏步）',
+    idleLeg < 0.02,
+    `legL 峰值 ${idleLeg.toFixed(3)} rad，采样 ${idlePeaks.map((v) => v.toFixed(3)).join(' / ')}`,
+  );
 
   // ---- 区域边界：相邻区域的可走区首尾相接，不拦住就会「穿区」 ----
   // 上一版的 bug：在河边顶行往上走能直接走进村子（第 59 行也「可走」），

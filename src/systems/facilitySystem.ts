@@ -39,11 +39,30 @@ export interface FacilityUseResult {
 interface FacilitySave {
   day: number;
   used: Record<string, number>;
+  /** 「某处设施第几个点位已经敲了几下」—— 砍树砍到一半也算进度，2026-10-04 */
+  hits?: Record<string, number>;
+}
+
+/** 敲一下产出物的结果 */
+export interface FacilityHitResult {
+  /** 这一下有没有被接受（工具对、有次数、没点错） */
+  ok: boolean;
+  reason?: string;
+  message: string;
+  /** 这个点位总共要敲几下 */
+  needed: number;
+  /** 已经敲了几下 */
+  hits: number;
+  /** 这一下是否把它敲掉了（没敲掉时不结算产出） */
+  done: boolean;
+  gained?: { itemId: string; qty: number };
 }
 
 export class FacilitySystem {
   /** 当日各设施已用次数 */
   private used = new Map<string, number>();
+  /** 「设施id:点位序号」→ 已敲几下。砍树砍一半要记住，见 hit() */
+  private hitCounts = new Map<string, number>();
   /** 这份计数属于哪一天 —— 读档跨天时要作废 */
   private usedDay: number;
 
@@ -60,6 +79,7 @@ export class FacilitySystem {
       if (p.day !== this.usedDay) {
         this.usedDay = p.day;
         this.used.clear();
+        this.hitCounts.clear();
       }
     });
   }
@@ -200,6 +220,96 @@ export class FacilitySystem {
     };
   }
 
+  /**
+   * 敲一个具体的产出物（2026-10-04）。
+   *
+   * 替代原来的「按空格 → 次数 −1」：那时不存在「我在对哪个东西下手」这件事，
+   * 采果子、收蛋、砍树长得一模一样，都是按一下空格数字变了。
+   * 现在玩家**左键点那个东西**，每点一下记一次，敲满 `f.hits` 下它才消失。
+   *
+   * 敲到一半的进度记在 `hitCounts` 里，**不消耗每日次数** ——
+   * 砍了 2 下松手，第二天回来还剩 1 下，这不是设计，是避免玩家因为
+   * 一次失误白掉一整天的额度。
+   *
+   * 失败路径与 use() 一样：不产生任何副作用，且给出可执行的提示。
+   */
+  hit(f: Facility, spotIndex: number, heldTool?: ToolId): FacilityHitResult {
+    const needed = f.hits ?? 1;
+    const key = `${f.id}:${spotIndex}`;
+
+    // 这个点位已经不在画面上了：次数用完了，或它早被别的路径结算掉
+    const gone = this.spentSpots(f) >= f.dailyUses;
+    if (gone) {
+      return { ok: false, reason: 'already-gone', message: '', needed, hits: needed, done: true };
+    }
+
+    if (this.remaining(f) <= 0) {
+      return {
+        ok: false,
+        reason: 'daily-limit',
+        message: `${f.name}今天已经${f.verb}完了，明天再来`,
+        needed,
+        hits: this.hitCounts.get(key) ?? 0,
+        done: false,
+      };
+    }
+
+    if (f.tool && f.tool !== heldTool) {
+      const name = TOOLS_BY_ID.get(f.tool)?.name ?? f.tool;
+      return {
+        ok: false,
+        reason: 'wrong-tool',
+        message: `${f.name}${f.verb}要拿着${name} —— 按 ${toolHotkey(f.tool)} 换过来`,
+        needed,
+        hits: this.hitCounts.get(key) ?? 0,
+        done: false,
+      };
+    }
+
+    const hits = (this.hitCounts.get(key) ?? 0) + 1;
+
+    // 还没敲满：只有「咚」一下的反馈，不结算
+    if (hits < needed) {
+      this.hitCounts.set(key, hits);
+      this.bus.emit('facility:struck', { facilityId: f.id, spotIndex, hits, needed });
+      return {
+        ok: true,
+        message: '',
+        needed,
+        hits,
+        done: false,
+      };
+    }
+
+    // 敲满了 → 走一次正常结算
+    const r = this.use(f, heldTool);
+    if (!r.ok) {
+      // use() 失败（例如背包满）→ 这一下不算数，退回敲满前的进度
+      this.hitCounts.set(key, needed - 1);
+      return { ok: false, reason: r.reason, message: r.message, needed, hits: needed - 1, done: false };
+    }
+    this.hitCounts.set(key, 0);
+    this.bus.emit('facility:struck', { facilityId: f.id, spotIndex, hits: needed, needed });
+    return {
+      ok: true,
+      message: r.message,
+      needed,
+      hits: needed,
+      done: true,
+      gained: r.gained,
+    };
+  }
+
+  /** 这个点位已经敲到第几下（界面用它画进度） */
+  hitProgress(f: Facility, spotIndex: number): number {
+    return this.hitCounts.get(`${f.id}:${spotIndex}`) ?? 0;
+  }
+
+  /** 今日已敲掉的产出物个数（= 每日次数里已用掉的） */
+  private spentSpots(f: Facility): number {
+    return f.dailyUses - this.remaining(f);
+  }
+
   /** 记一次使用并广播（埋点靠监听这一个事件，玩法代码里不出现采集调用） */
   private commit(f: Facility): void {
     const n = (this.used.get(f.id) ?? 0) + 1;
@@ -210,20 +320,29 @@ export class FacilitySystem {
   /** 清空计数（清档重开用） */
   reset(day = this.time.currentDay): void {
     this.used.clear();
+    this.hitCounts.clear();
     this.usedDay = day;
   }
 
   toJSON(): FacilitySave {
-    return { day: this.usedDay, used: Object.fromEntries(this.used) };
+    return {
+      day: this.usedDay,
+      used: Object.fromEntries(this.used),
+      hits: Object.fromEntries(this.hitCounts),
+    };
   }
 
   /** 读档。跨天（或旧档没有这段）一律按「今天还没用过」处理 */
   load(data: FacilitySave | undefined, today = this.time.currentDay): void {
     this.used.clear();
+    this.hitCounts.clear();
     this.usedDay = today;
     if (!data || data.day !== today) return;
     for (const [id, n] of Object.entries(data.used ?? {})) {
       if (Number.isFinite(n) && n > 0) this.used.set(id, n);
+    }
+    for (const [k, n] of Object.entries(data.hits ?? {})) {
+      if (Number.isFinite(n) && n > 0) this.hitCounts.set(k, n);
     }
   }
 }
