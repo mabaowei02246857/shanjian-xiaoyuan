@@ -487,7 +487,6 @@ game.events.once(Phaser.Core.Events.READY, () => {
     },
     /**
      * 场景里所有木牌/标语的文字（测试用）。
-     *
      * 林间那块「林间 · 拾取」路牌已删（2026-10-02）—— 立牌子反而把
      * 「可以进去捡东西的林子」说成了「这里有个需要操作的设施」。
      * 留着这个探针是为了让「又立起牌子来」这种回退能被断言抓到。
@@ -495,6 +494,13 @@ game.events.once(Phaser.Core.Events.READY, () => {
     signTexts: () => {
       const scene = game.scene.getScene('FarmScene') as unknown as { debugSignTexts: () => string[] };
       return scene.debugSignTexts();
+    },
+    /** 人物各部件当前的旋转（走路摆腿 / 挥工具挥臂的自动化验法） */
+    parts: () => {
+      const scene = game.scene.getScene('FarmScene') as unknown as {
+        debugParts: () => Record<string, number>;
+      };
+      return scene.debugParts();
     },
     /** 工具条 / 背包当前是否可见（屋内：工具条 false、背包 true） */
     hudVisible: (what: 'tool' | 'bag' = 'tool') => {

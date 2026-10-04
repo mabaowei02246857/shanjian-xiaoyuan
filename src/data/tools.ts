@@ -12,7 +12,7 @@ import type { PlotAction } from '../types/game';
  * 避免出现两份对应表各改各的。
  */
 
-export type ToolId = 'hoe' | 'can' | 'pouch' | 'basket' | 'sickle' | 'rod';
+export type ToolId = 'hoe' | 'can' | 'pouch' | 'basket' | 'sickle' | 'axe' | 'rod';
 
 export interface ToolConfig {
   id: ToolId;
@@ -22,9 +22,10 @@ export interface ToolConfig {
 }
 
 /**
- * 六件农具。顺序即快捷键顺序（1–6）与底部工具条的排列顺序。
+ * 七件农具。顺序即快捷键顺序（1–7）与底部工具条的排列顺序。
  * 锄头放第一位：它是玩家拿到的第一件工具、也是开局第一件事（锄地）。
- * 鱼竿放最后：它属于「第二条收入线」，是玩家推进到河边后才用上的。
+ * 斧头放在镰刀之后：砍树是「清院子不够用」时的第二来源（2026-10-04），
+ * 而鱼竿放最后 —— 它属于「第二条收入线」，是玩家推进到河边后才用上的。
  */
 export const TOOLS: readonly ToolConfig[] = [
   { id: 'hoe', name: '锄头', desc: '翻地、搬石头' },
@@ -32,6 +33,7 @@ export const TOOLS: readonly ToolConfig[] = [
   { id: 'pouch', name: '种子袋', desc: '把选好的种子播下去' },
   { id: 'basket', name: '篮子', desc: '收获成熟的作物' },
   { id: 'sickle', name: '镰刀', desc: '割除杂草与枯苗' },
+  { id: 'axe', name: '斧头', desc: '砍树得木料（村子东边的树林）' },
   { id: 'rod', name: '鱼竿', desc: '在河边钓鱼（需要鱼饵）' },
 ];
 

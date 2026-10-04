@@ -14,6 +14,7 @@ import {
   FARM_TILE_X,
   FARM_TILE_Y,
   MARKET_RECT,
+  GROVE_RECT,
   NPC_SPOTS,
   ORCHARD_RECT,
   ORIGIN_X,
@@ -325,6 +326,7 @@ describe('一屏一区 —— 每个区域都要走得到屏幕的四条边', ()
       coop: COOP_RECT,
       workshop: WORKSHOP_RECT,
       woods: WOODS_RECT,
+      grove: GROVE_RECT,
       dock: DOCK_RECT,
     };
     for (const f of FACILITIES) {

@@ -1,5 +1,5 @@
 import { TILE } from '../config';
-import { BAIT_ID, FISH_ID, WILD_IDS } from './items';
+import { BAIT_ID, FISH_ID, MATERIAL_IDS, WILD_IDS } from './items';
 import type { ToolId } from './tools';
 
 /**
@@ -43,7 +43,7 @@ import type { ToolId } from './tools';
  * 本模块不依赖 Phaser，可被系统层、界面层与测试共用。
  */
 
-export type FacilityKind = 'orchard' | 'coop' | 'workshop' | 'woods' | 'dock';
+export type FacilityKind = 'orchard' | 'coop' | 'workshop' | 'woods' | 'grove' | 'dock';
 
 /** 交互的种类，决定结算走哪条分支 */
 export type FacilityAction = 'gather' | 'craft' | 'sell';
@@ -173,6 +173,37 @@ export const FACILITIES: readonly Facility[] = [
     visual: {
       icon: 'mushroom',
       spots: [at(32, 43), at(36, 45), at(40, 47), at(34, 51)],
+    },
+  },
+  {
+    /**
+     * 树林（2026-10-04）：砍树得木料。
+     *
+     * 加它的直接原因：木料连续两轮被报「没有获取方式」。清院子里的枯枝
+     * 理论上能得木料，但枯枝只占农田 10%、一格一根、清完就没了 ——
+     * **玩家遇不到，就等于不存在**。而「砍树」是人人都有的直觉，
+     * 把木料放在一个明确的地方、给一件明确的工具，比指望玩家认出
+     * 满地杂物里哪一种能用可靠得多。
+     *
+     * 平衡：每天 3 棵 × 4 份 = 12 份木料。修水车要 20 份，攒两天即可，
+     * 不会变成「为了凑木头天天去砍树」的苦活。
+     */
+    id: 'grove',
+    kind: 'grove',
+    name: '树林',
+    x: 47,
+    y: 50,
+    radius: 4,
+    dailyUses: 3,
+    action: 'gather',
+    verb: '砍伐',
+    yields: [{ itemId: MATERIAL_IDS.wood, qty: 4 }],
+    // 砍树要斧头 —— 这是斧头唯一存在的理由
+    tool: 'axe',
+    visual: {
+      icon: 'preserve',
+      // 五棵树：站在任意一棵旁边按空格即可砍
+      spots: [at(46, 44), at(48, 46), at(46, 50), at(48, 53), at(46, 55)],
     },
   },
   {

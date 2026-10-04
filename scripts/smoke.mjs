@@ -801,8 +801,8 @@ async function main() {
   const status0 = await evaluate(client, `JSON.stringify(window.__SJY__.debug.facilityStatus())`);
   const list0 = JSON.parse(status0);
   check(
-    '五处设施齐备（集市已删）且各自有每日次数',
-    Array.isArray(list0) && list0.length === 5 && list0.every((x) => x.dailyUses > 0),
+    '六处设施齐备（集市已删、加了树林）且各自有每日次数',
+    Array.isArray(list0) && list0.length === 6 && list0.every((x) => x.dailyUses > 0),
     list0.map((x) => `${x.name}${x.remaining}/${x.dailyUses}`).join(' '),
   );
 
@@ -965,6 +965,54 @@ async function main() {
     const h = JSON.parse(await evaluate(client, `JSON.stringify(window.__SJY__.debug.materialHint('${mid}'))`));
     check(`${h.name} 也带用途说明`, h.kind === 'material' && !!h.desc, h.desc ?? '（没有说明）');
   }
+
+  // ---- 树林：砍树得木料（2026-10-04）----
+  console.log('\n[10b] 树林：拿斧头砍树');
+  await evaluate(client, `window.__SJY__.debug.warp(47, 50)`);
+  await sleep(600);
+  const hereGrove = await evaluate(client, `window.__SJY__.debug.facilityHere()`);
+  check('站到树林里 → 判定到树林', hereGrove === 'grove', `facilityHere=${hereGrove}`);
+
+  await evaluate(client, `window.__SJY__.debug.tool('axe')`);
+  await sleep(200);
+  const woodBeforeChop = await evaluate(client, `window.__SJY__.debug.count('material:wood')`);
+  // 走真实路径（按空格），这样挥臂动画也会被触发
+  await pressKey(client, ' ', 'Space', 32);
+  // 挥动窗口只有 320ms，单次采样撞上帧边界就���到 0。窗口内连采三次取峰值。
+  const swings = [];
+  for (let i = 0; i < 3; i += 1) {
+    swings.push(JSON.parse(await evaluate(client, `JSON.stringify(window.__SJY__.debug.parts())`)));
+    await sleep(70);
+  }
+  const peakArm = Math.max(...swings.map((p) => Math.abs(p.armR ?? 0)));
+  const peakLeg = Math.max(...swings.map((p) => Math.abs(p.legL ?? 1)));
+  const woodAfterChop = await evaluate(client, `window.__SJY__.debug.count('material:wood')`);
+  check(
+    '按空格砍树 → 木料 +4（走真实路径，不是探针）',
+    woodAfterChop === woodBeforeChop + 4,
+    `木料 ${woodBeforeChop} → ${woodAfterChop}`,
+  );
+  check(
+    '挥工具时右臂抡起来（不是只有腿在动）',
+    peakArm > 0.3,
+    `armR 峰值 ${peakArm.toFixed(2)} rad（${Math.round(peakArm * 57)}°），采样 ${swings.map((p) => (p.armR ?? 0).toFixed(2)).join(' / ')}`,
+  );
+  check(
+    '挥动时腿停下来（一边走一边抡读不出在干什么）',
+    peakLeg < 0.1,
+    `legL 峰值 ${peakLeg.toFixed(2)}`,
+  );
+
+  // 走路：两条腿要反相摆动 —— 截一帧看不出来，必须连采两次比
+  await client.send('Input.dispatchKeyEvent', { type: 'keyDown', key: 'd', code: 'KeyD', windowsVirtualKeyCode: 68, nativeVirtualKeyCode: 68 });
+  await sleep(140);
+  const walk1 = JSON.parse(await evaluate(client, `JSON.stringify(window.__SJY__.debug.parts())`));
+  await sleep(190);
+  const walk2 = JSON.parse(await evaluate(client, `JSON.stringify(window.__SJY__.debug.parts())`));
+  await client.send('Input.dispatchKeyEvent', { type: 'keyUp', key: 'd', code: 'KeyD', windowsVirtualKeyCode: 68, nativeVirtualKeyCode: 68 });
+  const legsMoving = Math.abs(walk1.legL - walk2.legL) > 0.05 || Math.abs(walk1.legR - walk2.legR) > 0.05;
+  const legsOpposite = Math.abs(walk1.legL + walk1.legR) < 0.02;
+  check('走路时两条腿反相摆动（有真的在走）', legsMoving && legsOpposite, `采样1 legL=${walk1.legL} legR=${walk1.legR} → 采样2 legL=${walk2.legL} legR=${walk2.legR}`);
 
   // ---- 区域边界：相邻区域的可走区首尾相接，不拦住就会「穿区」 ----
   // 上一版的 bug：在河边顶行往上走能直接走进村子（第 59 行也「可走」），

@@ -30,6 +30,7 @@ import {
   DOOR_YARD,
   FARM_TILE_X,
   FARM_TILE_Y,
+  GROVE_RECT,
   COOP_RECT,
   DOCK_RECT,
   MARKET_RECT,
@@ -58,11 +59,13 @@ import { DEBRIS_MATERIAL } from '../systems/farmSystem';
 import { upgrades } from '../session';
 import { PLAYER_SPAWN, playerPos } from '../session';
 import type { CropStage } from '../types/game';
-import type { Facing, ToolKind } from './art';
+import type { FarmerParts, ToolKind } from './art';
 import {
   makeBranchTexture,
   makeCropTextures,
-  makeFarmerTextures,
+  FARMER_H,
+  FARMER_W,
+  makeFarmerParts,
   makeGrassTexture,
   makeHouseVariant,
   makeNpcTextures,
@@ -106,6 +109,15 @@ const TRANSITION_MS = 380;
 
 /** 走多远算「一步」（世界像素）。TILE=32 时约一格一步，脚步声跟着路程响 */
 const STEP_DISTANCE = 30;
+
+/**
+ * 挥工具动画时长（ms）。
+ *
+ * 定 320 是因为它要盖住「一次挥砍」的视觉重量：太短（<200）会像抽搐，
+ * 太长（>500）玩家会站在那儿等着动画放完才看到结果。
+ * 期间走路摆动自动暂停 —— 一边走一边抡读不出在干什么。
+ */
+const SWING_MS = 320;
 
 /**
  * 抛竿落点离岸线的最近 / 最远距离（世界像素）。最远约 4.6 格。
@@ -169,11 +181,28 @@ export class FarmScene extends Phaser.Scene {
   /** 每格杂物对应的精灵（一格可能叠了多株草，所以是数组） */
   private debrisSprites = new Map<string, Phaser.GameObjects.Image[]>();
 
-  private player!: Phaser.GameObjects.Image;
+  /**
+   * 角色根节点（2026-10-04 起是 Container，不再是单张 Image）。
+   *
+   * 原来是「一张 32×44 的整图 + 切纹理表示朝向」，那样腿和手臂没法单独动。
+   * 现在它是装着 5 个部件的容器，部件各自绕自己的关节旋转。
+   * 保持它是根容器的意义：**depth、位置、跟随相机的逻辑一行都不用改**
+   * （别处仍在用 `this.player.x / y / setPosition / setDepth`）。
+   */
+  private player!: Phaser.GameObjects.Container;
+  /** 各朝向的部件贴图（正面 / 侧面；背面沿用整图） */
+  private farmerParts!: FarmerParts;
+  /** 当前朝向对应的部件实例：{ 部位名 → 图像 } */
+  private partImgs = new Map<string, Phaser.GameObjects.Image>();
+  /** 走路摆腿的相位（累加制，不依赖帧率） */
+  private stepPhase = 0;
+  /** 挥工具动画的截止时刻（this.time.now） */
+  private swingUntil = 0;
+  /** 此刻是否在移动（走路动画的开关） */
+  private movingNow = false;
   private cursor!: Phaser.GameObjects.Rectangle;
 
   /** 程序化生成的纹理键（运行时生成，不是打包进来的图片） */
-  private farmerKeys!: Record<Facing, string>;
   /** 每种作物的各阶段纹理：cropId → stage → key */
   private cropKeys!: Record<string, Record<CropStage, string>>;
   private toolKeys!: Record<ToolKind, string>;
@@ -337,7 +366,7 @@ export class FarmScene extends Phaser.Scene {
     this.cameras.main.setBackgroundColor(SEASONS[time.currentSeasonIndex].colors.sky);
 
     // 程序化生成角色与作物的纹理（幂等：已存在则直接复用，重复进场景不会重复生成）
-    this.farmerKeys = makeFarmerTextures(this);
+    // 角色纹理在 createPlayer 里由 makeFarmerParts 生成（部件化，见那里的注释）
     this.cropKeys = makeCropTextures(this);
     this.toolKeys = makeToolTextures(this);
 
@@ -468,6 +497,18 @@ export class FarmScene extends Phaser.Scene {
     // 黑幕跟着角色跑：尺寸虽大，但位置必须每帧对齐，否则传送后相机会把它甩在身后
     this.curtain.setPosition(this.player.x, this.player.y);
 
+    /**
+     * 人物动画放在**每帧最开头**（2026-10-04）。
+     *
+     * 原来它挂在 update 末尾的移动分支里，于是「站着不动时」根本不会被调用
+     * —— 而**挥工具恰恰发生在站着不动的时候**：砍一下树、锄一块地，
+     * 角色位置没变、那段代码直接 return 了，胳膊永远抬不起来。
+     *
+     * 放在开头用的是**上一帧**的 movingNow，差一帧（16ms）看不出来，
+     * 却换来了「任何时候都在动」的正确性。
+     */
+    this.animatePlayer(delta);
+
     // 过渡状态兜底：黑幕已经透明却还标着「过渡中」= 状态不一致，1 秒后强制复位。
     // 这条不依赖定时器、也不挑「是谁把状态弄脏的」—— 只要出现不一致就自愈，
     // 是「进村黑屏 / 卡住不动」这类事故的最后一道防线。
@@ -523,8 +564,13 @@ export class FarmScene extends Phaser.Scene {
     // 分轴处理 → 可沿墙滑动；斜向按对角线归一化 → 速度不会变快
     const dist = (MOVE_SPEED * delta) / 1000;
     const len = Math.hypot(vx, vy);
+    const beforeX = this.px;
+    const beforeY = this.py;
     this.tryMove((vx / len) * dist, 0);
     this.tryMove(0, (vy / len) * dist);
+    // 真的挪动了才算「在走」：顶着墙按方向键时位置没变，
+    // 那时腿应该停下 —— 否则会出现「贴着墙原地踏步」
+    this.movingNow = Math.hypot(this.px - beforeX, this.py - beforeY) > 0.01;
 
     // 脚步声：走满一步的路程就响一声。放在移动之后 —— 位置已经更新，
     // 读到的是落脚后的地面（从草地跨进屋门那一步，响的就该是木地板）
@@ -1002,6 +1048,31 @@ export class FarmScene extends Phaser.Scene {
     // （⚠️ 若日后还要在这里加路牌：下标不能贴着区域第一行 —— makeSign 会把
     //  文字挂在牌子上方 54 px 处，贴边放会越过区域边界画到上一屏去。）
 
+    // ---- 村东：树林（2026-10-04，砍树得木料）----
+    // 一小片更密的林子，与林间隔一道；地面压深一点，
+    // 让「这片是要砍的、那片是进去捡的」在颜色上就分得开
+    g.fillStyle(0x2f4a24, 0.4);
+    g.fillRect(
+      GROVE_RECT.x1 * TILE,
+      GROVE_RECT.y1 * TILE,
+      (GROVE_RECT.x2 - GROVE_RECT.x1 + 1) * TILE,
+      (GROVE_RECT.y2 - GROVE_RECT.y1 + 1) * TILE,
+    );
+    for (let i = 0; i < 26; i += 1) {
+      const gx = GROVE_RECT.x1 + ((i * 5) % (GROVE_RECT.x2 - GROVE_RECT.x1));
+      const gy = GROVE_RECT.y1 + ((i * 3) % (GROVE_RECT.y2 - GROVE_RECT.y1));
+      // 留出一条南北走道，别把林子画成一堵推不动的墙
+      if (gx === GROVE_RECT.x1 + 2) continue;
+      this.add
+        .image((gx + 0.5) * TILE, (gy + 1) * TILE, keys.tree)
+        .setOrigin(0.5, 1)
+        .setScale(0.9)
+        .setDepth(DEPTH_SCENERY);
+    }
+    // 同样不立路牌（与林间一致）：要砍的是树，不是牌子。
+    // 玩家看见树 → 拿斧头 → 点它。5 棵可砍的树由 facilities 的 spots 标出，
+    // 画在上面的这些只是背景林。
+
     // ---- 村东：集市 ----
     g.fillStyle(0xb8a06a, 0.6);
     g.fillRect(
@@ -1091,13 +1162,27 @@ export class FarmScene extends Phaser.Scene {
       // 说不通的反馈。牌子那条路径保留距离判定，因为它点的是一个抽象的点。
       const spots = f.visual?.spots ?? [];
       if (f.visual) {
+        /**
+         * 树林的「产出物」是一整棵树，不是小图标（2026-10-04）。
+         *
+         * 其他设施摆的是果子/蛋/蘑菇这类**摘下来就变小**的东西，
+         * 而砍树的对象就是树本身 —— 摆个 32px 的图标在 5 棵树的位置上，
+         * 玩家根本不知道那是什么、也不知道该走过去砍。
+         * 树贴图复用东侧地块那套（makeSceneryTextures 的 tree），
+         * 与林间那一带的树是同一种，语义上「林间捡菌 / 树林伐木」也就读得通了。
+         */
+        const isGrove = f.kind === 'grove';
+        const groveKey = isGrove ? makeSceneryTextures(this).tree : null;
         this.facilityPickups.set(
           f.id,
           spots.map((s, i) => {
-            const img = this.add
-              .image(s.x, s.y, picks[f.visual!.icon])
-              .setDepth(DEPTH_SCENERY + 2)
-              .setInteractive({ useHandCursor: true });
+            const img = groveKey
+              ? this.add
+                  .image(s.x, s.y + 12, groveKey)
+                  .setOrigin(0.5, 1)
+                  .setScale(1.15)
+              : this.add.image(s.x, s.y, picks[f.visual!.icon]);
+            img.setDepth(DEPTH_SCENERY + 2).setInteractive({ useHandCursor: true });
             // 带上序号：摘掉的必须**是玩家点的这一颗**（见 pickedSpots 的注释）
             img.on('pointerdown', () => this.useFacility(f, i));
             return img;
@@ -1214,6 +1299,9 @@ export class FarmScene extends Phaser.Scene {
     // 手持工具要传进去：设施不是「工具规则之外的例外」
     const r = facility.use(f, this.tool);
     bus.emit('ui:message', { text: r.message, kind: r.ok ? 'success' : 'warn' });
+
+    // 成功才挥动：失败时挥一下会像「砍空了」，反而让人以为是自己操作错了
+    if (r.ok) this.swingTool();
 
     // 成功且是「点某个产出物」触发的：记下**是哪一颗**被摘走了。
     // 走木牌那条路径时没有 spotIndex，alignPickedSpots 会补一个 —— 也合理，
@@ -1822,23 +1910,106 @@ export class FarmScene extends Phaser.Scene {
   }
 
   private createPlayer(): void {
-    this.player = this.add.image(this.px, this.py, this.farmerKeys.down);
+    /**
+     * 组装式人物（2026-10-04）。
+     *
+     * 容器原点放在**脚底**（与原 Image 的 setOrigin(0.5, 0.9) 等价），
+     * 部件按各自枢轴摆位：容器坐标 = 枢轴位置 - 枢轴在贴图内的偏移。
+     * 贴图尺寸与原来一致（32×44），所以深度、碰撞、相机跟随都不受影响。
+     */
+    this.farmerParts = makeFarmerParts(this);
+    this.player = this.add.container(this.px, this.py);
     this.player.setDepth(DEPTH_PLAYER);
-    // 原点放在脚底附近：角色的「位置」应当是脚踩在格子上。
-    // 若用默认的中心原点，换个朝向或改一次纹理高度，人就会看起来浮在半空。
-    this.player.setOrigin(0.5, 0.9);
+    this.buildParts('down');
   }
 
   /**
-   * 设置角色朝向。
-   * 左右共用一张侧脸纹理、用 flipX 翻转 —— 一张图当两张用，
-   * 也避免了左右两张手绘不一致这类问题。
+   * 容器原点对应贴图内的哪个像素。
+   *
+   * 原来是 `image.setOrigin(0.5, 0.9)`：横向中心、纵向 90% 处。
+   * 拆成容器后要自己换算 —— 枢轴 (atX, atY) 的容器坐标
+   * = (atX − BASE_X, atY − BASE_Y)。写错这里表现为「部件整体错位一截」，
+   * 而且因为所有部件一起错，看着像「人浮在半空」而不是「某个关节不对」。
+   */
+  private static readonly BASE_X = FARMER_W / 2;
+  private static readonly BASE_Y = FARMER_H * 0.9;
+
+  /** 按朝向重建部件（左右转向用 flipX，不重建） */
+  private buildParts(facing: 'down' | 'up' | 'side'): void {
+    for (const img of this.partImgs.values()) img.destroy();
+    this.partImgs.clear();
+
+    const set = this.farmerParts[facing];
+    for (const [name, part] of Object.entries(set)) {
+      const img = this.add.image(0, 0, part.key);
+      // setOrigin 让图片的「枢轴像素」落在图片对象的原点上
+      img.setOrigin(part.pivotX / FARMER_W, part.pivotY / FARMER_H);
+      // 再把该枢轴挪到它在角色身上的位置
+      img.setPosition(part.atX - FarmScene.BASE_X, part.atY - FarmScene.BASE_Y);
+      img.setDepth(part.depth);
+      this.player.add(img);
+      this.partImgs.set(name, img);
+    }
+  }
+
+  /**
+   * 设置角色朝向（2026-10-04 起是换部件，不是换整图）。
+   *
+   * 左右仍然只用一套侧面部件 + flipX 翻转 —— 一份部件当两份用，
+   * 也避免了左右两套手绘不一致这类问题。
    */
   private face(dir: 'up' | 'down' | 'left' | 'right'): void {
+    if (this.facing === dir) return;
     this.facing = dir;
-    if (dir === 'up') this.player.setTexture(this.farmerKeys.up).setFlipX(false);
-    else if (dir === 'down') this.player.setTexture(this.farmerKeys.down).setFlipX(false);
-    else this.player.setTexture(this.farmerKeys.side).setFlipX(dir === 'left');
+    const facing = dir === 'up' ? 'up' : dir === 'down' ? 'down' : 'side';
+    this.buildParts(facing);
+    // 部件是按「面朝右」画的，朝左时整组镜像
+    const flip = dir === 'left';
+    for (const img of this.partImgs.values()) img.setFlipX(flip);
+  }
+
+  /**
+   * 每帧更新人物动作（2026-10-04）。
+   *
+   * 两套动作共用一条时间轴：
+   *   - **走路**：两条腿绕髋反相摆动，两条臂绕肩反相轻摆（与腿反相，像真的在走）
+   *   - **挥工具**：右臂绕肩大幅摆一下，带出「抡」的弧线
+   *
+   * 站立时相位仍缓慢推进但幅度趋近 0，于是停下来是自然的收势，
+   * 而不是「啪」地定格。
+   */
+  private animatePlayer(delta: number): void {
+    const swinging = this.time.now < this.swingUntil;
+    // 挥动时暂停走路：两者叠加会变成「一边走一边抡」，读不出在干什么
+    const walking = this.movingNow && !swinging;
+
+    this.stepPhase += delta * (walking ? 0.014 : 0.004);
+    const phase = this.stepPhase;
+
+    // 腿：髋部为轴，±14° 摆动。侧身时幅度略大（轮廓更明显）
+    const legSwing = walking ? Math.sin(phase) * 0.24 : 0;
+    const setLeg = (name: string, sign: number): void => {
+      const img = this.partImgs.get(name);
+      if (img) img.setRotation(sign * legSwing);
+    };
+    setLeg('legL', 1);
+    setLeg('legR', -1);
+
+    // 手臂：与腿反相。挥动时右臂接管，摆一个「抡下去」的弧线
+    const armSwing = walking ? -Math.sin(phase) * 0.16 : 0;
+    this.partImgs.get('armL')?.setRotation(-armSwing);
+    if (swinging) {
+      // 挥砍：0 → −0.9 rad → 回位，用 sin 的一个完整周期表达「抡起-落下」
+      const t = 1 - (this.swingUntil - this.time.now) / SWING_MS;
+      this.partImgs.get('armR')?.setRotation(Math.sin(t * Math.PI) * -0.95);
+    } else {
+      this.partImgs.get('armR')?.setRotation(armSwing);
+    }
+  }
+
+  /** 触发一次挥工具动画（锄地 / 砍树 / 割草 / 钓鱼都走它） */
+  private swingTool(): void {
+    this.swingUntil = this.time.now + SWING_MS;
   }
 
   // -------------------------------------------------------------------------
@@ -1986,6 +2157,9 @@ export class FarmScene extends Phaser.Scene {
       };
       const kind = tool[result.action];
       if (kind) this.showTool(kind);
+      // 挥一下手臂：浇水、收获这些「手上的动作」也要看得见，
+      // 否则角色在原地不动，玩家会以为点击没生效
+      this.swingTool();
     }
 
     // 文案由系统层返回、场景层发送 —— 系统层不决定用什么口吻对玩家说话
@@ -2297,6 +2471,21 @@ export class FarmScene extends Phaser.Scene {
   /** 测试专用：场景里立过的所有牌子/标语文字 */
   debugSignTexts(): string[] {
     return [...this.signLabels];
+  }
+
+  /**
+   * 测试专用：人物各部件当前的旋转（2026-10-04）。
+   *
+   * 「有能走路的腿和挥动工具的手臂」是看不见的动作 —— 唯一的自动化验法
+   * 就是读旋转角：走路时两条腿角度相反且非零，挥动时右臂明显大于左臂。
+   * 只截一帧看不出「在动」，必须读数值。
+   */
+  debugParts(): Record<string, number> {
+    const out: Record<string, number> = {};
+    for (const [name, img] of this.partImgs) {
+      out[name] = Number(img.rotation.toFixed(3));
+    }
+    return out;
   }
 
   debugRipen(): number {

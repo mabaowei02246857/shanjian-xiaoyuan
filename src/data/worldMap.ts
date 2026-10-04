@@ -148,8 +148,22 @@ export const ORCHARD_RECT: Rect = { x1: 31, y1: 4, x2: 40, y2: 12 }; // 果园�
 export const COOP_RECT: Rect = { x1: 31, y1: 14, x2: 38, y2: 19 }; // 鸡舍外的空地
 export const WORKSHOP_RECT: Rect = { x1: 41, y1: 14, x2: 47, y2: 19 }; // 晒场 / 作坊
 export const WOODS_RECT: Rect = { x1: 30, y1: 41, x2: 44, y2: 54 }; // 林间采集地（村东）
-export const MARKET_RECT: Rect = { x1: 30, y1: 55, x2: 44, y2: 58 }; // 集市
+export const MARKET_RECT: Rect = { x1: 30, y1: 55, x2: 44, y2: 58 }; // 集市（风景）
 export const DOCK_RECT: Rect = { x1: 30, y1: 63, x2: 40, y2: 69 }; // 渡口（河岸东）
+/**
+ * 树林（2026-10-04）：村子东侧，紧挨林间。
+ *
+ * 为什么单独开一块而不是让玩家去清院子里的枯枝：
+ * 枯枝在农田里只占 10%，一格一根、清完就没了，玩家往往根本遇不到
+ * （连着两轮反馈「看不见枯木 / 没有获取木材的方式」）。而「砍树得木头」
+ * 是所有人都会联想到的获取方式 —— 把意图明确的资源放在一个明确的地方，
+ * 比指望玩家在满地杂物里认出哪一种能用更可靠。
+ *
+ * 位置选在村子东侧而不是新开第五个区域：村子区域（40–59 行）东边
+ * 只有林间占了 30–44 列，45–49 列一直空着，且与林间连成一片林子，
+ * 语义上也说得通（林间捡菌、树林伐木）。
+ */
+export const GROVE_RECT: Rect = { x1: 45, y1: 42, x2: 49, y2: 57 };
 
 const WALKABLE_RECTS: readonly Rect[] = [
   YARD_RECT,

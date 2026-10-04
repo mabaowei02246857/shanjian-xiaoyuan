@@ -198,6 +198,150 @@ function drawFarmerSide(g: Phaser.GameObjects.Graphics): void {
   drawHat(g, 17, 1);
 }
 
+/**
+ * 人物部件（2026-10-04）—— 让角色真的会动。
+ *
+ * ## 为什么要拆部件
+ *
+ * 原来角色是**一整张贴图**（32×44，含帽/头/躯干/双腿），靠切换纹理表示朝向。
+ * 整张图没法让腿单独摆动、手臂单独挥砍 —— 玩家反馈「要能走路的腿和
+ * 挥动工具的手臂」，靠换图只能做「四向行走帧」这种笨办法。
+ *
+ * 拆成 5 件（上半身 / 左右腿 / 左右臂）之后：
+ *   - 走路 = 两条腿绕髋部反相摆动 + 两条臂绕肩部反相轻摆
+ *   - 挥工具 = 右臂绕肩大幅摆动（带工具贴图）
+ * 同一套部件同时满足两个需求，不用画两倍数量的帧。
+ *
+ * ## 枢轴（pivot）是关键
+ *
+ * 每张部件贴图都记一个「该绕哪儿转」。腿绕髋、手臂绕肩、上下身绕胯 ——
+ * 转错地方，人看起来就是「整块在飘」而不是「关节在动」。
+ * 枢轴用**贴图内的像素坐标**表示，FarmScene 组装时换算成相对容器的偏移。
+ */
+export interface FarmerPart {
+  key: string;
+  /** 旋转支点在贴图内的像素坐标 */
+  pivotX: number;
+  pivotY: number;
+  /** 支点在角色整体坐标（32×44）里的位置，用于摆位 */
+  atX: number;
+  atY: number;
+  /** 绘制顺序：小的先画，大的后画（头要盖住肩膀） */
+  depth: number;
+}
+
+/** 部件贴图名 → 各部件。down = 正面、up = 背面、side = 侧面 */
+export type FarmerParts = Record<'down' | 'up' | 'side', Record<string, FarmerPart>>;
+
+const KEY_PART = (facing: string, part: string): string => `sjy-part-${facing}-${part}`;
+
+/** 画一条腿（裤 + 鞋），side 为 true 时朝前迈的形状略有不同 */
+function drawPartLeg(g: Phaser.GameObjects.Graphics, side: 'left' | 'right'): void {
+  const x = side === 'left' ? 9 : 17;
+  g.fillStyle(PALETTE.pants);
+  g.fillRoundedRect(x, 30, 7, 9, 2);
+  g.fillStyle(PALETTE.boot);
+  g.fillRoundedRect(x - 1, 37, 7, 5, 2);
+}
+
+/** 画一条手臂（袖 + 手），side 为 true 时是远侧手臂（画得暗一点） */
+function drawPartArm(g: Phaser.GameObjects.Graphics, side: 'left' | 'right'): void {
+  const x = side === 'left' ? 4 : 22;
+  // 远侧手臂用深一档的蓝，画的时候被身体压住一半，暗示「在身体后面」
+  g.fillStyle(side === 'left' ? PALETTE.shirtDark : PALETTE.shirtDark);
+  g.fillRoundedRect(x, 22, 6, 11, 3);
+  g.fillStyle(PALETTE.skin);
+  g.fillCircle(x + 3, 33, 3);
+}
+
+/**
+ * 生成两套人物部件（正面 / 侧面），共 5×2 = 10 张小贴图。
+ *
+ * 尺寸仍是 32×44 —— 与原来的整图一致，**摆位完全不用改**，
+ * 这样 depth、碰撞、跟随相机的逻辑一行都不用动。
+ */
+export function makeFarmerParts(scene: Phaser.Scene): FarmerParts {
+  const build = (facing: 'down' | 'up' | 'side'): Record<string, FarmerPart> => {
+    const mk = (
+      part: string,
+      pivotX: number,
+      pivotY: number,
+      atX: number,
+      atY: number,
+      depth: number,
+      draw: (g: Phaser.GameObjects.Graphics) => void,
+    ): FarmerPart => {
+      const key = KEY_PART(facing, part);
+      if (!scene.textures.exists(key)) {
+        const g = offscreen(scene);
+        draw(g);
+        g.generateTexture(key, FARMER_W, FARMER_H);
+        g.destroy();
+      }
+      return { key, pivotX, pivotY, atX, atY, depth };
+    };
+
+    if (facing === 'down' || facing === 'up') {
+      // 背面与正面布局相同，区别只在头（后脑勺是头发、无五官）与衣襟
+      const back = facing === 'up';
+      return {
+        upper: mk('upper', 16, 34, 16, 34, 3, (g) => {
+          drawHat(g, 16, 0);
+          if (back) {
+            g.fillStyle(PALETTE.hair);
+            g.fillCircle(16, 15, 8);
+          } else {
+            g.fillStyle(PALETTE.skin);
+            g.fillCircle(16, 15, 8);
+            g.fillStyle(PALETTE.outline);
+            g.fillCircle(13, 15, 1.4);
+            g.fillCircle(19, 15, 1.4);
+          }
+          g.fillStyle(PALETTE.shirt);
+          g.fillRoundedRect(8, 21, 16, 13, 3);
+          if (!back) {
+            g.fillStyle(PALETTE.shirtDark);
+            g.fillRect(15, 23, 2, 10);
+          }
+        }),
+        // 远侧手臂先画（会被躯干压住），后侧腿同理
+        armL: mk('armL', 7, 23, 7, 23, 1, (g) => drawPartArm(g, 'left')),
+        legL: mk('legL', 12, 32, 12, 32, 0, (g) => drawPartLeg(g, 'left')),
+        legR: mk('legR', 20, 32, 20, 32, 2, (g) => drawPartLeg(g, 'right')),
+        armR: mk('armR', 25, 23, 25, 23, 4, (g) => drawPartArm(g, 'right')),
+      };
+    }
+
+    return {
+      upper: mk('upper', 16, 34, 16, 34, 3, (g) => {
+        drawHat(g, 17, 1);
+        g.fillStyle(PALETTE.skin);
+        g.fillEllipse(17, 15, 14, 16);
+        g.fillStyle(PALETTE.outline);
+        g.fillCircle(21, 15, 1.4);
+        g.fillStyle(PALETTE.shirt);
+        g.fillRoundedRect(10, 21, 13, 13, 3);
+      }),
+      armL: mk('armL', 12, 23, 12, 23, 0, (g) => {
+        // 侧身时只有一条手臂明显，另一条藏在身体里
+        g.fillStyle(PALETTE.shirtDark);
+        g.fillRoundedRect(8, 22, 5, 10, 3);
+      }),
+      legL: mk('legL', 14, 32, 14, 32, 1, (g) => drawPartLeg(g, 'left')),
+      legR: mk('legR', 18, 32, 18, 32, 2, (g) => drawPartLeg(g, 'right')),
+      armR: mk('armR', 20, 23, 20, 23, 4, (g) => {
+        // 前臂：略微前伸，是侧面视角的手臂
+        g.fillStyle(PALETTE.shirtDark);
+        g.fillRoundedRect(19, 23, 6, 10, 3);
+        g.fillStyle(PALETTE.skin);
+        g.fillCircle(22, 33, 3);
+      }),
+    };
+  };
+
+  return { down: build('down'), up: build('up'), side: build('side') };
+}
+
 // ---------------------------------------------------------------------------
 // 作物
 // ---------------------------------------------------------------------------
@@ -929,7 +1073,7 @@ export type ToolKind = ToolId;
  * 工具栏上线后这里的每一张图都有了两个消费方 —— 改造型时两处会一起变。
  */
 export function makeToolTextures(scene: Phaser.Scene): Record<ToolKind, string> {
-  const kinds: ToolKind[] = ['hoe', 'can', 'basket', 'pouch', 'sickle', 'rod'];
+  const kinds: ToolKind[] = ['hoe', 'can', 'basket', 'pouch', 'sickle', 'axe', 'rod'];
   const table = {} as Record<ToolKind, string>;
   for (const kind of kinds) {
     const key = KEY_TOOL(kind);
@@ -940,6 +1084,7 @@ export function makeToolTextures(scene: Phaser.Scene): Record<ToolKind, string> 
       else if (kind === 'basket') drawBasket(g);
       else if (kind === 'pouch') drawPouch(g);
       else if (kind === 'sickle') drawSickle(g);
+      else if (kind === 'axe') drawAxe(g);
       else drawRod(g);
       g.generateTexture(key, 22, 22);
       g.destroy();
@@ -1025,6 +1170,27 @@ function drawSickle(g: Phaser.GameObjects.Graphics): void {
   g.beginPath();
   g.arc(13, 11, 7, Math.PI * 0.95, Math.PI * 1.75);
   g.strokePath();
+}
+
+/** 斧头（2026-10-04，砍树用）：短柄 + 厚实的斧刃，刃口开在右上 */
+function drawAxe(g: Phaser.GameObjects.Graphics): void {
+  // 柄：从左下斜向右上
+  g.lineStyle(3, 0x8a6a45, 1);
+  g.beginPath();
+  g.moveTo(5, 18);
+  g.lineTo(14, 6);
+  g.strokePath();
+  // 斧刃：右上方的扇形厚金属，底边带一点高光
+  g.fillStyle(0x9aa0a6, 1);
+  g.beginPath();
+  g.moveTo(13, 5);
+  g.lineTo(20, 3);
+  g.lineTo(19, 11);
+  g.lineTo(12, 9);
+  g.closePath();
+  g.fillPath();
+  g.fillStyle(0xd6dbe0, 0.9);
+  g.fillRect(13, 5, 6, 2);
 }
 
 /** 鱼竿：斜出的长竿 + 一根钓线 + 水面涟漪 */

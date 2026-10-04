@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 
 import { FACILITIES, facilityById } from '../src/data/facilities';
-import { BAIT_ID, FISH_ID, WILD_IDS, produceId } from '../src/data/items';
+import { BAIT_ID, FISH_ID, MATERIAL_IDS, WILD_IDS, produceId } from '../src/data/items';
 import { TOOLS_BY_ID, toolHotkey, type ToolId } from '../src/data/tools';
 import { makeWorld } from './helpers';
 
@@ -32,11 +32,13 @@ const use = (w: ReturnType<typeof makeWorld>, id: string, tool?: ToolId) =>
   w.facility.use(f(id), tool ?? f(id).tool);
 
 describe('设施表本身', () => {
-  it('五处设施齐备（集市已删），且 id 不重复', () => {
-    expect(FACILITIES).toHaveLength(5);
-    expect(new Set(FACILITIES.map((x) => x.id)).size).toBe(5);
+  it('六处设施齐备（集市已删、2026-10-04 加树林），且 id 不重复', () => {
+    expect(FACILITIES).toHaveLength(6);
+    expect(new Set(FACILITIES.map((x) => x.id)).size).toBe(6);
     // 集市不应存在 —— 它的「一键清仓卖」与货郎「全卖」重复，已并入货郎
     expect(FACILITIES.some((x) => x.id === 'market')).toBe(false);
+    // 树林必须在：木料是终局硬需求（修水车 20 份），来源要明确
+    expect(FACILITIES.some((x) => x.id === 'grove')).toBe(true);
   });
 
   it('每处都至少有 1 次/日的机会，且都写了动词', () => {
@@ -52,6 +54,16 @@ describe('设施表本身', () => {
     // 玩家会以为是显示 bug，进而不再相信界面上任何数字
     for (const x of FACILITIES) {
       if (!x.visual) continue;
+      // 树林例外（2026-10-04）：它画的是**整棵树**，砍掉一棵就少一棵 ——
+      // 「5 棵树、今天能砍 3 棵」是正确且期望的，不是数字对不上。
+      // 强制 5 == 3 反而会逼着人把树画成 3 棵，那才叫对不上。
+      if (x.kind === 'grove') {
+        expect(
+          x.visual.spots.length,
+          `${x.name} 的树少于每日次数（树比次数少 → 一天没砍完就没树可砍了）`,
+        ).toBeGreaterThanOrEqual(x.dailyUses);
+        continue;
+      }
       expect(
         x.visual.spots.length,
         `${x.name} 画了 ${x.visual.spots.length} 个产出物，但每日 ${x.dailyUses} 次`,
@@ -212,6 +224,33 @@ describe('晒场：把收成加工成酱菜', () => {
     const r = use(w, 'workshop');
     expect(r.ok).toBe(false);
     expect(w.inventory.countOf(WILD_IDS.preserve)).toBe(3);
+  });
+});
+
+describe('树林：砍树得木料（2026-10-04）', () => {
+  it('拿着斧头砍树 → 木料 +4，且每日次数少一次', () => {
+    const w = makeWorld();
+    w.inventory.add(MATERIAL_IDS.wood, 0);
+    const before = w.inventory.countOf(MATERIAL_IDS.wood);
+
+    const r = use(w, 'grove', 'axe');
+    expect(r.ok).toBe(true);
+    expect(w.inventory.countOf(MATERIAL_IDS.wood)).toBe(before + 4);
+    expect(w.facility.remaining(f('grove'))).toBe(f('grove').dailyUses - 1);
+  });
+
+  it('没拿斧头时拒绝，并告诉玩家按哪个键换', () => {
+    const w = makeWorld();
+    const r = use(w, 'grove', 'basket');
+    expect(r.ok).toBe(false);
+    expect(r.reason).toBe('wrong-tool');
+    expect(r.message).toMatch(/斧头/);
+  });
+
+  it('斧头是木料的主来源：3 次 / 天 ≈ 12 份，攒两天够修水车', () => {
+    const grove = f('grove');
+    // 修水车要 20 份木料；两天砍满 6 棵 = 24 份 —— 留一点余量，不让玩家天天砍树
+    expect(grove.dailyUses * 4 * 2).toBeGreaterThanOrEqual(20);
   });
 });
 
