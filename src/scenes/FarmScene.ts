@@ -475,6 +475,11 @@ export class FarmScene extends Phaser.Scene {
         // 设施次数也归零了（FacilitySystem 跟着 time 一起重置）
         this.syncPickedWithFacility();
         this.renderFacilityState();
+        // 🔴 杂物（草 / 石 / 枯枝）必须**重铺**（2026-10-08）
+        // 清档重开只把 farm 的数据恢复成初始，而草石是用 createDebris 画出来的精灵 ——
+        // 数据回来了、精灵却已经不存在，于是**清过的那些格子永远空着**，
+        // 只有刷新页面才会重铺。玩家的观感正是「草和石消失了」。
+        this.rebuildDebris();
       }),
     );
 
@@ -2096,6 +2101,24 @@ export class FarmScene extends Phaser.Scene {
    * 十分茂盛」，单株一格的排布像插旗子，成簇才有野草的感觉。
    * 清除时按格清（farm 层仍是「一格一个杂物」），视觉与逻辑解耦。
    */
+  /**
+   * 把所有杂物精灵销毁后按当前 farm 数据重铺一遍（2026-10-08）。
+   *
+   * 为什么需要它：清档重开（`game:restarted`）只重置了**数据**，
+   * 而草/石/枯枝是 `createDebris` 画出来的精灵。数据回来、精灵没了，
+   * 玩家清过的那批格子就永久空着 —— 看起来正是「草和石消失了」。
+   *
+   * 先销毁再重建，不能只补：不清 `debrisSprites` 就与旧精灵重叠，
+   * 那是最糟的状态（一格两株草，点了只清掉一株，看起来像 bug）。
+   */
+  private rebuildDebris(): void {
+    for (const list of this.debrisSprites.values()) {
+      for (const im of list) im.destroy();
+    }
+    this.debrisSprites.clear();
+    this.createDebris();
+  }
+
   private createDebris(): void {
     const weedKeys = makeWeedTextures(this);
     const rockKey = makeRockTexture(this);

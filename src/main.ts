@@ -260,6 +260,21 @@ game.events.once(Phaser.Core.Events.READY, () => {
       const v = scene.cameras.main.worldView;
       return { region: scene.regionId, top: Math.round(v.y), bottom: Math.round(v.y + v.height) };
     },
+    /** 场景里各类杂物精灵的可见数（排查「草和石头没了」） */
+    debrisSpriteStats: () => {
+      const scene = game.scene.getScene('FarmScene') as unknown as {
+        debrisSprites: Map<string, Phaser.GameObjects.Image[]>;
+      };
+      let total = 0;
+      let visible = 0;
+      for (const list of scene.debrisSprites.values()) {
+        for (const im of list) {
+          total += 1;
+          if (im.visible) visible += 1;
+        }
+      }
+      return { total, visible, groups: scene.debrisSprites.size };
+    },
     /** 相机 bounds 比区域多出的那一条（给底部 HUD 留的滚动余量） */
     hudMargin: () => Math.round(HUD_BOTTOM_H),
     /** 各区域的顶边 y（测试用，别在测试里写死） */

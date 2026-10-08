@@ -658,6 +658,45 @@ async function main() {
 
   // ---- 场景 7：清档重开 ----
   console.log('\n[7] 清档重开');
+
+  // 先把一格草清掉，制造「精灵已被 destroy」的状态 ——
+  // 只有先破坏过，清档后的恢复才测得出真问题（数据本来就对，
+  // 不清一遍的话「精灵还在」这个断言恒真）。
+  const debrisBeforeClear = JSON.parse(
+    await evaluate(client, `JSON.stringify(window.__SJY__.debug.debrisSpriteStats())`),
+  );
+  await evaluate(client, `window.__SJY__.debug.warp(20, 10)`);
+  await sleep(500);
+  await evaluate(client, `window.__SJY__.debug.tool('sickle')`);
+  await sleep(200);
+  // 走到最近的杂草格并清掉（点得到才会真清）
+  const weedCell = JSON.parse(
+    await evaluate(
+      client,
+      `JSON.stringify(window.__SJY__.debug.debris().find((d) => d.kind === 'weed'))`,
+    ),
+  );
+  const wx = await evaluate(
+    client,
+    `Math.round((window.__SJY__.farmOriginX + ${weedCell.col} * window.__SJY__.tile) / window.__SJY__.tile)`,
+  );
+  const wy = await evaluate(
+    client,
+    `Math.round((window.__SJY__.gridOriginY + ${weedCell.row} * window.__SJY__.tile) / window.__SJY__.tile)`,
+  );
+  await evaluate(client, `window.__SJY__.debug.warp(${wx}, ${wy})`);
+  await sleep(600);
+  await pressKey(client, ' ', 'Space', 32);
+  await sleep(500);
+  const debrisAfterClear = JSON.parse(
+    await evaluate(client, `JSON.stringify(window.__SJY__.debug.debrisSpriteStats())`),
+  );
+  check(
+    '清掉一格草后精灵数确实少了（前提要成立，否则后面的恢复测不出东西）',
+    debrisAfterClear.total < debrisBeforeClear.total,
+    `${debrisBeforeClear.total} → ${debrisAfterClear.total}（清的是 (${weedCell.col},${weedCell.row})）`,
+  );
+
   const dayBeforeRestart = await evaluate(client, `window.__SJY__.debug.day()`);
   // 「清档重开」也收进了菜单（同上）
   await clickCanvas(client, t2, L.bottomBar.menuButtonX, L.bottomBar.buttonCenterY);
@@ -669,6 +708,24 @@ async function main() {
   const emptyPlot = JSON.stringify({ tilled: false, cropId: null, plantedDay: null, wateredDays: [] });
   check('点「清档重开」→ 回到第 1 日', dayBeforeRestart !== dayAfterRestart, `${dayBeforeRestart} → ${dayAfterRestart}`);
   check('重开后地块回到荒地', plotAfterRestart === emptyPlot, `${plotAfterRestart}`);
+
+  // 🔴 清档后草 / 石 / 枯枝必须**重新铺出来**（2026-10-08）
+  // 反馈是「院子里的石头和草都没了」。查下来的根因：清档重开只把 farm 的
+  // **数据**恢复成初始，而草石是 createDebris 画出来的精灵 ——
+  // 数据回来了、精灵已经被 destroy，于是玩家清过的那批格子永久空着。
+  // 这条断言盯的是「精灵还在不在」，不是「数据对不对」——
+  // 数据一直是对的，所以只查数据的那种断言会一直假绿。
+  const debrisAfter = JSON.parse(
+    await evaluate(client, `JSON.stringify(window.__SJY__.debug.debrisSpriteStats())`),
+  );
+  // 基准是**满值**，不是「刚才清之前」那个数：这一轮 e2e 前面已经清过几轮，
+  // debrisBeforeClear 记的是中途值。判据应该是「清档后比清掉后多」——
+  // 那才说明重铺真的发生了（而不是恰好等于某个中间值）。
+  check(
+    '清档重开后草石重新铺开（清过的格子不会永久空着）',
+    debrisAfter.visible === debrisAfter.total && debrisAfter.total > debrisAfterClear.total,
+    `清掉后 ${debrisAfterClear.total} → 清档后 ${debrisAfter.visible}/${debrisAfter.total} 可见（已恢复 ${debrisAfter.total - debrisAfterClear.total} 个精灵）`,
+  );
 
   // ---- 场景 8：运行时健康检查 ----
   console.log('\n[8] 运行时健康检查');
