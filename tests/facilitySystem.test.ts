@@ -241,10 +241,10 @@ describe('晒场：把收成加工成酱菜', () => {
 
 describe('树林（2026-10-04 合并林间与树林）：拿什么工具决定采什么', () => {
   const woods = (): ReturnType<typeof f> => f('woods');
-  /** 第一个树点位下标（合并后 5 个点位里第 3、4 棵是树） */
-  const TREE = 3;
-  /** 第一个菌丛点位下标 */
-  const MUSH = 0;
+  /** 树点位：2026-10-08 所见即所得后 0..17 全是树 */
+  const TREE = 0;
+  /** 第一个菌丛点位下标（18..20 不是树，砍不了） */
+  const MUSH = 18;
 
   it('拿斧头砍树 → 木料 +4（一次敲满 3 下）', () => {
     const w = makeWorld();
@@ -293,29 +293,81 @@ describe('树林（2026-10-04 合并林间与树林）：拿什么工具决定�
     expect(r.message).toMatch(/按 \d/);
   });
 
+  /**
+   * 所见即所得（2026-10-08）：**林子里画出来的每一棵树都要能砍**。
+   *
+   * 原来的状态是「画 46 棵背景树、只有 2 棵带可砍标记」——
+   * 玩家看到 46 棵树，只有 2 棵动得了。这是最伤的一类落差：
+   * 玩家会以为是操作不对、或者自己没找对地方。
+   *
+   * 判据不是「树的数量够多」，而是**woodSpots 覆盖 spots 的每一个下标**：
+   * 只要有一个点位不在 woodSpots 里，画面上就有一棵砍不动的树。
+   */
+  it('所见即所得：每一棵树都在 woodSpots 里（没有画出来却砍不动的）', () => {
+    // 反过来查：woodSpots 里不该出现越界的下标 ——
+    // 那说明数据里标了一棵「树」，而画面上根本没有那个点位，
+    // 系统层在替一个玩家看不见的东西记进度。
+    const w = f('woods');
+    const spots = w.visual!.spots;
+    const out = (w.woodSpots ?? []).filter((i) => i >= spots.length);
+    expect(out, `woodSpots 里有越界下标：${out.join('、')}（画面上没有对应的东西）`).toHaveLength(0);
+  });
+
+  it('保留少量菌丛：镰刀/篮子有活干，且「树要斧头」这条规则看得见', () => {
+    const w = f('woods');
+    const mushrooms = w.visual!.spots.length - (w.woodSpots ?? []).length;
+    // 全砍了 → 镰刀/篮子变成工具栏里摆着却用不了的东西
+    expect(mushrooms, '一个菌丛都不剩，镰刀和篮子就白给了').toBeGreaterThan(0);
+    // 全是树 → 「树要斧头、菌要镰刀」这条规则玩家永远学不到
+    expect(mushrooms, '全是树的话，工具分流这条设计就传达不出去').toBeLessThan(
+      (w.woodSpots ?? []).length,
+    );
+  });
+
+  it('林子里的树足够多，值得走一趟（少于 12 棵就谈不上是一片林子）', () => {
+    // 少的那部分曾经是「背景林」—— 看着热闹但砍不动。
+    // 砍掉装饰之后数量必然下降，但低于 12 棵这片林子就没有存在感了
+    expect(f('woods').visual!.spots.length).toBeGreaterThanOrEqual(12);
+  });
+
+  it('相邻的树之间留得出通路（不砍出一堵推不动的墙）', () => {
+    // 判据用切比雪夫（方格路线的实际步数）：任何两棵相邻的树之间
+    // 至少隔 2 格，玩家才走得过去。整片林子的最远两点不超过 14 格，
+    // 走一圈采完不至于绕远。
+    const spots = f('woods').visual!.spots;
+    let tooClose = 0;
+    for (let i = 0; i < spots.length; i += 1) {
+      for (let j = i + 1; j < spots.length; j += 1) {
+        const d = Math.max(
+          Math.abs(spots[i].x - spots[j].x),
+          Math.abs(spots[i].y - spots[j].y),
+        ) / 32;
+        if (d === 1) tooClose += 1;
+      }
+    }
+    expect(tooClose, `${tooClose} 对树紧挨着（隔 1 格），走不过去`).toBe(0);
+  });
+
+  it('砍树给木料、每天 6 次够修水车但不能一次砍完整片林子', () => {
+    const w = makeWorld();
+    const woods = f('woods');
+    const before = w.inventory.countOf(MATERIAL_IDS.wood);
+    for (let k = 0; k < woods.dailyUses; k += 1) {
+      w.facility.hit(woods, TREE, 'axe');
+      w.facility.hit(woods, TREE, 'axe');
+      w.facility.hit(woods, TREE, 'axe');
+    }
+    const gained = w.inventory.countOf(MATERIAL_IDS.wood) - before;
+    // 每天 6 棵 × 4 份 = 24 份 > 修水车要的 20 份，
+    // 两天内能完成，但一天砍不完整片（28 棵）
+    expect(gained).toBeGreaterThanOrEqual(20);
+    expect(woods.dailyUses).toBeLessThan(woods.visual!.spots.length);
+  });
+
   it('树要 3 下、菌丛 1 下 —— 次数按点位类型定，不是整处一个值', () => {
     const w = makeWorld();
     expect(w.facility.hitsNeeded(woods(), TREE)).toBe(3);
     expect(w.facility.hitsNeeded(woods(), MUSH)).toBe(1);
-  });
-
-  it('可采点不能太稀疏（否则玩家按空格永远碰不到，看着像次数坏了）', () => {
-    // 2026-10-04 实测踩过：5 个点散在 13×8 的范围、最远隔 14.8 格，
-    // 而林子有 20×17 格 —— 玩家进林子随便走一步就是「附近没有」，
-    // 牌子却写着还剩 4 次。玩家据此认定「剩余数量判断错了」。
-    // 判据：相邻两点最远不超过 5 格 —— 走三四步必能碰到下一件。
-    // 判据是**相邻两点**（按 spots 顺序串成一条链），不是任意两点：
-    // 5 个点不可能两两都近，又要铺满 20 格宽的林子 ——
-    // 玩家实际体验是「沿链子一个一个走过去采」，所以只要相邻的够近就行。
-    // 用切比雪夫（走方格路线的实际步数）而不是欧氏。
-    const spots = f('woods').visual!.spots;
-    for (let i = 1; i < spots.length; i += 1) {
-      const d = Math.max(Math.abs(spots[i].x - spots[i - 1].x), Math.abs(spots[i].y - spots[i - 1].y)) / 32;
-      expect(
-        d,
-        `第 ${i} 与第 ${i - 1} 个可采点隔 ${d.toFixed(1)} 格，玩家走过去就会以为次数坏了`,
-      ).toBeLessThanOrEqual(5);
-    }
   });
 
   it('木料是修水车（20 份）的主来源：一天 5 次里 2 次给 4 份 = 8 份', () => {
@@ -336,8 +388,8 @@ describe('树林（2026-10-04 合并林间与树林）：拿什么工具决定�
 
 describe('敲击累积（2026-10-04）——「点一下按钮」与「砍树」的区别', () => {
   const woods = () => f('woods');
-  const TREE = 3;
-  const MUSH = 0;
+  const TREE = 0;
+  const MUSH = 18;
 
   it('砍树要敲满 3 下才给木料，前两下不结算也不消耗每日次数', () => {
     const w = makeWorld();

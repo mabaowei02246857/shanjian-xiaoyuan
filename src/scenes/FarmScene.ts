@@ -140,6 +140,9 @@ const DEPTH_GRAIN = 1;
 const DEPTH_CROP = 2;
 const DEPTH_CURSOR = 5;
 const DEPTH_NPC = 8;
+/** 林子里可砍的树的显示缩放（2026-10-08 所见即所得）。1.15 会挡住角色，0.92 刚好 */
+const TREE_SCALE = 0.92;
+
 const DEPTH_PLAYER = 10;
 
 /**
@@ -1056,17 +1059,20 @@ export class FarmScene extends Phaser.Scene {
       (WOODS_RECT.x2 - WOODS_RECT.x1 + 1) * TILE,
       (WOODS_RECT.y2 - WOODS_RECT.y1 + 1) * TILE,
     );
-    for (let i = 0; i < 46; i += 1) {
-      const gx = WOODS_RECT.x1 + ((i * 5) % (WOODS_RECT.x2 - WOODS_RECT.x1));
-      const gy = WOODS_RECT.y1 + ((i * 3) % (WOODS_RECT.y2 - WOODS_RECT.y1));
-      // 留出两条南北走道，别把林子画成一堵推不动的墙
-      if (gx === WOODS_RECT.x1 + 3 || gx === WOODS_RECT.x1 + 12) continue;
-      this.add
-        .image((gx + 0.5) * TILE, (gy + 1) * TILE, keys.tree)
-        .setOrigin(0.5, 1)
-        .setScale(0.9)
-        .setDepth(DEPTH_SCENERY);
-    }
+    // 🔴 所见即所得（2026-10-08）：这里**不再画任何背景林**。
+    //
+    // 原来画 46 棵装饰树、只有 facilities.spots 那几棵能砍 ——
+    // 玩家看到 46 棵树，只有 2 棵动得了。看得见却砍不动是这类游戏里
+    // 最伤的一类落差：玩家会以为是操作不对、或者自己没找对地方。
+    //
+    // 现在林子里出现的每一棵树都来自 facilities 的 spots（全部是 woodSpots），
+    // 也就是**每一棵都能砍**。树的数量因此从 46 降到 28 ——
+    // 少了很多，但「看见的都能砍」比「数量多」重要得多。
+    // 顺带不用再维护「哪棵是背景、哪棵能砍」这份对不上的清单
+    // （woodSpotsAt() 也就不需要了）。
+    //
+    // 密度（每 2 格 1 棵，沿两条走道两侧）已由 spots 的位置直接表达。
+
     // 林间**不立路牌**（2026-10-02）：它的用法就该和割草一样 ——
     // 拿着镰刀走过去，看见蘑菇直接点。立一块「林间 · 拾取」的牌子反而把
     // 「这是一片可以进去捡东西的林子」说成了「这里有个需要操作的设施」，
@@ -1198,11 +1204,14 @@ export class FarmScene extends Phaser.Scene {
             // 所以每格各看各的：树画整棵树 + 「可砍」标记，菌丛画小图标。
             // 数据来自 facilities 的 woodSpots（系统层与画面层共用同一份下标）
             const isTree = (f.woodSpots ?? []).includes(i);
+            // 树缩到 0.92：1.15 时树冠盖住两格、站在树后的人整个看不见 ——
+            // 而「砍倒之前看得见自己站在哪」正是这件事的乐趣所在。
+            // 砍倒时也不必再改 scale（原来是靠 1.15/1 区分树与图标）
             const img = isTree
               ? this.add
-                  .image(s.x, s.y + 12, groveKey!)
+                  .image(s.x, s.y + 10, groveKey!)
                   .setOrigin(0.5, 1)
-                  .setScale(1.15)
+                  .setScale(TREE_SCALE)
               : this.add.image(s.x, s.y, picks[f.visual!.icon]);
             img.setDepth(DEPTH_SCENERY + 2).setInteractive({ useHandCursor: true });
 
@@ -1211,31 +1220,11 @@ export class FarmScene extends Phaser.Scene {
             // 玩家根本分不出「这棵能砍、那棵只是背景」——
             // 一屏一区把这个问题放大得很明显（整片林子长得一模一样）。
             // 标记只加在可交互的那几棵上，背景树不加。
-            if (isTree) {
-              const mark = this.add
-                .text(s.x, s.y + 20, '可砍', {
-                  fontFamily: FONT_FAMILY,
-                  fontSize: '13px',
-                  color: '#ffd54f',
-                })
-                .setOrigin(0.5, 0.5)
-                .setStroke('#3a2a10', 4)
-                .setDepth(DEPTH_SCENERY + 3);
-              this.groveMarks.push(mark);
-            } else {
-              // 菌丛 / 果子也标一下，标明「这个能点」——
-              // 与「可砍」成对出现，玩家才明白「林子里的东西分两类，都要点」
-              const mark = this.add
-                .text(s.x, s.y + 14, '可采', {
-                  fontFamily: FONT_FAMILY,
-                  fontSize: '12px',
-                  color: '#c5e6a0',
-                })
-                .setOrigin(0.5, 0.5)
-                .setStroke('#2a3a1c', 4)
-                .setDepth(DEPTH_SCENERY + 3);
-              this.groveMarks.push(mark);
-            }
+            // 所见即所得（2026-10-08）：**不再画「可砍」标记**。
+            // 标记原本是给「只有 2 棵能砍、其余 44 棵只是背景」这件事打的补丁 ——
+            // 现在画面上每一棵树都能砍，标记就成了纯噪声，
+            // 而且它会暗示「不是每一棵都能砍」，玩家反而要找「没标记的那些」。
+            void isTree;
             // 带上序号：摘掉的必须**是玩家点的那一个**（见 pickedSpots 的注释）
             img.on('pointerdown', () => this.hitFacilitySpot(f, i));
             return img;
@@ -1308,7 +1297,7 @@ export class FarmScene extends Phaser.Scene {
         // 若中途被重绘打断（换日、读档），会留下一棵半透明的树
         img.setAlpha(1);
         img.setAngle(0);
-        img.setScale(img.texture.key === this.sceneryTree?.texture.key ? 1.15 : 1);
+        img.setScale(img.texture.key === this.sceneryTree?.texture.key ? TREE_SCALE : 1);
         // 标记与对象同生共死：对象回来（「可砍」/「可采」），标记也得回来
         this.groveMarks[i]?.setVisible(!gone);
         // 摘过的点不再响应点击 —— 它已经不在画面上了
@@ -1523,7 +1512,7 @@ export class FarmScene extends Phaser.Scene {
         onComplete: () => {
           img.setVisible(false);
           img.setAlpha(1);
-          img.setScale((f.woodSpots ?? []).includes(spotIndex) ? 1.15 : 1);
+          img.setScale((f.woodSpots ?? []).includes(spotIndex) ? TREE_SCALE : 1);
           img.disableInteractive();
         },
       });

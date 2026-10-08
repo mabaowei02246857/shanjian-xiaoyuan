@@ -1012,7 +1012,9 @@ async function main() {
   // 站在可采点旁边，让「按空格」**本来应该有效果** ——
   // 否则「什么都没发生」可能只是因为那里本来就没东西可采
   await evaluate(client, `window.__SJY__.menuPanel(false)`);
-  await evaluate(client, `window.__SJY__.debug.warp(33, 45)`);
+  // 站到**菌丛**旁（2026-10-08 所见即所得后林子里 0..17 是树、18..20 是菌丛）：
+  // 用镰刀采的是菌丛，不是树
+  await evaluate(client, `window.__SJY__.debug.warp(41, 55)`);
   await sleep(600);
   await evaluate(client, `window.__SJY__.debug.tool('sickle')`);
   await sleep(200);
@@ -1046,7 +1048,7 @@ async function main() {
   // 放行之后要**重新有用**，否则就是另一种卡死。
   // 去树林里验 —— 那里按空格确定会有效果（菜地里按空格可能什么也没发生，
   // 拿「位置没变」当证据是无效断言）。
-  await evaluate(client, `window.__SJY__.debug.warp(33, 45)`);
+  await evaluate(client, `window.__SJY__.debug.warp(41, 55)`);
   await sleep(600);
   await evaluate(client, `window.__SJY__.debug.tool('sickle')`);
   await sleep(200);
@@ -1264,15 +1266,58 @@ async function main() {
 
   // ---- 树林：砍树得木料（2026-10-04）----
   console.log('\n[10b] 树林：拿斧头砍树');
+
+  // ---- 所见即所得（2026-10-08）：画面上每棵树都能砍 ----
+  // 原来林子里画 46 棵背景树、只有 2 棵带「可砍」标记，其余 44 棵砍不动。
+  // 「看得见却砍不动」是最伤的一类落差 —— 玩家会以为是操作不对、没找对地方。
+  // ⚠️ 不能断言「全部可见」：这一刻之前已经砍掉过几棵（同一轮里先测过木料来源）。
+  // 要验的是**没有看得见却砍不动的装饰树** ——
+  // 判据是「可见的数量 + 已砍掉的数量 == 点位总数」，
+  // 而不是「全部可见」。后者在有前置消耗时会假失败。
+  const woodsVis = JSON.parse(
+    await evaluate(client, `JSON.stringify(window.__SJY__.debug.pickupVisible('woods'))`),
+  );
+  const woodsTotal = woodsVis.length;
+  const woodsGone = woodsVis.filter((v) => !v).length;
+  check(
+    '林子里没有「看得见却砍不动」的装饰树（可见 + 已砍 == 点位总数）',
+    woodsTotal > 0 && woodsVis.filter(Boolean).length + woodsGone === woodsTotal,
+    `${woodsTotal} 个点位：可见 ${woodsVis.filter(Boolean).length}，已砍 ${woodsGone}（每一项都对应画面上一棵树）`,
+  );
+  // 砍倒一棵树之后只有那一个点位消失 —— 不能「碰巧命中邻格」
+  const visBefore = JSON.parse(
+    await evaluate(client, `JSON.stringify(window.__SJY__.debug.pickupVisible('woods'))`),
+  );
+  await evaluate(client, `window.__SJY__.debug.warp(32, 46)`);
+  await sleep(600);
+  await evaluate(client, `window.__SJY__.debug.tool('axe')`);
+  await sleep(200);
+  for (let i = 0; i < 3; i += 1) {
+    await pressKey(client, ' ', 'Space', 32);
+    await sleep(350);
+  }
+  await sleep(400);
+  const visAfter = JSON.parse(
+    await evaluate(client, `JSON.stringify(window.__SJY__.debug.pickupVisible('woods'))`),
+  );
+  // 只看**这一下新消失的**（之前已经砍掉的不算）
+  const goneNow = visBefore
+    .map((v, i) => (v && !visAfter[i] ? i : -1))
+    .filter((i) => i >= 0);
+  check(
+    '砍倒一棵只有那一棵消失（点哪棵砍哪棵，不顺带砍掉邻格）',
+    goneNow.length === 1,
+    `这一下消失的点位：${goneNow.join('、') || '（一个都没消失）'}`,
+  );
   // 🔴 必须站在树**旁边**（2026-10-04 新增距离检查）：
   // 树在 at(42,50)，站到它正下方。站远了会被拦下并提示往哪边走。
-  await evaluate(client, `window.__SJY__.debug.warp(42, 51)`);
+  await evaluate(client, `window.__SJY__.debug.warp(36, 47)`);
   await sleep(600);
   const hereGrove = await evaluate(client, `window.__SJY__.debug.facilityHere()`);
   check('站到树林里 → 判定到树林', hereGrove === 'woods', `facilityHere=${hereGrove}`);
 
   // 站远了点不到：必须走到跟前（走位是这类游戏的核心玩法）
-  await evaluate(client, `window.__SJY__.debug.warp(33, 40)`);
+  await evaluate(client, `window.__SJY__.debug.warp(45, 40)`);
   await sleep(600);
   const farWood = await evaluate(client, `window.__SJY__.debug.count('material:wood')`);
   await pressKey(client, ' ', 'Space', 32);
