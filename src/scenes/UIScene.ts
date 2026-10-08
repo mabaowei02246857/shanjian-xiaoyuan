@@ -29,7 +29,15 @@ import { FARM_COLS, FARM_ROWS } from '../systems/farmSystem';
 import { INVENTORY_SLOTS } from '../systems/inventorySystem';
 import { SPEED_OPTIONS } from '../systems/timeSystem';
 import { makeToolTextures } from './art';
-import { BUTTON_W, SLOT_CENTER_Y, menuButtonX, slotCenterX } from './bottomBarLayout';
+import {
+  BUTTON_W,
+  HUD_BOTTOM_H,
+  SLOT_CENTER_Y,
+  TOOL_SLOT,
+  menuButtonX,
+  slotCenterX,
+  toolCenterX,
+} from './bottomBarLayout';
 import {
   MENU_PANEL_H,
   MENU_PANEL_W,
@@ -161,6 +169,8 @@ export class UIScene extends Phaser.Scene {
   // ---- 菜单面板（底部「菜单」按钮）----
   private menuMask!: Phaser.GameObjects.Rectangle;
   private menuPanel!: Phaser.GameObjects.Container;
+  /** 底部 HUD 的底板（世界在这里截止，见 createHudBase）。测试会读它确认没被删 */
+  private hudBase!: Phaser.GameObjects.Rectangle;
   /** 菜单头部那几行（节气 / 日期 / 流速 / 待播），打开时刷新 */
   private menuInfoTexts: Phaser.GameObjects.Text[] = [];
   /** 菜单里「流速」那一行的文字，切完流速要跟着变 */
@@ -279,6 +289,11 @@ export class UIScene extends Phaser.Scene {
     return true;
   }
 
+  /** 测试专用：底部底板在不在（世界漏到界面后面就是它被删了） */
+  debugHudBase(): boolean {
+    return this.hudBase.visible;
+  }
+
   /** 测试专用：某个面板当前是否开着 */
   debugPanelOpen(id: string): boolean {
     if (id === 'craft') return this.craftPanel?.visible ?? false;
@@ -314,6 +329,9 @@ export class UIScene extends Phaser.Scene {
     }
     for (const s of this.stretchy) {
       s.obj.setSize(viewportWidth(), s.h);
+      // 贴着视口下沿的（origin 在下边的那几个）要重新定位 y ——
+      // 视口高度变了还停在旧 y，底板就会离底甚至翻到中间
+      if (s.obj.originY === 1) s.obj.setY(viewportHeight());
     }
     for (const fn of this.respace) fn();
   }
@@ -328,6 +346,7 @@ export class UIScene extends Phaser.Scene {
 
     this.createTopBar();
     this.createMessage();
+    this.createHudBase();
     this.createHotbar();
     this.createToolBar();
     this.createMinimap();
@@ -519,6 +538,35 @@ export class UIScene extends Phaser.Scene {
   // 底部工具栏与操作按钮
   // -------------------------------------------------------------------------
 
+  /**
+   * 底部 HUD 的**底板**（2026-10-08）。
+   *
+   * 相机下移之后，世界内容会一直延伸到屏幕最下沿 —— 而工具格与背包格之间
+   * 有缝隙，草地会从缝里露出来（截图里能看到）。没有底板时，
+   * 界面像是「浮」在世界上而不是「切」在世界上。
+   *
+   * 铺满**整条视口宽度**而不是只铺工具+背包的宽度：底板的作用是
+   * 「世界在这里截止」，只铺中间一段的话两端的世界仍然伸到底。
+   *
+   * 高度比 HUD_BOTTOM_H 多 1px：贴底那一行要盖住，不能漏出缝。
+   * 不透明（0.97）：底下是草地，半透明会让世界透上来。
+   */
+  private createHudBase(): void {
+    const h = HUD_BOTTOM_H + 1;
+    // 底板深度 -1：画在所有 HUD 元素**下面**（工具格/背包格都是默认 0），
+    // 否则它会把格子盖掉
+    const base = this.stretch(
+      this.add.rectangle(0, 0, VIEW_WIDTH, h, BAR_BG, 0.97).setOrigin(0, 1).setDepth(-1),
+    );
+    this.hudBase = base;
+    // 登记成「要跟着视口高度重算」：画布铺满窗口后视口高会变，
+    // 写死 y 会让底板离底或离顶（这正是之前「底部栏飘到半空中」的同类问题）
+    // 顶部一条压边：让底板与世界的交界是一条明确的线，而不是渐变
+    this.stretch(
+      this.add.rectangle(0, 0, VIEW_WIDTH, 2, 0x000000, 0.35).setOrigin(0, 0).setDepth(-1),
+    );
+  }
+
   private createHotbar(): void {
     // 格子内的排版一律按**格子尺寸的比例**算，不写死像素。
     //
@@ -544,7 +592,7 @@ export class UIScene extends Phaser.Scene {
       // 位置一律由 slotCenterX(i) 现算 —— 它内部已按视口居中，
       // 因此这里只能登记为「重算」，不能再套平移锚点（会算两遍，见 respace 的注释）
       const rect = this.respace1(
-        this.add.rectangle(cx, SLOT_CENTER_Y, HOTBAR_SLOT, HOTBAR_SLOT, SLOT_BG, 0.92),
+        this.add.rectangle(cx, SLOT_CENTER_Y(), HOTBAR_SLOT, HOTBAR_SLOT, SLOT_BG, 0.92),
         () => slotCenterX(i),
       );
       rect.setStrokeStyle(1, SLOT_STROKE, 0.9);
@@ -554,13 +602,13 @@ export class UIScene extends Phaser.Scene {
       // 色块在文字之上、背景之下：用颜色一眼区分种子与收成
       const swatch = this.respace1(
         this.add
-          .rectangle(cx, SLOT_CENTER_Y - swatchDy, swatchW, 8 * k, SWATCH_SEED)
+          .rectangle(cx, SLOT_CENTER_Y() - swatchDy, swatchW, 8 * k, SWATCH_SEED)
           .setVisible(false),
         () => slotCenterX(i),
       );
 
       const label = this.respace1(
-        addText(this, cx, SLOT_CENTER_Y + 2 * k, '', {
+        addText(this, cx, SLOT_CENTER_Y() + 2 * k, '', {
           fontFamily: FONT_FAMILY,
           fontSize: `${labelSize}px`,
           color: '#dfeedd',
@@ -570,7 +618,7 @@ export class UIScene extends Phaser.Scene {
       );
 
       const count = this.respace1(
-        addText(this, cx + HOTBAR_SLOT / 2 - countDx, SLOT_CENTER_Y + countDy, '', {
+        addText(this, cx + HOTBAR_SLOT / 2 - countDx, SLOT_CENTER_Y() + countDy, '', {
           fontFamily: FONT_FAMILY,
           fontSize: `${countSize}px`,
           color: '#ffd54f',
@@ -600,38 +648,57 @@ export class UIScene extends Phaser.Scene {
    * 放左侧竖排而不是底部横排：底部横排已被背包（8 格）与三个按钮占满，
    * 再挤一行会破坏指向时间模型定下的格距；左侧 144px 留白正好容纳一列。
    */
+  /**
+   * 工具条：底部整条的**左段**（2026-10-08 从左侧竖排改成底部横排）。
+   *
+   * 原来它在左侧竖着排（y 196~412），单独吃掉左半边一大块世界面积 ——
+   * 而底部横排的右侧本来就是空的。合进底部之后，左右两侧全让给世界，
+   * 工具与背包也一眼能对上（与参考的星露谷一致）。
+   *
+   * 格尺寸与背包格相同（TOOL_SLOT = HOTBAR_SLOT）：两段并排才像一条，
+   * 大小不一会显得是两个不相干的控件拼在一起。
+   */
   private createToolBar(): void {
     const icons = makeToolTextures(this);
 
-    // 这里原本挂着一个「工具」小标签，已删。理由：工具条的形态（竖排格子 +
-    // 数字角标 + 选中描边）本身已经说明它是工具条，那两个字只是在画面左上角
-    // 多占一行噪声。判据见 data/help.ts ——「看一次就够的信息进面板」
-    // 格距 46 → 36、格 40 → 32、图标 1.35 → 1.05（2026-10-02，配合背包一起缩小）。
-    // 左侧这一列原本到 y≈472，缩完到 y≈412 —— 少占 60 px，院子左上角的空地露出来
-    const stripTop = 196;
-    const TOOL_SLOT = 32;
-    const TOOL_STEP = 36;
-
+    // 「工具」两个字标签已删：竖排格子 + 数字角标 + 选中描边本身已经说明它是什么，
+    // 那两个字只是画面上的噪声（判据见 data/help.ts「看一次就够的信息进面板」）。
     TOOLS.forEach((tool, i) => {
-      const cy = stripTop + 16 + i * TOOL_STEP;
+      const cy = SLOT_CENTER_Y();
+      const centerX = (): number => toolCenterX(i);
 
-      const rect = this.add.rectangle(26, cy, TOOL_SLOT, TOOL_SLOT, SLOT_BG, 0.92);
+      const rect = this.respace1(
+        this.add.rectangle(centerX(), cy, TOOL_SLOT, TOOL_SLOT, SLOT_BG, 0.92),
+        centerX,
+      );
       rect.setStrokeStyle(1, SLOT_STROKE, 0.9);
       rect.setInteractive({ useHandCursor: true });
       rect.on('pointerdown', () => this.selectTool(tool.id));
 
-      const icon = this.add.image(26, cy, icons[tool.id]).setScale(1.05);
+      const icon = this.add.image(centerX(), cy, icons[tool.id]).setScale(1.05);
 
       // 快捷键角标：让「按数字键换工具」可被发现，而不是藏在说明书里
-      const badge = addText(this, 26 + TOOL_SLOT / 2 - 3, cy - TOOL_SLOT / 2 + 3, String(i + 1), {
-        fontFamily: FONT_FAMILY,
-        fontSize: '10px',
-        color: '#ffd54f',
-      }).setOrigin(0.5, 0.5);
+      const badge = addText(
+        this,
+        centerX() + TOOL_SLOT / 2 - 5,
+        cy - TOOL_SLOT / 2 + 5,
+        String(i + 1),
+        {
+          fontFamily: FONT_FAMILY,
+          fontSize: '10px',
+          color: '#ffd54f',
+        },
+      ).setOrigin(0.5, 0.5);
 
       this.toolRects[i] = rect;
       this.clickables.push(rect);
       this.toolBarObjects.push(rect, icon, badge);
+      // 图标与角标也跟着重排：respace 回调里一并改，否则视口一变就错位
+      this.respace.push(() => {
+        icon.setX(centerX());
+        badge.setX(centerX() + TOOL_SLOT / 2 - 5);
+        badge.setY(SLOT_CENTER_Y() - TOOL_SLOT / 2 + 5);
+      });
     });
 
     this.renderToolSelection();
@@ -1340,7 +1407,7 @@ export class UIScene extends Phaser.Scene {
     const centerX = (): number => xOf() + BUTTON_W / 2;
 
     const rect = this.respace1(
-      this.add.rectangle(centerX(), SLOT_CENTER_Y, BUTTON_W, HOTBAR_SLOT, SLOT_BG, 0.92),
+      this.add.rectangle(centerX(), SLOT_CENTER_Y(), BUTTON_W, HOTBAR_SLOT, SLOT_BG, 0.92),
       centerX,
     );
     rect.setStrokeStyle(1, SLOT_STROKE, 0.9);
@@ -1348,7 +1415,7 @@ export class UIScene extends Phaser.Scene {
     rect.on('pointerdown', onClick);
 
     this.respace1(
-      addText(this, centerX(), SLOT_CENTER_Y, label, {
+      addText(this, centerX(), SLOT_CENTER_Y(), label, {
         fontFamily: FONT_FAMILY,
         fontSize: '13px',
         color: '#dfeedd',

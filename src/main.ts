@@ -8,7 +8,8 @@ import { SPEED_OPTIONS } from './systems/timeSystem';
 import { FACILITIES, type Facility } from './data/facilities';
 import { BAIT_ID, FISH_ID, ITEM_BY_ID } from './data/items';
 import type { ToolId } from './data/tools';
-import { ORIGIN_X } from './data/worldMap';
+import { ORIGIN_X, regionTop } from './data/worldMap';
+import { HUD_BOTTOM_H } from './scenes/bottomBarLayout';
 import { bottomBarLayout } from './scenes/bottomBarLayout';
 import { menuLayout } from './scenes/menuLayout';
 import { DialogueScene } from './scenes/DialogueScene';
@@ -240,6 +241,32 @@ game.events.once(Phaser.Core.Events.READY, () => {
       };
       const view = scene.cameras.main.worldView;
       return { x: view.x, y: view.y, w: view.width, h: view.height };
+    },
+    /**
+     * 相机当前**锁定在哪个区域**（测试用）。
+     *
+     * 2026-10-08 给相机加了底部余量（bounds 下沿 +HUD 高度、中心下移 HUD/2），
+     * 于是「相机 y 等于某个数」这种写死的期望值全部失效 ——
+     * 而且那种断言本来就不该存在：改一次布局就得改一次测试。
+     *
+     * 改验**性质**：相机的可视区必须落在它锁定的那个区域内。
+     * 区域顶从 worldView 与角色行号一起推，测试只要问「区域对不对」。
+     */
+    cameraRegion: () => {
+      const scene = game.scene.getScene('FarmScene') as unknown as {
+        regionId: string;
+        cameras: { main: Phaser.Cameras.Scene2D.Camera & { worldView: Phaser.Geom.Rectangle } };
+      };
+      const v = scene.cameras.main.worldView;
+      return { region: scene.regionId, top: Math.round(v.y), bottom: Math.round(v.y + v.height) };
+    },
+    /** 相机 bounds 比区域多出的那一条（给底部 HUD 留的滚动余量） */
+    hudMargin: () => Math.round(HUD_BOTTOM_H),
+    /** 各区域的顶边 y（测试用，别在测试里写死） */
+    regionTops: () => {
+      const out: Record<string, number> = {};
+      for (const id of ['yard', 'room', 'village', 'river'] as const) out[id] = regionTop(id);
+      return out;
     },
     // 背包容量与物品（制造/扩容验证用，只读）
     bag: () => ({ used: inventory.usedSlots, capacity: inventory.capacity }),

@@ -54,15 +54,17 @@ const FALLBACK_LAYOUT = {
   renderScale: 2,
   // 2026-10-02：底部三个按钮（下一天/货郎/清档重开）收进菜单，
   // 背包格 52 → 40、间距 8 → 6，底边少占一百多像素（不再压住鸡舍与果园）
+  // 2026-10-08：底部改成「工具 + 背包 + 菜单」单行横排，y 由视口高度推出。
+  // 这里只留**形状**（格尺寸/间距/格数），**坐标一律运行时从页面取**
+  // （见 refreshLayoutFromPage）—— 写死坐标在布局改动后会静默点空，
+  // 症状是「按钮点了没反应」，很容易误判成功能坏了。
   bottomBar: {
-    hotbarY: 574,
     hotbarSlot: 40,
     hotbarGap: 6,
     slots: 8,
+    toolSlot: 40,
+    toolCount: 7,
     buttonW: 64,
-    buttonCenterY: 594,
-    menuButtonX: 669,
-    toolbarX: 259,
   },
   // 菜单面板：按 960 基准布局（居中由容器锚点负责），点击时另加 modalShift
   menu: {
@@ -394,12 +396,41 @@ async function hashHud(client, t, name) {
   return hashCanvasRegion(client, t, gx, gy, gw, gh);
 }
 
-/** 工具栏第 i 格的指纹（格子左上角由 bottomBar 布局推得） */
+/**
+ * 从页面读当前布局，覆盖 L 里的坐标常量。
+ *
+ * 为什么必须读页面：底部这一条在 2026-10-08 改成单行横排且**贴视口下沿**，
+ * y 随视口高度变 —— 任何写死的数字都会在窗口变化后失配。
+ * 页面里的 __SJY__.bottomBar 与 UIScene 用的是同一份 bottomBarLayout，
+ * 所以两边永远一致。
+ */
+async function refreshLayoutFromPage(client) {
+  const bb = JSON.parse(await evaluate(client, `JSON.stringify(window.__SJY__.bottomBar)`));
+  L.bottomBar = { ...L.bottomBar, ...bb };
+  return L.bottomBar;
+}
+
+/** 底部第 i 个**背包**格的左上角 x（布局运行时才确定） */
+function slotLeft(i) {
+  const bb = L.bottomBar;
+  return bb.hotbarX - bb.hotbarSlot / 2 + i * (bb.hotbarSlot + bb.hotbarGap);
+}
+
+/** 底部第 i 个**工具**格的左上角 x */
+function toolLeft(i) {
+  const bb = L.bottomBar;
+  return bb.toolsX - bb.toolSlot / 2 + i * (bb.toolSlot + bb.hotbarGap);
+}
+
 const hashSlot = (client, t, i) => {
   const bb = L.bottomBar;
-  // 左边界直接读界面那份 layout —— 自己推公式会在布局改动后静默错位
-  const slotX = bb.toolbarX + i * (bb.hotbarSlot + bb.hotbarGap);
-  return hashCanvasRegion(client, t, slotX, bb.hotbarY, bb.hotbarSlot, bb.hotbarSlot);
+  return hashCanvasRegion(client, t, slotLeft(i), bb.buttonCenterY - bb.hotbarSlot / 2, bb.hotbarSlot, bb.hotbarSlot);
+};
+
+/** 工具格第 i 格的指纹 */
+const hashTool = (client, t, i) => {
+  const bb = L.bottomBar;
+  return hashCanvasRegion(client, t, toolLeft(i), bb.buttonCenterY - bb.toolSlot / 2, bb.toolSlot, bb.toolSlot);
 };
 
 async function saveShot(client, name) {
@@ -459,6 +490,16 @@ async function main() {
     await sleep(150);
   }
   await sleep(700);
+  // 底部这一条 2026-10-08 改成贴视口下沿的横排，坐标随窗口变 ——
+  // 先从页面取一次，后面所有点/采样都用它（写死的数字会静默点空）
+  await refreshLayoutFromPage(client);
+  // 区域顶也从页面取：相机加了底部余量后，「相机 y 等于某常数」的断言全部失效，
+  // 改成问「可视区落在哪个区域内」这个性质
+  const REGION_TOPS = JSON.parse(await evaluate(client, `JSON.stringify(window.__SJY__.debug.regionTops())`));
+  const riverTop = REGION_TOPS.river;
+  const villageTop = REGION_TOPS.village;
+  // 相机 bounds 下沿比区域多出的那一条（给底部 HUD 留的滚动余量）
+  const HUD_MARGIN = await evaluate(client, `Math.round(window.__SJY__.debug.hudMargin())`);
 
   const renderer = await evaluate(
     client,
@@ -1220,10 +1261,12 @@ async function main() {
   // 第三下：这一下砍倒树。挥臂动画要**紧接着**采样 ——
   // 窗口只有 320ms，先 sleep(400) 再采就采到动画结束之后了（全 0）。
   await pressKey(client, ' ', 'Space', 32);
+  // 采样要**密**：每次 evaluate 往返几十毫秒，4 次 × 65ms 已经跨掉 260ms，
+  // 而动画窗口只有 320ms —— 峰值很可能整个错过（实测读到全 0）。
+  // 这里取 6 次、不额外 sleep，让采样尽量挤在前 200ms 内。
   const swings = [];
-  for (let i = 0; i < 4; i += 1) {
+  for (let i = 0; i < 6; i += 1) {
     swings.push(JSON.parse(await evaluate(client, `JSON.stringify(window.__SJY__.debug.parts())`)));
-    await sleep(65);
   }
   const peakArm = Math.max(...swings.map((p) => Math.abs(p.armR ?? 0)));
   const peakLeg = Math.max(...swings.map((p) => Math.abs(p.legL ?? 1)));
@@ -1300,8 +1343,11 @@ async function main() {
   const camAfterUp = JSON.parse(await evaluate(client, `JSON.stringify(window.__SJY__.debug.camera())`));
   check(
     '河边顶行往上走被拦住（不穿进村子）',
-    afterUp.ty >= 60 && camAfterUp.y === 1920,
-    `ty ${beforeUp.ty} → ${afterUp.ty}，相机 y=${camAfterUp.y}`,
+    // 验性质不验数字：相机的可视区必须落在本区域内。
+    // （原来写死 `y === 1920`，2026-10-08 给相机加了底部余量后必然失效 ——
+    //   这类「相机 y 等于某常数」的断言本来就不该存在，改一次布局就得改一次测试）
+    afterUp.ty >= 60 && camAfterUp.y >= riverTop && camAfterUp.y + camAfterUp.h <= riverTop + 640,
+    `ty ${beforeUp.ty} → ${afterUp.ty}，相机可视区 [${camAfterUp.y}, ${camAfterUp.y + camAfterUp.h}] 应在 [${riverTop}, ${riverTop + 640}]`,
   );
 
   // 路牌传送：人和画面必须**一起**换区
@@ -1313,8 +1359,15 @@ async function main() {
   const camAfterDoor = JSON.parse(await evaluate(client, `JSON.stringify(window.__SJY__.debug.camera())`));
   check(
     '路牌传送：角色与相机一起换区',
-    doorOk === true && afterDoor.ty < 60 && camAfterDoor.y === 1280,
-    `ty → ${afterDoor.ty}（村里），相机 y=${camAfterDoor.y}`,
+    // 验性质：相机锁在**村里**这一区域内（不写死等于区域顶 ——
+    // 角色在区域内移动时相机会跟着动）。
+    // 下沿多出 HUD 高度是**有意为之**：相机要能下滚那么多，
+    // 底部 HUD 才不会永久遮住一条固定的世界内容（2026-10-08 的鸡舍被遮就是这么修的）。
+    doorOk === true &&
+      afterDoor.ty < 60 &&
+      camAfterDoor.y >= villageTop &&
+      camAfterDoor.y + camAfterDoor.h <= villageTop + 640 + HUD_MARGIN,
+    `ty → ${afterDoor.ty}（村里），相机可视区 [${camAfterDoor.y}, ${camAfterDoor.y + camAfterDoor.h}] 应在 [${villageTop}, ${villageTop + 640 + HUD_MARGIN}]（下沿多 ${HUD_MARGIN} 是给底部 HUD 留的滚动余量）`,
   );
 
   await saveShot(client, 'final');

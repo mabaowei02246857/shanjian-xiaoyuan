@@ -11,6 +11,7 @@ import {
 import { onViewportChange, viewportHeight, viewportWidth } from '../layout';
 import { advanceOneDay, facility, farm, hotbar, inventory, loadOrStartNew, saveNow, time } from '../context';
 import { FACILITIES, type Facility } from '../data/facilities';
+import { HUD_BOTTOM_H } from './bottomBarLayout';
 import { CROP_BY_ID } from '../data/crops';
 import { BAIT_ID, FISH_ID, ITEM_BY_ID } from '../data/items';
 import { FISHING_TOOL, TOOLS_BY_ID, type ToolId } from '../data/tools';
@@ -2947,8 +2948,34 @@ export class FarmScene extends Phaser.Scene {
    * 传送之后必须重调：否则相机还卡在上一区的边界里，
    * 表现为「人已经到村里了，画面却还停在院子」。
    */
+  /**
+   * 把相机锁在当前区域，并让**底部为 HUD 留出可见空间**（2026-10-08）。
+   *
+   * ## 为什么要给 bounds 加高 HUD_BOTTOM_H
+   *
+   * 「一屏一区」的原始设定是区域高 640 = 视口高，于是 `setBounds` 之后
+   * **相机纵向一根手指都滚不动**（实测 camY 恒为 0）。
+   * 而底部 HUD 占 574 起那 66px —— 于是那一条世界内容被**永久**遮住：
+   * 玩家走到区域下方 2/3 时，连人带鸡舍的牌子都在挡住带里（这就是「鸡舍被遮住」）。
+   *
+   * 把 bounds 的下沿往下扩 `HUD_BOTTOM_H`，相机就能下滚这么多 ——
+   * 玩家往下走时相机跟着下，**被遮的变成区域之外的空白，而不是区域里的内容**。
+   * 走到区域最底时，区域下沿正好落在 HUD 上沿，看得见。
+   *
+   * 这也是参考里星露谷能成立的前提：世界远大于视口，相机有滚动余量。
+   * 我们只有一屏，所以必须**人为造出这余量**。
+   *
+   * 代价：区域最下 `HUD_BOTTOM_H` 像素在玩家不站在最底时可能暂时看不到 ——
+   * 但走过去就能看到，比「永远被挡」好得多。
+   */
   private syncCameraRegion(): void {
-    this.cameras.main.setBounds(0, regionTop(this.regionId), WORLD_WIDTH, REGION_HEIGHT);
+    this.cameras.main.setBounds(
+      0,
+      regionTop(this.regionId),
+      WORLD_WIDTH,
+      // 下沿多给 HUD 高度：这是相机能下滚的余量，也是玩家脚下不被挡的保证
+      REGION_HEIGHT + HUD_BOTTOM_H,
+    );
     this.snapCamera();
   }
 
@@ -2966,8 +2993,19 @@ export class FarmScene extends Phaser.Scene {
    * 表现为「画面看着正常（玩家总在中心附近），但点击整体偏移、农田顶部看不见」。
    * centerOn 的内部实现（centerOnX/Y + clampX/Y）已正确处理这层换算。
    */
+  /**
+   * 相机跟随。
+   *
+   * 纵向上**把角色往下顶 HUD 高度的一半**：视口中心是 320，而底部 HUD 从
+   * 574 开始 —— 角色在 320 时，它下方 320px 里有 66px 是被挡的。
+   * 把相机中心下移 `HUD_BOTTOM_H / 2`，角色落在 320+24 = 344，
+   * 下方就只剩 42px 被挡，而且那一挡正好落在**角色已经走过的地方**。
+   *
+   * 为什么不是顶到底全让开：全让开会让角色常驻屏幕上半部，
+   * 玩家看不到自己「将要走到」的地方 —— 星露谷也是折中（中心偏下一点）。
+   */
   private followPlayer(): void {
-    this.cameras.main.centerOn(this.player.x, this.player.y);
+    this.cameras.main.centerOn(this.player.x, this.player.y + HUD_BOTTOM_H / 2);
   }
 
   /** 世界格中心的世界像素坐标 */
