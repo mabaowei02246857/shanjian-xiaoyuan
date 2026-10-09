@@ -55,6 +55,11 @@ export interface SaveGame {
     plots: PlotState[];
     /** 杂物（杂草/石块/枯枝）位置。旧存档无此字段，缺省则读档时重新生成 */
     debris?: Array<[string, DebrisKind]>;
+    /**
+     * 已被清掉、正在等再生的杂物格子：「哪一格、是哪一种、第几天被清掉的」
+     * （2026-10-08）。旧存档无此字段 = 没有待再生的东西。
+     */
+    clearedDebris?: Array<[string, { kind: DebrisKind; clearedAt: number | null }]>;
   };
   /** 角色的世界格坐标。旧存档无此字段，缺省回出生点（屋内） */
   player?: { x: number; y: number };
@@ -67,8 +72,20 @@ export interface SaveGame {
   /**
    * 东侧设施的当日使用次数（2026-10-01）。
    * 旧档缺省 = 今天还没用过，读档时可正常使用 —— 不会因为旧档而少一天的机会。
+   *
+   * 2026-10-08 补上 `hits` 与 `regrow`。此前 `FacilitySystem.toJSON()` 已经
+   * 存了 `hits`（砍到一半的树），但**这里没有把它带出去** —— 校验时被默默丢掉，
+   * 于是「砍了 2 下、刷新页面又从头砍」而测试没发现（当时的断言只查了次数）。
+   * 两件事一起修：带出去，并且补一条真正验「进度还在」的断言。
    */
-  facility?: { day: number; used: Record<string, number> };
+  facility?: {
+    day: number;
+    used: Record<string, number>;
+    /** 「设施id:点位序号」→ 已敲几下 */
+    hits?: Record<string, number>;
+    /** 「设施id:点位序号」→ 第几天被拿走的（再生周期的依据） */
+    regrow?: Record<string, number>;
+  };
 }
 
 /** 一次存档所需的全部数据，由场景层从各系统汇总 */
@@ -183,6 +200,7 @@ function validateSave(parsed: unknown): SaveGame | null {
       rows: s.farm.rows,
       plots: s.farm.plots,
       debris: s.farm.debris,
+      clearedDebris: s.farm.clearedDebris,
     },
     player:
       s.player &&
@@ -193,5 +211,14 @@ function validateSave(parsed: unknown): SaveGame | null {
     waterwheel: s.waterwheel === true ? true : undefined,
     bagSlots: typeof s.bagSlots === 'number' && s.bagSlots > 0 ? s.bagSlots : undefined,
     wateringCan: s.wateringCan === true ? true : undefined,
+    facility:
+      s.facility && typeof s.facility.day === 'number' && s.facility.used && typeof s.facility.used === 'object'
+        ? {
+            day: s.facility.day,
+            used: s.facility.used,
+            hits: s.facility.hits,
+            regrow: s.facility.regrow,
+          }
+        : undefined,
   };
 }

@@ -1096,6 +1096,18 @@ export class UIScene extends Phaser.Scene {
     return this.messageText.alpha;
   }
 
+  /**
+   * 测试专用：提示条**当前写着什么**。
+   *
+   * 为什么需要读文字而不只是读 alpha：像「太远了，走过去再操作」这类拒绝，
+   * 玩法状态**一点都没变**（地块没动、背包没变、次数没减），
+   * 光看状态完全分不出「没反应」和「被拒绝了」——
+   * 而这两者的排查方向完全不同。读一句话就能立刻区分。
+   */
+  debugMessageText(): string {
+    return this.messageText.visible ? this.messageText.text : '';
+  }
+
   /** 菜单头部的状态行：节气·第几日 / 距秋分 / 流速 / 待播 */
   private renderMenuInfo(): void {
     const season = time.currentSeason;

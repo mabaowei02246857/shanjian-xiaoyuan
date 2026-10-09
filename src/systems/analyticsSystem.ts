@@ -68,6 +68,7 @@ export class AnalyticsSystem {
     this.bus.on('session:start', (p) => this.record('session:start', p));
     this.bus.on('door:used', (p) => this.record('door:used', p));
     this.bus.on('debris:cleared', (p) => this.record('debris:cleared', p));
+    this.bus.on('debris:regrown', (p) => this.record('debris:regrown', p));
     this.bus.on('npc:interact', (p) => this.record('npc:interact', p));
     this.bus.on('dialogue:opened', (p) => this.record('dialogue:opened', p));
     this.bus.on('dialogue:closed', (p) => this.record('dialogue:closed', p));

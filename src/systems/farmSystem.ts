@@ -1,9 +1,10 @@
 import type { EventBus } from '../bus';
 import { CROP_BY_ID } from '../data/crops';
 import { ITEM_BY_ID, produceId } from '../data/items';
+import { debrisRegrowDays, daysUntilRegrown, hasRegrown, isDebrisRenewable } from '../data/regrow';
 import { TOOLS_BY_ID, toolForAction, type ToolId } from '../data/tools';
 import { createEmptyPlot } from '../types/game';
-import type { PlotAction, PlotLifecycle, PlotState } from '../types/game';
+import type { DebrisKind, PlotAction, PlotLifecycle, PlotState } from '../types/game';
 import { getStage, getYield, isSeasonFit } from './cropSystem';
 import type { InventorySystem } from './inventorySystem';
 import { actionLabel, plotLifecycle, transition } from './plotStateMachine';
@@ -28,8 +29,14 @@ export const FARM_ROWS = 13;
 
 export type MessageKind = 'info' | 'success' | 'warn';
 
-/** 杂物类型：点击清除后产出制造物资，是「低门槛即时反馈」的来源 */
-export type DebrisKind = 'weed' | 'rock' | 'branch';
+/**
+ * 杂物类型：点击清除后产出制造物资，是「低门槛即时反馈」的来源。
+ *
+ * 类型本身定义在 `types/game.ts`（跨层共享），这里重新导出 ——
+ * 既让 `data/regrow.ts` 的再生周期表能引用它而不反向依赖系统层，
+ * 也保住 `import { type DebrisKind } from '../systems/farmSystem'` 这些历史写法。
+ */
+export type { DebrisKind };
 
 /**
  * 清理杂物同时产出的制造物资（需求 13 的原料来源）。
@@ -45,6 +52,18 @@ export const DEBRIS_MATERIAL: Record<DebrisKind, { itemId: string; qty: number }
   rock: { itemId: 'material:stone', qty: 1 },
   branch: { itemId: 'material:wood', qty: 1 },
 };
+
+/**
+ * 一格杂物的存档条目。
+ *
+ * `clearedAt` = **被清掉的那一天**（若此刻还在场上则为 null）。
+ * 存日期而不是存倒计时：见 data/regrow.ts 里 hasRegrown 的说明 ——
+ * 玩家关掉游戏几天再回来，倒计时会停在原地，日期不会。
+ */
+export interface DebrisCell {
+  kind: DebrisKind;
+  clearedAt: number | null;
+}
 
 export interface FarmActionResult {
   ok: boolean;
@@ -76,6 +95,17 @@ export class FarmSystem {
   /** 杂物：key = "col,row"，value = 杂草/石块。独立于地块状态机 */
   private debris = new Map<string, DebrisKind>();
   /**
+   * 已被清掉的杂物格子：key = "col,row" → 是哪一种、第几天被清掉的。
+   *
+   * 为什么必须记住「被清掉的位置」而不是干脆把它从表里删掉：
+   * 删掉之后就再也无从知道这里原先长过什么，也就无从谈「它什么时候长回来」。
+   * 记下种类还能让回来的**是同一种东西** —— 拔掉的草长回草，
+   * 而不是随机换成一棵树，那看起来会像 bug。
+   *
+   * 再生周期与例外（石块不会再回来）见 data/regrow.ts。
+   */
+  private clearedDebris = new Map<string, DebrisCell>();
+  /**
    * 水车是否已修（由陈伯的服务开启）。修好后每日自动浇灌所有已播种地块 ——
    * 花出去的 500 文换来「不再需要手动浇水」的解放，也是终局条件之三的实物形态。
    */
@@ -97,6 +127,7 @@ export class FarmSystem {
     this.bus.on('time:changed', () => {
       if (this.autoWater) this.autoWaterAll();
       this.refreshAfterDayAdvance();
+      this.refreshDebrisRegrowth();
     });
   }
 
@@ -306,21 +337,23 @@ export class FarmSystem {
    */
   private spawnDebris(): void {
     this.debris.clear();
+    this.clearedDebris.clear();
     let seed = 20260921;
     const rnd = () => {
       seed = (seed * 1664525 + 1013904223) % 4294967296;
       return seed / 4294967296;
     };
 
-    // 约 45% 的格子长草（每格还会在渲染层叠 1–3 株，见 FarmScene.createDebris），
-    // 石块另算 10% —— 草地要一眼看出「荒着」，石头太多会变成障碍赛
+    // 约 55% 的格子长草（每格还会在渲染层叠 1–3 株，见 FarmScene.createDebris），
+    // 石块与枯枝另算 10% + 10% —— 草地要一眼看出「荒着」，
+    // 石头太多会变成障碍赛，枯枝太多则把「捡一根」的惊喜摊薄
     for (let row = 0; row < this.rows - 1; row += 1) {
       for (let col = 0; col < this.cols; col += 1) {
         if (row < 3 && col < 3) continue; // 入口 3×3 保持干净
         const r = rnd();
         if (r < 0.1) this.debris.set(`${col},${row}`, 'rock');
         else if (r < 0.2) this.debris.set(`${col},${row}`, 'branch');
-        else if (r < 0.55) this.debris.set(`${col},${row}`, 'weed');
+        else if (r < 0.75) this.debris.set(`${col},${row}`, 'weed');
       }
     }
   }
@@ -331,27 +364,102 @@ export class FarmSystem {
   }
 
   /**
-   * 清除一格杂物，返回获得的金钱。
-   * 无杂物返回 0。钱通过经济系统入账（调用方负责），这里只算「该给多少」。
+   * 清除一格杂物，返回被清掉的是哪一种。
+   * 无杂物返回 null。产出物资由调用方入包（这里只负责改状态）。
+   *
+   * 清掉的格子**不被遗忘**，而是记进 `clearedDebris`（种类 + 当天日期），
+   * 由 refreshDebrisRegrowth() 在换日时判断它该不该长回来。
    */
   clearDebris(col: number, row: number): DebrisKind | null {
     const key = `${col},${row}`;
     const kind = this.debris.get(key);
     if (!kind) return null;
     this.debris.delete(key);
+    this.clearedDebris.set(key, { kind, clearedAt: this.time.currentDay });
     this.bus.emit('debris:cleared', { x: col, y: row, kind });
     return kind;
   }
 
+  /**
+   * 这一格被清掉的杂物过几天回来（null = 不会再回来 / 此刻并没有清掉过东西）。
+   * 界面用它写「还有几天长回来」。
+   */
+  debrisRegrowIn(col: number, row: number): number | null {
+    const cell = this.clearedDebris.get(`${col},${row}`);
+    if (!cell || cell.clearedAt === null) return null;
+    const period = debrisRegrowDays(cell.kind);
+    return period === null ? null : daysUntilRegrown(cell.clearedAt, period, this.time.currentDay);
+  }
+
+  /**
+   * 换日后的再生判定（2026-10-08）。
+   *
+   * 两条纪律：
+   *
+   *  1. **只长在荒着的格子上。** 玩家锄过的、种着东西的地，
+   *     不会被凭空冒出来的杂草再占一次 —— 那等于让「开垦」这件事白做，
+   *     而且地里蹦出一丛草看起来就是 bug。所以要求 `tilled === false`
+   *     且地上没有作物（`cropId === null`）。
+   *
+   *  2. **只在周期到的那一天长回来一次。** 已经在场上长着的不重复铺，
+   *     已经判定过的不重复播报 —— 存档反复触发 time:changed（读档 setDay）
+   *     也不会因此多出一层草。
+   *
+   * @returns 这一轮长回来的格子数（测试与埋点用）
+   */
+  refreshDebrisRegrowth(): number {
+    const today = this.time.currentDay;
+    let regrown = 0;
+
+    for (const [key, cell] of [...this.clearedDebris]) {
+      if (cell.clearedAt === null) continue;
+      if (!isDebrisRenewable(cell.kind)) {
+        // 不会再回来的（石块）：条目留着没有意义，清掉以免存档无限增长
+        this.clearedDebris.delete(key);
+        continue;
+      }
+      const period = debrisRegrowDays(cell.kind);
+      if (period === null) continue;
+      if (!hasRegrown(cell.clearedAt, period, today)) continue;
+
+      this.clearedDebris.delete(key);
+      if (this.debris.has(key)) continue; // 已经长着了（理论上不该发生）
+
+      const [col, row] = key.split(',').map(Number);
+      if (!this.isInside(col, row)) continue;
+      const plot = this.grid[row][col];
+      if (plot.tilled || plot.cropId !== null) continue; // 见纪律 1
+
+      this.debris.set(key, cell.kind);
+      this.bus.emit('debris:regrown', { x: col, y: row, kind: cell.kind, day: today });
+      regrown += 1;
+    }
+
+    return regrown;
+  }
+
   /** 序列化：展平为一维，尺寸随存档一并保存，便于校验 */
-  toJSON(): { cols: number; rows: number; plots: PlotState[]; debris: Array<[string, DebrisKind]> } {
+  toJSON(): {
+    cols: number;
+    rows: number;
+    plots: PlotState[];
+    debris: Array<[string, DebrisKind]>;
+    /** 被清掉、等再生的格子。旧档没有这一段，缺省为空 */
+    clearedDebris: Array<[string, DebrisCell]>;
+  } {
     const plots: PlotState[] = [];
     for (let row = 0; row < this.rows; row += 1) {
       for (let col = 0; col < this.cols; col += 1) {
         plots.push(this.grid[row][col]);
       }
     }
-    return { cols: this.cols, rows: this.rows, plots, debris: [...this.debris.entries()] };
+    return {
+      cols: this.cols,
+      rows: this.rows,
+      plots,
+      debris: [...this.debris.entries()],
+      clearedDebris: [...this.clearedDebris.entries()],
+    };
   }
 
   /**
@@ -360,7 +468,15 @@ export class FarmSystem {
    * 半截存档比没有存档更难排查。
    */
   load(
-    data: { cols?: number; rows?: number; plots?: PlotState[]; debris?: Array<[string, DebrisKind]> } | undefined,
+    data:
+      | {
+          cols?: number;
+          rows?: number;
+          plots?: PlotState[];
+          debris?: Array<[string, DebrisKind]>;
+          clearedDebris?: Array<[string, DebrisCell]>;
+        }
+      | undefined,
   ): boolean {
     if (!data || data.cols !== this.cols || data.rows !== this.rows) {
       this.reset();
@@ -385,10 +501,23 @@ export class FarmSystem {
     this.debris.clear();
     if (Array.isArray(data.debris)) {
       for (const [k, kind] of data.debris) {
-        if (kind === 'weed' || kind === 'rock') this.debris.set(k, kind);
+        if (kind === 'weed' || kind === 'rock' || kind === 'branch') this.debris.set(k, kind);
       }
     } else {
       this.spawnDebris();
+    }
+
+    // 恢复「等再生」的格子。旧档没有这一段 = 没有待再生的东西（而不是
+    // 「所有格子都在等再生」）—— 否则读一次旧档会凭空长满一地草。
+    this.clearedDebris.clear();
+    if (Array.isArray(data.clearedDebris)) {
+      for (const [k, cell] of data.clearedDebris) {
+        if (!cell || typeof cell !== 'object') continue;
+        const kind = cell.kind;
+        if (kind !== 'weed' && kind !== 'rock' && kind !== 'branch') continue;
+        if (cell.clearedAt !== null && !Number.isFinite(cell.clearedAt)) continue;
+        this.clearedDebris.set(k, { kind, clearedAt: cell.clearedAt });
+      }
     }
     return true;
   }

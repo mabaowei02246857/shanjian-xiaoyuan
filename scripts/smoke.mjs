@@ -656,6 +656,83 @@ async function main() {
   );
   check('刷新后金钱保持不变', moneyBeforeReload === moneyAfterReload, `${moneyBeforeReload} → ${moneyAfterReload}`);
 
+  // ---- 场景 6.5：再生（2026-10-09）----
+  // 清掉的草/砍掉的树要**随着时间推移自己长回来**。
+  //
+  // 🔴 这条断言盯的是**画面上**的精灵数，不是数据 —— 数据层早就能长回来，
+  // 但 `debris:regrown` 一直没人订阅，于是玩家看到的是
+  // 「数据说草回来了、画面上还是空的」。只看数据的话这条永远假绿。
+  console.log('\n[6.5] 再生：清掉的草随天数长回来');
+  const regrowWeedCell = JSON.parse(
+    await evaluate(client, `JSON.stringify(window.__SJY__.debug.debris().find((x) => x.kind === 'weed'))`),
+  );
+  await evaluate(
+    client,
+    `window.__SJY__.debug.warp(Math.round((window.__SJY__.farmOriginX + ${regrowWeedCell.col} * window.__SJY__.tile) / window.__SJY__.tile), Math.round((window.__SJY__.gridOriginY + ${regrowWeedCell.row} * window.__SJY__.tile) / window.__SJY__.tile))`,
+  );
+  await sleep(600);
+  await useTool('sickle');
+  await sleep(250);
+  const weedsBeforeClear = JSON.parse(
+    await evaluate(client, `JSON.stringify(window.__SJY__.debug.debrisSpriteStats())`),
+  );
+  await pressKey(client, ' ', 'Space', 32);
+  await sleep(500);
+  const weedsAfterClear = JSON.parse(
+    await evaluate(client, `JSON.stringify(window.__SJY__.debug.debrisSpriteStats())`),
+  );
+  check(
+    '清掉一格草后画面上的草确实少了（前提要成立）',
+    weedsAfterClear.total < weedsBeforeClear.total,
+    `${weedsBeforeClear.total} → ${weedsAfterClear.total}`,
+  );
+
+  // 杂草 3 天、枯枝 4 天（见 data/regrow.ts 的 DEBRIS_REGROW_DAYS）
+  for (let day = 1; day <= 4; day += 1) {
+    await evaluate(client, `window.__SJY__.debug.advanceDay()`);
+    await sleep(600);
+  }
+  const weedsAfterRegrow = JSON.parse(
+    await evaluate(client, `JSON.stringify(window.__SJY__.debug.debrisSpriteStats())`),
+  );
+  check(
+    '过了再生周期，画面上的草自己回来了（不只是数据里有）',
+    weedsAfterRegrow.total > weedsAfterClear.total &&
+      weedsAfterRegrow.visible === weedsAfterRegrow.total,
+    `清掉后 ${weedsAfterClear.total} → 4 天后 ${weedsAfterRegrow.visible}/${weedsAfterRegrow.total} 可见`,
+  );
+
+  // 树也一样（树林 5 天）
+  const woodTotal0 = JSON.parse(
+    await evaluate(client, `JSON.stringify(window.__SJY__.debug.pickupVisible('woods'))`),
+  );
+  await evaluate(client, `window.__SJY__.debug.warp(32, 46)`);
+  await sleep(600);
+  await useTool('axe');
+  await sleep(250);
+  const woodBefore = woodTotal0.filter(Boolean).length;
+  for (let i = 0; i < 3; i += 1) {
+    await pressKey(client, ' ', 'Space', 32);
+    await sleep(350);
+  }
+  await sleep(400);
+  const woodCut = JSON.parse(
+    await evaluate(client, `JSON.stringify(window.__SJY__.debug.pickupVisible('woods'))`),
+  );
+  const regrowDays = await evaluate(client, `window.__SJY__.debug.regrowDays('woods')`);
+  for (let day = 1; day <= Number(regrowDays); day += 1) {
+    await evaluate(client, `window.__SJY__.debug.advanceDay()`);
+    await sleep(600);
+  }
+  const woodBack = JSON.parse(
+    await evaluate(client, `JSON.stringify(window.__SJY__.debug.pickupVisible('woods'))`),
+  );
+  check(
+    `砍掉的树 ${regrowDays} 天后自己长回来`,
+    woodBack.filter(Boolean).length > woodCut.filter(Boolean).length,
+    `砍前 ${woodBefore} → 砍完 ${woodCut.filter(Boolean).length} → ${regrowDays} 天后 ${woodBack.filter(Boolean).length}`,
+  );
+
   // ---- 场景 7：清档重开 ----
   console.log('\n[7] 清档重开');
 
@@ -1052,14 +1129,19 @@ async function main() {
   await sleep(600);
   await evaluate(client, `window.__SJY__.debug.tool('sickle')`);
   await sleep(200);
-  const woodsBefore = await evaluate(client, `window.__SJY__.debug.count('produce:mushroom')`);
+  const woodsBefore = JSON.parse(await evaluate(client, `JSON.stringify({ m: window.__SJY__.debug.count('produce:mushroom'), b: window.__SJY__.debug.count('produce:berry') })`));
   await pressKey(client, ' ', 'Space', 32);
   await sleep(500);
-  const woodsAfter = await evaluate(client, `window.__SJY__.debug.count('produce:mushroom')`);
+  const woodsAfter = JSON.parse(await evaluate(client, `JSON.stringify({ m: window.__SJY__.debug.count('produce:mushroom'), b: window.__SJY__.debug.count('produce:berry') })`));
+  // ⚠️ 这里验的是「闸门放开后空格**又有用了**」，不是「一定采到蘑菇」。
+  // 林子里拿镰刀/篮子采到的采集物是**轮换**的（蘑菇与山果交替）——
+  // 站在 (41,55) 那丛菌上按空格，实际给哪一样取决于它在 yield 池里的下标，
+  // 只盯蘑菇会误报。判据取「任何一种采集物变多」。
+  const gained = (woodsAfter.m - woodsBefore.m) + (woodsAfter.b - woodsBefore.b);
   check(
     '菜单关掉后空格重新有效（闸门不是单向的）',
-    woodsAfter > woodsBefore,
-    `关菜单后走到树旁按空格 → 蘑菇 ${woodsBefore} → ${woodsAfter}`,
+    gained > 0,
+    `关菜单后走到菌丛旁按空格 → 蘑菇 ${woodsBefore.m}→${woodsAfter.m}、山果 ${woodsBefore.b}→${woodsAfter.b}`,
   );
 
   // ---- ③ 流速改下拉（2026-10-04）----

@@ -3,7 +3,7 @@ import Phaser from 'phaser';
 import './style.css';
 import { GRID_ORIGIN_Y, RENDER_SCALE, TILE, VIEW_HEIGHT, WORLD_WIDTH } from './config';
 import { currentZoom, legacyOffsetX, setCanvasSize, viewportHeight, viewportWidth } from './layout';
-import { analytics, bus, economy, facility, farm, inventory, time } from './context';
+import { advanceOneDay, analytics, bus, economy, facility, farm, inventory, time } from './context';
 import { SPEED_OPTIONS } from './systems/timeSystem';
 import { FACILITIES, type Facility } from './data/facilities';
 import { BAIT_ID, FISH_ID, ITEM_BY_ID } from './data/items';
@@ -587,6 +587,59 @@ game.events.once(Phaser.Core.Events.READY, () => {
       const f = FACILITIES.find((x) => x.id === id);
       return f ? facility.hitProgress(f, spot) : -1;
     },
+    /**
+     * 某处设施的再生状态（2026-10-08）。
+     *
+     * 「砍掉的树要等几天才长回来」这件事在无头浏览器里也得能被验：
+     * 光看 `remaining` 分不出「今天额度用完了」和「树还没长回来」，
+     * 而这两种状态给玩家的话术与预期完全不同（见 facilitySystem.use）。
+     */
+    facilityRegrow: (id: string) => {
+      const f = FACILITIES.find((x) => x.id === id);
+      if (!f) return null;
+      return {
+        regrowDays: f.regrowDays ?? 1,
+        available: facility.availableSpotIndices(f),
+        regrowing: facility.regrowingSpotIndices(f),
+        wait: facility.regrowingSpotIndices(f).map((i) => facility.spotRegrowIn(f, i)),
+      };
+    },
+    /** 某格杂物的再生剩余天数（null = 没在等再生） */
+    debrisRegrowIn: (col: number, row: number) => farm.debrisRegrowIn(col, row),
+    /** 这一格当前有什么杂物（null = 没有） */
+    debrisAt: (col: number, row: number) => farm.debrisAt(col, row),
+    /** 清掉一格杂物（走系统层。验证「清掉的草会不会长回来」用） */
+    clearDebris: (col: number, row: number) => farm.clearDebris(col, row),
+    /**
+     * 推进一个游戏日（走与「下一天」按钮**同一条**路径：session.advanceOneDay）。
+     *
+     * 为什么要有这个钩子：再生是**按天**发生的，验它至少要推进 5 天。
+     * 而「下一天」按钮收在菜单里（先开菜单 → 再点按钮），点 5 次既慢又脆 ——
+     * 菜单位置一调，测试就静默点到空处。这里直接走同一条编排函数，
+     * 行为与玩家点按钮完全一致（含自动存档）。
+     */
+    advanceDay: () => advanceOneDay(),
+    /** 各点位还要几天才回来（0 = 已回来）。测再生用 */
+    regrowingIn: (id: string) => {
+      const f = FACILITIES.find((x) => x.id === id);
+      if (!f) return [];
+      return facility.regrowingSpotIndices(f).map((i) => ({ spot: i, inDays: facility.spotRegrowIn(f, i) }));
+    },
+    /** 某设施的再生周期（天） */
+    regrowDays: (id: string) => {
+      const f = FACILITIES.find((x) => x.id === id);
+      return f ? (f.regrowDays ?? 1) : -1;
+    },
+    /** 此刻有多少格杂物在等再生 */
+    debrisRegrowing: () => {
+      let n = 0;
+      for (let row = 0; row < farm.height; row += 1) {
+        for (let col = 0; col < farm.width; col += 1) {
+          if (farm.debrisRegrowIn(col, row) !== null) n += 1;
+        }
+      }
+      return n;
+    },
     menuOpen: () => {
       const ui = game.scene.getScene('UIScene') as unknown as { debugMenuOpen: () => boolean };
       return ui.debugMenuOpen();
@@ -602,6 +655,15 @@ game.events.once(Phaser.Core.Events.READY, () => {
     messageAlpha: () => {
       const ui = game.scene.getScene('UIScene') as unknown as { debugMessageAlpha: () => number };
       return ui.debugMessageAlpha();
+    },
+    /**
+     * 提示条当前写着什么。
+     * 「点了没反应」和「被拒绝了」在状态上完全一样，只有这句话能区分 ——
+     * 排查割草/砍树这类动作时，它比任何状态断言都先给出方向。
+     */
+    messageText: () => {
+      const ui = game.scene.getScene('UIScene') as unknown as { debugMessageText: () => string };
+      return ui?.debugMessageText?.() ?? '';
     },
     /** 主动发一条提示（测淡出逻辑时需要一条必定显示的消息做触发源） */
     uiMessage: (text: string, kind: 'info' | 'success' | 'warn') => {

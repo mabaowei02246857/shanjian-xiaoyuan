@@ -57,7 +57,7 @@ import { getStage } from '../systems/cropSystem';
 import { DEBRIS_MATERIAL } from '../systems/farmSystem';
 import { upgrades } from '../session';
 import { PLAYER_SPAWN, playerPos } from '../session';
-import type { CropStage } from '../types/game';
+import type { CropStage, DebrisKind } from '../types/game';
 import type { FarmerParts, ToolKind } from './art';
 import {
   makeBranchTexture,
@@ -1167,7 +1167,12 @@ export class FarmScene extends Phaser.Scene {
         // 免得玩家从牌子进去却得到「凭空少一次」的结果
         const idx = this.nearestSpotIndex(f);
         if (idx === undefined) {
-          if (facility.remaining(f) <= 0) {
+          // 三种「点不到」要说三种话（2026-10-08 起第三种才成为可能）：
+          // 没额度了、手上的东西够不着、**这里的产出物还在长**
+          const soonest = this.shortestRegrowWait(f);
+          if (facility.remaining(f) <= 0 && soonest > 0) {
+            bus.emit('ui:message', { text: `${f.name}被${f.verb}空了 —— 还要 ${soonest} 天才长回`, kind: 'warn' });
+          } else if (facility.remaining(f) <= 0) {
             bus.emit('ui:message', { text: `${f.name}今天已经${f.verb}完了，明天再来`, kind: 'warn' });
           } else {
             bus.emit('ui:message', { text: this.reachHint(f), kind: 'info' });
@@ -1247,6 +1252,23 @@ export class FarmScene extends Phaser.Scene {
         this.syncPickedWithFacility();
         this.renderFacilityState();
       }),
+      // 杂草长回来（2026-10-09）：数据层已经把 kind 写回 farm，
+      // 但**画面上没人补精灵** —— `debris:regrown` 一直没有订阅者，
+      // 于是玩家看到的是「数据里草回来了、画面上还是空的」。
+      // 树那边靠 `time:changed` → syncPickedWithFacility → renderFacilityPickups 重画，
+      // 杂草没有那条路（它不进 facilities）。
+      bus.on('debris:regrown', (p) => {
+        this.drawDebrisAt(
+          p.x,
+          p.y,
+          p.kind,
+          // 种子按格子算：同一格重复补画会长出同一株草，不会「每次都不一样」
+          () => ((p.x * 73856093) ^ (p.y * 19349663) ^ p.day) / 4294967296,
+          makeWeedTextures(this),
+          makeRockTexture(this),
+          makeBranchTexture(this),
+        );
+      }),
       // 换了工具要把牌子上的「需 XX」提示撤掉，否则玩家换了工具还看到它
       bus.on('tool:changed', () => this.renderFacilityLabels()),
     );
@@ -1271,9 +1293,40 @@ export class FarmScene extends Phaser.Scene {
       const wrongTool = f.tool && f.tool !== this.tool;
       const hint = wrongTool && left > 0 ? ` · 需${TOOLS_BY_ID.get(f.tool!)?.name ?? ''}` : '';
 
-      item.text.setText(`${f.name} · ${f.verb}\n今日 ${left}/${f.dailyUses}${hint}`);
+      /**
+       * 「今日 0/6」有两种完全不同的原因，牌子必须说清是哪一种（2026-10-08）：
+       *
+       *   - 今天的额度用完了 → 「明天再来」（第二天确实回满）
+       *   - **这处的点位还没长回来** → 「N 天后长回」（明天来也没有）
+       *
+       * 不说清的话，玩家第二天专程跑来扑空一次，就再也不信牌子上的话了。
+       */
+      const regrowHint = this.regrowHintFor(f, left);
+
+      item.text.setText(`${f.name} · ${f.verb}\n今日 ${left}/${f.dailyUses}${regrowHint || hint}`);
       item.text.setColor(left === 0 ? '#9c8f78' : hint ? '#ffd54f' : '#f4e6c8');
     }
+  }
+
+  /**
+   * 牌子上的「还差几天长回来」。没事在长、或今天还有得做时返回空串。
+   *
+   * 取**最短**的等待天数而不是最长的：玩家想知道的是「最快什么时候有」，
+   * 那个数才决定他明天来不来。最长几天属于细节，写在牌子上只会让人放弃。
+   */
+  private regrowHintFor(f: Facility, left: number): string {
+    if (left > 0) return '';
+    const soonest = this.shortestRegrowWait(f);
+    return soonest > 0 ? ` · ${soonest} 天后长回` : '';
+  }
+
+  /** 这处设施里最快长回来的那个点位还要几天（没人在长则返回 0） */
+  private shortestRegrowWait(f: Facility): number {
+    let soonest = Infinity;
+    for (const i of facility.regrowingSpotIndices(f)) {
+      soonest = Math.min(soonest, facility.spotRegrowIn(f, i));
+    }
+    return Number.isFinite(soonest) ? soonest : 0;
   }
 
   /**
@@ -1290,8 +1343,15 @@ export class FarmScene extends Phaser.Scene {
   private renderFacilityPickups(): void {
     for (const [id, list] of this.facilityPickups) {
       const taken = this.pickedSpots.get(id);
+      // 取并集：**这一帧刚被拿走的**（pickedSpots，见上面时序说明）
+      // ＋ **仍在再生中的**（系统层的真实状态）。
+      // 后者是 2026-10-08 加的：换日不再把所有点位放回来，
+      // 砍掉的树要等满 regrowDays 才重新出现 —— 少读这一半，
+      // 换日时画面会把还没长回来的树又画回林子里。
+      const f = FACILITIES.find((x) => x.id === id);
+      const regrowing = f ? new Set(facility.regrowingSpotIndices(f)) : new Set<number>();
       list.forEach((img, i) => {
-        const gone = taken?.has(i) ?? false;
+        const gone = (taken?.has(i) ?? false) || regrowing.has(i);
         img.setVisible(!gone);
         // 连 alpha / scale 一起复位：finishSpot 的 tween 结束才恢复，
         // 若中途被重绘打断（换日、读档），会留下一棵半透明的树
@@ -1338,7 +1398,8 @@ export class FarmScene extends Phaser.Scene {
     const py = (this.ty + 0.5) * TILE;
     const woods = (f.woodSpots?.length ?? 0) > 0;
     spots.forEach((s, i) => {
-      if (this.pickedSpots.get(f.id)?.has(i)) return; // 已经拿走的不算
+      // 已经拿走、或还在长的，都不算 —— 与画面上「看不见」严格一致
+      if (!facility.isSpotAvailable(f, i)) return;
       // 合并后的树林里树与菌丛混在一起：拿斧头只该「看到」树，
       // 拿镰刀/篮子只该「看到」菌丛 —— 否则空格会去敲最近的那个异类，
       // 然后玩家得到一句「那不是树」，读起来像出 bug 而不像操作规则
@@ -1381,37 +1442,26 @@ export class FarmScene extends Phaser.Scene {
   }
 
   /**
-   * 把各设施的点位记录对齐到真实剩余次数。**只在状态被外部改写时调用**：
+   * 把各设施的点位记录对齐到**系统层的真实状态**。只在状态被外部改写时调用：
    * 场景创建（读档）、换日、清档重开。
+   *
+   * 2026-10-08 改成直接读 `facility.regrowingSpotIndices()`，不再由
+   * 「每日上限 − 剩余次数」反推。两个理由：
+   *
+   *  1. **剩余次数如今还受再生影响**（砍完的树没长回来，今天就是没得砍），
+   *     反推出来的数会把「还在长的点位」也算成「今天已经采掉的」——
+   *     表现为换日之后本该长回来的树仍然不出现。
+   *  2. 真实来源本来就存在。反推是一种间接推断，只在「拿走 = 用掉一次」
+   *     这个假设成立时才对；再生让这个假设不再成立。
    *
    * 为什么**不能**在每次渲染时对齐：`facility:used` 是同步事件，
    * 时序是「FacilitySystem 记完次数 → emit → 场景重绘 → useFacility 才记录点位」。
-   * 中间夹的那次渲染若做对齐，会发现「记录比次数少一个」，
-   * 于是用补位把**玩家刚点的那一颗**挤掉 —— 实测症状正是
-   * 「点第 2 颗果子、灭的是第 1 颗」。
-   *
-   * 补位时找**还没被占用的最小序号**，而不是 add(set.size)：
-   * 记录里可能有空洞（玩家摘的是第 2、0 颗），add(set.size) 会反复撞上
-   * 已存在的序号、size 永远追不上 —— 那是个死循环。
+   * 中间夹的那次渲染若做对齐，会覆盖玩家刚点的那一个（实测症状正是
+   * 「点第 2 颗果子、灭的是第 1 颗」）。
    */
   private syncPickedWithFacility(): void {
     for (const f of FACILITIES) {
-      const used = f.dailyUses - facility.remaining(f);
-      let set = this.pickedSpots.get(f.id);
-      if (!set) {
-        set = new Set<number>();
-        this.pickedSpots.set(f.id, set);
-      }
-      while (set.size < used) {
-        let k = 0;
-        while (set.has(k)) k += 1;
-        set.add(k);
-      }
-      while (set.size > used) {
-        let max = -1;
-        for (const v of set) if (v > max) max = v;
-        set.delete(max);
-      }
+      this.pickedSpots.set(f.id, new Set(facility.regrowingSpotIndices(f)));
     }
   }
 
@@ -2126,36 +2176,60 @@ export class FarmScene extends Phaser.Scene {
         const kind = farm.debrisAt(col, row);
         if (!kind) continue;
 
-        const cx = this.cellX(col);
-        const cy = this.cellY(row);
-
-        if (kind === 'rock') {
-          const rock = this.add.image(cx, cy, rockKey).setDepth(DEPTH_CROP + 1);
-          this.debrisSprites.set(`${col},${row}`, [rock]);
-          continue;
-        }
-        if (kind === 'branch') {
-          const branch = this.add.image(cx, cy, branchKey).setDepth(DEPTH_CROP + 1);
-          this.debrisSprites.set(`${col},${row}`, [branch]);
-          continue;
-        }
-
-        // 一格 1–3 株草，各带随机株型 / 偏移 / 缩放 / 翻转
-        const count = 1 + Math.floor(rnd() * 3);
-        const group: Phaser.GameObjects.Image[] = [];
-        for (let i = 0; i < count; i += 1) {
-          const key = weedKeys[Math.floor(rnd() * weedKeys.length)];
-          group.push(
-            this.add
-              .image(cx + (rnd() - 0.5) * TILE * 0.5, cy + (rnd() - 0.5) * TILE * 0.3, key)
-              .setScale(0.72 + rnd() * 0.4)
-              .setFlipX(rnd() < 0.5)
-              .setDepth(DEPTH_CROP + 1 + i * 0.01),
-          );
-        }
-        this.debrisSprites.set(`${col},${row}`, group);
+        this.drawDebrisAt(col, row, kind, rnd, weedKeys, rockKey, branchKey);
       }
     }
+  }
+
+  /**
+   * 画**一格**的杂物（2026-10-09）。
+   *
+   * 从 `createDebris` 的内层循环里抽出来的 —— 因为它现在有两个调用方：
+   * 建场景时画满一遍，以及 `debris:regrown` 时补画刚长回来的那一格。
+   * 不抽出来的话，「补画」就得复制一份画法，两份迟早会不一致
+   * （复制粘贴的经典后果：改了株型范围，忘了改补画那处）。
+   *
+   * `rnd` 由调用方传入：初始建造用固定种子（保证同一份存档每次读档
+   * 长相一致），补画则用一个按格子算出来的种子 ——
+   * 否则同一天同一格补画两次会长出不同的草，玩家会以为出 bug。
+   */
+  private drawDebrisAt(
+    col: number,
+    row: number,
+    kind: DebrisKind,
+    rnd: () => number,
+    weedKeys: readonly string[],
+    rockKey: string,
+    branchKey: string,
+  ): void {
+    const cx = this.cellX(col);
+    const cy = this.cellY(row);
+
+    if (kind === 'rock') {
+      const rock = this.add.image(cx, cy, rockKey).setDepth(DEPTH_CROP + 1);
+      this.debrisSprites.set(`${col},${row}`, [rock]);
+      return;
+    }
+    if (kind === 'branch') {
+      const branch = this.add.image(cx, cy, branchKey).setDepth(DEPTH_CROP + 1);
+      this.debrisSprites.set(`${col},${row}`, [branch]);
+      return;
+    }
+
+    // 一格 1–3 株草，各带随机株型 / 偏移 / 缩放 / 翻转
+    const count = 1 + Math.floor(rnd() * 3);
+    const group: Phaser.GameObjects.Image[] = [];
+    for (let i = 0; i < count; i += 1) {
+      const key = weedKeys[Math.floor(rnd() * weedKeys.length)];
+      group.push(
+        this.add
+          .image(cx + (rnd() - 0.5) * TILE * 0.5, cy + (rnd() - 0.5) * TILE * 0.3, key)
+          .setScale(0.72 + rnd() * 0.4)
+          .setFlipX(rnd() < 0.5)
+          .setDepth(DEPTH_CROP + 1 + i * 0.01),
+      );
+    }
+    this.debrisSprites.set(`${col},${row}`, group);
   }
 
   private createCursor(): void {

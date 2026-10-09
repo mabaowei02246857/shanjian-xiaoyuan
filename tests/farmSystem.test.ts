@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 
 import { CROPS, CROP_BY_ID } from '../src/data/crops';
 import { produceId, seedId } from '../src/data/items';
+import { DEBRIS_REGROW_DAYS } from '../src/data/regrow';
 import { WILT_AFTER_DRY_DAYS } from '../src/systems/cropSystem';
 import { DEBRIS_MATERIAL } from '../src/systems/farmSystem';
 import { collect, makeWorld } from './helpers';
@@ -394,6 +395,132 @@ describe('杂物（杂草 / 石块）—— 低门槛即时反馈', () => {
     const byKind = (k: string) => (DEBRIS_MATERIAL as Record<string, { itemId: string; qty: number }>)[k];
     expect(byKind('rock').itemId).toBe('material:stone');
     expect(byKind('weed').itemId).toBe('material:fiber');
+  });
+});
+
+/**
+ * 杂物再生（2026-10-08）—— 「砍掉的树木、杂草等要随时间推移继续生长」。
+ *
+ * 这一组守的是那条需求的**边界**，而不只是「会回来」：
+ * 回来得太早等于没清，永远不回来则荒地会被清成一片死地；
+ * 而地里已经种上东西的格子绝不能再长草，否则「开垦」这件事就白做了。
+ */
+describe('杂物再生 —— 清掉的东西随时间自己长回来', () => {
+  /** 找一格指定种类的杂物（石块/枯枝要各自找，别指望第一格就是） */
+  function findDebris(
+    w: ReturnType<typeof makeWorld>,
+    want: string,
+  ): { col: number; row: number } | null {
+    for (let row = 0; row < w.farm.height; row += 1) {
+      for (let col = 0; col < w.farm.width; col += 1) {
+        if (w.farm.debrisAt(col, row) === want) return { col, row };
+      }
+    }
+    return null;
+  }
+
+  it('杂草清掉之后，等到再生周期就长回来', () => {
+    const w = makeWorld();
+    const weed = findDebris(w, 'weed');
+    expect(weed).not.toBeNull();
+    const { col, row } = weed!;
+
+    w.farm.clearDebris(col, row);
+    expect(w.farm.debrisAt(col, row)).toBeNull();
+    // 周期内不该回来
+    expect(w.farm.debrisRegrowIn(col, row)).toBe(DEBRIS_REGROW_DAYS.weed);
+
+    // 差一天时仍然没有
+    for (let i = 0; i < DEBRIS_REGROW_DAYS.weed! - 1; i += 1) w.time.advanceDayManually();
+    expect(w.farm.debrisAt(col, row), '周期没到就长回来 = 玩家白清了').toBeNull();
+
+    // 满周期当天长回来
+    w.time.advanceDayManually();
+    expect(w.farm.debrisAt(col, row)).toBe('weed');
+    expect(w.farm.debrisRegrowIn(col, row)).toBeNull();
+  });
+
+  it('长回来的是**同一种**东西，且会广播 debris:regrown', () => {
+    const w = makeWorld();
+    const branch = findDebris(w, 'branch');
+    expect(branch, '开局应当有枯枝').not.toBeNull();
+    const regrown = collect(w.bus, 'debris:regrown');
+
+    w.farm.clearDebris(branch!.col, branch!.row);
+    for (let i = 0; i < DEBRIS_REGROW_DAYS.branch!; i += 1) w.time.advanceDayManually();
+
+    expect(w.farm.debrisAt(branch!.col, branch!.row)).toBe('branch');
+    expect(regrown).toHaveLength(1);
+    expect(regrown[0].kind).toBe('branch');
+  });
+
+  it('石块不会再长出来 —— 活的东西会再长，死的东西不会', () => {
+    const w = makeWorld();
+    const rock = findDebris(w, 'rock');
+    expect(rock, '开局应当有石块').not.toBeNull();
+
+    w.farm.clearDebris(rock!.col, rock!.row);
+    // 等到远超周期
+    for (let i = 0; i < 30; i += 1) w.time.advanceDayManually();
+
+    expect(w.farm.debrisAt(rock!.col, rock!.row), '石块长回来会让石料变成可以刷的资源').toBeNull();
+    expect(w.farm.debrisRegrowIn(rock!.col, rock!.row)).toBeNull();
+  });
+
+  it('已经开垦（锄过 / 种着东西）的地不再长杂草', () => {
+    const w = makeWorld();
+    const weed = findDebris(w, 'weed');
+    expect(weed).not.toBeNull();
+    const { col, row } = weed!;
+
+    w.farm.clearDebris(col, row);
+    w.inventory.add(SEED, 1);
+    w.farm.act(col, row, { seedItemId: SEED }); // 整地
+
+    for (let i = 0; i < DEBRIS_REGROW_DAYS.weed! + 2; i += 1) w.time.advanceDayManually();
+
+    expect(w.farm.debrisAt(col, row), '地在用着，草不该再占回来').toBeNull();
+  });
+
+  it('荒地会持续回潮：清一片之后又逐格长回来，但不会清一次长两次', () => {
+    const w = makeWorld();
+    const targets: Array<{ col: number; row: number }> = [];
+    for (let row = 0; row < w.farm.height && targets.length < 6; row += 1) {
+      for (let col = 0; col < w.farm.width && targets.length < 6; col += 1) {
+        if (w.farm.debrisAt(col, row) === 'weed') targets.push({ col, row });
+      }
+    }
+    expect(targets.length).toBe(6);
+    for (const t of targets) w.farm.clearDebris(t.col, t.row);
+
+    for (let i = 0; i < DEBRIS_REGROW_DAYS.weed!; i += 1) w.time.advanceDayManually();
+    for (const t of targets) expect(w.farm.debrisAt(t.col, t.row)).toBe('weed');
+
+    // 再切几次日：不该叠加出第二层，也不该把已长回来的又消掉
+    const regrownAgain = w.farm.refreshDebrisRegrowth();
+    expect(regrownAgain).toBe(0);
+    for (const t of targets) expect(w.farm.debrisAt(t.col, t.row)).toBe('weed');
+  });
+
+  it('等再生的格子随存档往返：读档后剩下的等待天数不变', () => {
+    const w = makeWorld();
+    const weed = findDebris(w, 'weed');
+    expect(weed).not.toBeNull();
+
+    w.farm.clearDebris(weed!.col, weed!.row);
+    w.time.advanceDayManually(); // 已经等了 1 天
+
+    const other = makeWorld();
+    other.farm.load(w.farm.toJSON());
+    // 存的是「哪天被清掉的」，所以读档后剩余天数必须一致 —— 存倒计时就会漂
+    other.time.setDay(w.time.currentDay);
+
+    expect(other.farm.debrisAt(weed!.col, weed!.row)).toBeNull();
+    expect(other.farm.debrisRegrowIn(weed!.col, weed!.row)).toBe(DEBRIS_REGROW_DAYS.weed! - 1);
+
+    // 再等满剩余的天数，它应当长回来
+    for (let i = 0; i < DEBRIS_REGROW_DAYS.weed! - 1; i += 1) other.time.advanceDayManually();
+    expect(other.farm.debrisAt(weed!.col, weed!.row)).toBe('weed');
   });
 });
 

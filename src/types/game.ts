@@ -26,7 +26,7 @@ export type CropStage = 'seed' | 'sprout' | 'growing' | 'mature' | 'wilted';
  */
 export type PlotLifecycle = 'wild' | 'tilled' | 'growing' | 'harvestable' | 'wilted';
 
-/** 五种地块状态的中文名，供界面与拒绝原因复用，避免文案分散 */
+/** 五种地块状态的中文名，供界面与拒绝文案复用，避免文案分散 */
 export const PLOT_LIFECYCLE_LABEL: Record<PlotLifecycle, string> = {
   wild: '荒地',
   tilled: '已整地',
@@ -63,3 +63,12 @@ export interface PlotState {
 export function createEmptyPlot(): PlotState {
   return { tilled: false, cropId: null, plantedDay: null, wateredDays: [] };
 }
+
+/**
+ * 地块上的杂物种类。
+ *
+ * 放在这里（跨层的 types/）而不是 farmSystem 里，是为了让 data/regrow.ts 的
+ * **再生周期表**能引用它而不用反向去 import 系统层。
+ * `farmSystem` 仍把它重新导出，历史引用（saveSystem、FarmScene）一行都不用改。
+ */
+export type DebrisKind = 'weed' | 'rock' | 'branch';

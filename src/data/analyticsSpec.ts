@@ -69,6 +69,9 @@ export const EVENT_SPECS: Readonly<Record<string, EventSpec>> = {
   'selection:changed': { label: '改选种子', category: 'state' },
   'tool:changed': { label: '改选农具', category: 'state' },
   'money:changed': { label: '货币变化', category: 'state' },
+  // 世界自己发生的事（不是玩家做的）：荒地回潮。与「清杂物」分开统计，
+  // 否则会把自动长回来的草算进玩家的劳作量里
+  'debris:regrown': { label: '杂物再生', category: 'state' },
   'relation:stageChanged': { label: '关系阶段提升', category: 'state' },
   'fishing:splash': { label: '鱼线入水', category: 'state' },
   'fishing:bite': { label: '咬钩', category: 'state' },

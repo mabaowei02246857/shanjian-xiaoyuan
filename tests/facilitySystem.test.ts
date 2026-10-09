@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 
 import { FACILITIES, facilityById } from '../src/data/facilities';
 import { BAIT_ID, FISH_ID, MATERIAL_IDS, WILD_IDS, produceId } from '../src/data/items';
+import { SaveSystem } from '../src/systems/saveSystem';
 import { TOOLS_BY_ID, toolHotkey, type ToolId } from '../src/data/tools';
 import { makeWorld } from './helpers';
 
@@ -348,20 +349,58 @@ describe('树林（2026-10-04 合并林间与树林）：拿什么工具决定�
     expect(tooClose, `${tooClose} 对树紧挨着（隔 1 格），走不过去`).toBe(0);
   });
 
-  it('砍树给木料、每天 6 次够修水车但不能一次砍完整片林子', () => {
+  it('每处设施都显式写了 regrowDays（不写就退回 1 天 = 换日就满，等于没机制）', () => {
+    // 🔴 判据是「显式写了」，不是「值对不对」
+    //
+    // 2026-10-09 排查「砍掉的树怎么不长了」时发现：机制早就写好了
+    // （FacilitySystem.regrowPeriod / isSpotAvailable / regrowingSpotIndices 全在），
+    // **但 facilities.ts 里一个 regrowDays 都没配** —— 全走默认值 1，
+    // 于是「今天砍了 6 棵、明天睡一觉又是满的」读起来像刷新而不是再生。
+    //
+    // 这个断言防的是「又有人加了新设施但忘了配周期」：
+    // 那处设施会静默退化成次日回满，而且**所有测试都照样通过**。
+    for (const f of FACILITIES) {
+      expect(f.regrowDays, `设施「${f.name}」没写 regrowDays → 会退化成换日就满`).toBeDefined();
+    }
+  });
+
+  it('树林 5 天再长回来（砍出的空地要能观察得到）', () => {
+    const w = makeWorld();
+    const woods = f('woods');
+    w.facility.hit(woods, TREE, 'axe');
+    w.facility.hit(woods, TREE, 'axe');
+    w.facility.hit(woods, TREE, 'axe');
+    expect(w.facility.isSpotAvailable(woods, TREE)).toBe(false);
+
+    // 第 4 天还没回来 —— 周期太短的话「砍出的空地」这个反馈就没了
+    for (let d = 0; d < 4; d += 1) w.time.advanceDay();
+    expect(w.facility.isSpotAvailable(woods, TREE)).toBe(false);
+    expect(w.facility.spotRegrowIn(woods, TREE)).toBe(1);
+
+    // 第 5 天回来
+    w.time.advanceDay();
+    expect(w.facility.isSpotAvailable(woods, TREE)).toBe(true);
+    // 回来之后进度也清干净了（不是砍到一半就回来了）
+    expect(w.facility.hitProgress(woods, TREE)).toBe(0);
+  });
+
+  it('砍树给木料、一天的量够修水车前进一步，但砍不完整片林子', () => {
     const w = makeWorld();
     const woods = f('woods');
     const before = w.inventory.countOf(MATERIAL_IDS.wood);
+    const trees = woods.woodSpots!;
+    // 砍**每一棵不同的树**（2026-10-08 起同一棵砍倒就是砍倒了）
     for (let k = 0; k < woods.dailyUses; k += 1) {
-      w.facility.hit(woods, TREE, 'axe');
-      w.facility.hit(woods, TREE, 'axe');
-      w.facility.hit(woods, TREE, 'axe');
+      w.facility.hit(woods, trees[k], 'axe');
+      w.facility.hit(woods, trees[k], 'axe');
+      w.facility.hit(woods, trees[k], 'axe');
     }
     const gained = w.inventory.countOf(MATERIAL_IDS.wood) - before;
-    // 每天 6 棵 × 4 份 = 24 份 > 修水车要的 20 份，
-    // 两天内能完成，但一天砍不完整片（28 棵）
+    // 5 斧落在树上（每棵 4 份 = 20 份）+ 第 6 斧轮到菌丛 → 约 20 份木料。
+    // 修水车要 20 份，所以「认真砍一天」刚好够 —— 但不能一次砍完整片林子，
+    // 否则限次设计就没有意义了
     expect(gained).toBeGreaterThanOrEqual(20);
-    expect(woods.dailyUses).toBeLessThan(woods.visual!.spots.length);
+    expect(woods.dailyUses).toBeLessThan(trees.length);
   });
 
   it('树要 3 下、菌丛 1 下 —— 次数按点位类型定，不是整处一个值', () => {
@@ -370,19 +409,20 @@ describe('树林（2026-10-04 合并林间与树林）：拿什么工具决定�
     expect(w.facility.hitsNeeded(woods(), MUSH)).toBe(1);
   });
 
-  it('木料是修水车（20 份）的主来源：一天 5 次里 2 次给 4 份 = 8 份', () => {
+  it('木料是修水车（20 份）的主来源：一天的额度攒起来够得着终局目标', () => {
     const w = makeWorld();
     const before = w.inventory.countOf(MATERIAL_IDS.wood);
-    // 拿斧头采满一整天
+    const trees = woods().woodSpots!;
+    // 拿斧头采满一整天（砍不同的树）
     for (let k = 0; k < woods().dailyUses; k += 1) {
-      w.facility.hit(woods(), TREE, 'axe');
-      w.facility.hit(woods(), TREE, 'axe');
-      w.facility.hit(woods(), TREE, 'axe');
+      w.facility.hit(woods(), trees[k], 'axe');
+      w.facility.hit(woods(), trees[k], 'axe');
+      w.facility.hit(woods(), trees[k], 'axe');
     }
     const gained = w.inventory.countOf(MATERIAL_IDS.wood) - before;
     expect(gained).toBeGreaterThan(0);
-    // 攒三天够 20 份 —— 平衡守住这条，别让终局目标变得够不到
-    expect(gained * 3).toBeGreaterThanOrEqual(20);
+    // 一天就够 20 份 —— 平衡守住这条，别让终局目标变得够不到
+    expect(gained).toBeGreaterThanOrEqual(20);
   });
 });
 
@@ -469,6 +509,154 @@ describe('敲击累积（2026-10-04）——「点一下按钮」与「砍树」
     expect(w2.facility.hitProgress(woods(), TREE)).toBe(2);
   });
 });
+describe('点位再生（2026-10-08）—— 砍掉的树按周期长回来，不再换日凭空回满', () => {
+  const woods = () => f('woods');
+  const orchard = () => f('orchard');
+  const TREE = 0;
+  const TREE2 = 1;
+
+  /** 砍倒一棵树（敲满 3 下） */
+  function fell(w: ReturnType<typeof makeWorld>, spot: number): void {
+    w.facility.hit(woods(), spot, 'axe');
+    w.facility.hit(woods(), spot, 'axe');
+    w.facility.hit(woods(), spot, 'axe');
+  }
+
+  it('砍倒的树当天不再有，**第二天也不会**原样回来', () => {
+    const w = makeWorld();
+    fell(w, TREE);
+    expect(w.facility.isSpotAvailable(woods(), TREE)).toBe(false);
+    expect(w.facility.spotRegrowIn(woods(), TREE)).toBe(woods().regrowDays);
+
+    w.time.advanceDayManually();
+    // 这条就是本次改动要修的东西：旧实现换日把计数清零，树睡一觉就原样回来
+    expect(w.facility.isSpotAvailable(woods(), TREE), '砍掉的树不该隔夜就长回来').toBe(false);
+    expect(w.facility.spotRegrowIn(woods(), TREE)).toBe(woods().regrowDays! - 1);
+  });
+
+  it('满周期之后长回来，可以重新砍', () => {
+    const w = makeWorld();
+    fell(w, TREE);
+    for (let i = 0; i < woods().regrowDays!; i += 1) w.time.advanceDayManually();
+
+    expect(w.facility.isSpotAvailable(woods(), TREE)).toBe(true);
+    expect(w.facility.spotRegrowIn(woods(), TREE)).toBe(0);
+
+    const before = w.inventory.countOf(MATERIAL_IDS.wood);
+    fell(w, TREE);
+    expect(w.inventory.countOf(MATERIAL_IDS.wood), '长回来的树应当能再砍').toBeGreaterThan(before);
+  });
+
+  it('再生是按**点位**各算各的：砍倒的没回来，旁边那棵照样能砍', () => {
+    const w = makeWorld();
+    fell(w, TREE);
+    expect(w.facility.isSpotAvailable(woods(), TREE)).toBe(false);
+    expect(w.facility.isSpotAvailable(woods(), TREE2), '一棵被砍不影响另一棵').toBe(true);
+    expect(w.facility.availableSpotIndices(woods())).not.toContain(TREE);
+    expect(w.facility.availableSpotIndices(woods())).toContain(TREE2);
+  });
+
+  it('砍完的树还在原地就拒绝再砍（同一棵树不能被连砍 6 遍）', () => {
+    const w = makeWorld();
+    fell(w, TREE);
+    const before = w.inventory.countOf(MATERIAL_IDS.wood);
+
+    // 对着已经砍倒的位置再砍三下
+    w.facility.hit(woods(), TREE, 'axe');
+    w.facility.hit(woods(), TREE, 'axe');
+    const again = w.facility.hit(woods(), TREE, 'axe');
+
+    expect(again.ok).toBe(false);
+    expect(again.reason).toBe('regrowing');
+    expect(again.message, '要说清还差几天，否则玩家只会在原地反复点').toContain('天');
+    expect(w.inventory.countOf(MATERIAL_IDS.wood)).toBe(before);
+  });
+
+  it('砍光一片林子之后，第二天牌子会诚实写「还剩 0」而不是凭空冒出新的', () => {
+    const w = makeWorld();
+    const trees = woods().woodSpots!;
+    // 今天的额度是 6 次，全砍在 6 棵不同的树上
+    for (let k = 0; k < woods().dailyUses; k += 1) fell(w, trees[k]);
+    expect(w.facility.remaining(woods())).toBe(0);
+
+    w.time.advanceDayManually();
+    // 额度回满（6），但场上一棵都没长回来 → 真正还能做的仍是 0
+    expect(w.facility.availableSpotIndices(woods())).toHaveLength(
+      woods().visual!.spots.length - woods().dailyUses,
+    );
+
+    // 等到最长的那批长回来
+    for (let i = 1; i < woods().regrowDays!; i += 1) w.time.advanceDayManually();
+    expect(w.facility.availableSpotIndices(woods())).toHaveLength(woods().visual!.spots.length);
+    expect(w.facility.remaining(woods())).toBe(woods().dailyUses);
+  });
+
+  it('每处设施的再生周期都在数据里声明了，且树比菌、果慢', () => {
+    for (const fac of FACILITIES) {
+      if (!fac.visual) continue;
+      // 不写 = 1 天（次日回满）也允许，但必须是正数天数
+      expect(fac.regrowDays ?? 1).toBeGreaterThanOrEqual(1);
+    }
+    // 树最慢：把林子砍秃是有代价的
+    expect(woods().regrowDays!).toBeGreaterThan(orchard().regrowDays!);
+    expect(orchard().regrowDays!).toBeGreaterThan(1);
+  });
+
+  it('时长与再生状态一起存档往返（刷新页面不该让树提前长回来）', () => {
+    const w = makeWorld();
+    fell(w, TREE);
+    const saved = JSON.parse(JSON.stringify(w.facility.toJSON()));
+
+    const other = makeWorld();
+    other.time.setDay(w.time.currentDay);
+    other.facility.load(saved, w.time.currentDay);
+
+    expect(other.facility.isSpotAvailable(woods(), TREE)).toBe(false);
+    expect(other.facility.spotRegrowIn(woods(), TREE)).toBe(woods().regrowDays);
+  });
+
+  it('清档重开把再生表一起清掉（新局不该凭空少几棵树）', () => {
+    const w = makeWorld();
+    fell(w, TREE);
+    w.facility.reset(w.time.currentDay);
+    expect(w.facility.isSpotAvailable(woods(), TREE)).toBe(true);
+    expect(w.facility.availableSpotIndices(woods())).toHaveLength(woods().visual!.spots.length);
+  });
+
+  it('点位还在长时，用设施会说清「还要几天」，而不是骗人说「明天再来」', () => {
+    const w = makeWorld();
+    const o = orchard();
+    // 果园 3 个点位、3 次额度：当天摘满 = 额度用完 + 点位全在长
+    for (let i = 0; i < o.visual!.spots.length; i += 1) {
+      const r = w.facility.hit(o, i, 'basket');
+      expect(r.ok).toBe(true);
+    }
+
+    // 次日：额度回满（3），但果子要 3 天才重新挂上 → 真正可做的仍是 0
+    w.time.advanceDayManually();
+    expect(w.facility.remaining(o), '额度回满不代表有得采').toBe(0);
+    expect(w.facility.availableSpotIndices(o)).toHaveLength(0);
+
+    const r = w.facility.use(o, 'basket');
+    expect(r.ok).toBe(false);
+    // 🔴 这一条就是本次改动最要紧的话术差别：
+    // 额度其实已经回满了，所以「今天已经采完了，明天再来」是句假话 ——
+    // 玩家第二天专程跑来会扑空，然后就不再相信牌子上的数字
+    expect(r.reason).toBe('regrowing');
+    expect(r.message).toContain('天');
+  });
+
+  it('鸡舍保持「隔夜回满」：鸡天天下蛋，这是常识不是刷资源', () => {
+    const w = makeWorld();
+    const coop = f('coop');
+    expect(coop.regrowDays).toBe(1);
+    w.facility.hit(coop, 0, 'basket');
+    w.facility.hit(coop, 1, 'basket');
+    w.time.advanceDayManually();
+    expect(w.facility.availableSpotIndices(coop)).toHaveLength(2);
+  });
+});
+
 describe('按位置找设施', () => {
   it('站在设施判定半径内能找到它', () => {
     const w = makeWorld();
@@ -502,5 +690,101 @@ describe('存档往返', () => {
     const saved = { day: 1, used: { coop: 2 } };
     w.facility.load(saved, 5);
     expect(w.facility.remaining(f('coop'))).toBe(2);
+  });
+});
+
+/**
+ * 2026-10-08 补的一组：走**完整**的存档往返
+ * （`SaveSystem.save()` → `validateSave()` 筛选 → `SaveSystem.load()`）。
+ *
+ * 为什么必须走这一整条：原来「砍到一半的进度要存进档」那个用例只查了 `remaining`，
+ * 于是一个真 bug 被漏了过去 —— `FacilitySystem.toJSON()` 一直存着 `hits`
+ * （砍到一半的树），但 `saveSystem.validateSave()` 没有把它带出来，
+ * 校验时被默默丢掉。症状是「砍了 2 下、刷新页面又从第 1 下开始砍」，
+ * 而测试全绿：当时的断言只验了次数，次数确实是存下来的那一半。
+ *
+ * 两处一起补：字段带出去（saveSystem）+ 断言验**进度本身**（这里）。
+ */
+describe('真实存档往返 —— 跨过 validateSave 那一道', () => {
+  /**
+   * 造一个「刷新后的新世界」。
+   *
+   * ⚠️ 必须**共用同一份存储**：`makeWorld()` 每次都给一份全新的内存 store，
+   * 直接 `makeWorld()` 再 `load()` 永远读到 null（这不是存档坏了，是换了浏览器）。
+   */
+  function revived(w: ReturnType<typeof makeWorld>) {
+    const w2 = makeWorld();
+    return { ...w2, save: new SaveSystem(w.bus, w.store), store: w.store };
+  }
+
+  function snapshot(w: ReturnType<typeof makeWorld>) {
+    return {
+      day: w.time.currentDay,
+      money: w.economy.money,
+      inventory: w.inventory.toJSON(),
+      relations: w.relation.toJSON(),
+      farm: w.farm.toJSON(),
+      facility: w.facility.toJSON(),
+    };
+  }
+
+  it('砍到一半的进度真的能读回来（不只是次数对得上）', () => {
+    const w = makeWorld();
+    const tree = f('woods').woodSpots![0];
+    w.facility.hit(f('woods'), tree, 'axe');
+    w.facility.hit(f('woods'), tree, 'axe');
+    expect(w.facility.hitProgress(f('woods'), tree)).toBe(2);
+    expect(w.save.save(snapshot(w))).toBe(true);
+
+    const w2 = revived(w);
+    const data = w2.save.load();
+    expect(data).not.toBeNull();
+    w2.facility.load(data!.facility, w.time.currentDay);
+
+    expect(w2.facility.hitProgress(f('woods'), tree), '刷新页面不该白砍两下').toBe(2);
+  });
+
+  it('再生状态也能走完整往返（读档后树不会提前长回来）', () => {
+    const w = makeWorld();
+    const tree = f('woods').woodSpots![0];
+    for (let i = 0; i < 3; i += 1) w.facility.hit(f('woods'), tree, 'axe');
+    expect(w.save.save(snapshot(w))).toBe(true);
+
+    const w2 = revived(w);
+    const data = w2.save.load();
+    expect(data).not.toBeNull();
+    w2.facility.load(data!.facility, w.time.currentDay);
+
+    expect(w2.facility.isSpotAvailable(f('woods'), tree)).toBe(false);
+    expect(w2.facility.spotRegrowIn(f('woods'), tree)).toBe(f('woods').regrowDays);
+  });
+
+  it('等再生的杂物也走完整往返：读档后剩余天数不漂', () => {
+    const w = makeWorld();
+    let target: { col: number; row: number } | null = null;
+    for (let row = 0; row < w.farm.height && !target; row += 1) {
+      for (let col = 0; col < w.farm.width; col += 1) {
+        if (w.farm.debrisAt(col, row) === 'weed') {
+          target = { col, row };
+          break;
+        }
+      }
+    }
+    expect(target).not.toBeNull();
+    w.farm.clearDebris(target!.col, target!.row);
+    w.time.advanceDayManually(); // 已经等了 1 天
+    expect(w.save.save(snapshot(w))).toBe(true);
+
+    const w2 = revived(w);
+    const data = w2.save.load();
+    expect(data).not.toBeNull();
+    w2.time.setDay(data!.day);
+    w2.farm.load(data!.farm);
+
+    expect(w2.farm.debrisAt(target!.col, target!.row)).toBeNull();
+    expect(
+      w2.farm.debrisRegrowIn(target!.col, target!.row),
+      '存的是「哪天被清掉的」，所以读档后剩余天数必须一致',
+    ).toBe(3 - 1);
   });
 });
