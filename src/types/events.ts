@@ -113,6 +113,16 @@ export interface GameEventMap {
   'save:written': { day: number; at: number };
   'save:loaded': { day: number };
   'save:cleared': Record<string, never>;
+
+  /**
+   * 进入了一个平行时空（启动选槽 / 切时空 / 新建时空后广播）。
+   *
+   * 语义同 `game:restarted`：世界数据已经换成另一份，场景必须整体重绘
+   * （地块、杂物、角色位置、节气色）。区别在于 `game:restarted` 是旧版
+   * 「清档归零」的事件，切平行时空并不是把世界清空，而是换到另一份进度，
+   * 因此单独发一条，避免界面把「切时空」误读成「这局玩坏了重来」。
+   */
+  'slot:entered': { slotId: string; day: number };
   /**
    * 一局游戏被重置（清档重开）。
    *

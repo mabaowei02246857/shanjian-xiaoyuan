@@ -54,8 +54,11 @@ export const MENU_ROW_CENTER_X = MENU_PANEL_X + MENU_PANEL_W / 2;
  *
  * 2026-10-02：顶栏精简为「只留季节与钱」，流速 / 音量 / 制造 / 说明
  * 的入口全部落到这里；日期与待播种子也挪进头部。
+ *
+ * 2026-10-09：原来的「restart（清档重开）」改为「slots（时空管理）」——
+ * 不再删档重来，而是多平行时空存档：在这里切换 / 新建 / 删除时空。
  */
-export const MENU_ROWS = ['day', 'shop', 'craft', 'help', 'volume', 'speed', 'restart'] as const;
+export const MENU_ROWS = ['day', 'shop', 'craft', 'help', 'volume', 'speed', 'slots'] as const;
 export type MenuRowId = (typeof MENU_ROWS)[number];
 
 /** 供测试读取的一份纯数据快照（960 基准；点击时另加 modalShift()） */
@@ -73,6 +76,6 @@ export function menuLayout() {
     helpButtonY: y('help'),
     volumeButtonY: y('volume'),
     speedButtonY: y('speed'),
-    restartButtonY: y('restart'),
+    slotsButtonY: y('slots'),
   };
 }

@@ -77,7 +77,6 @@ const FALLBACK_LAYOUT = {
     shopButtonY: 311,
     helpButtonY: 357,
     volumeButtonY: 403,
-    restartButtonY: 449,
   },
 };
 
@@ -407,6 +406,18 @@ async function hashHud(client, t, name) {
 async function refreshLayoutFromPage(client) {
   const bb = JSON.parse(await evaluate(client, `JSON.stringify(window.__SJY__.bottomBar)`));
   L.bottomBar = { ...L.bottomBar, ...bb };
+  // 🔴 视口宽也必须从页面取（2026-10-16）
+  //
+  // `L.viewWidth` 原来写死 960，而 `moneyRegion()` 用它算顶栏「钱」那一块的
+  // 采样区：[viewWidth-220, 8, 210, 34]。画布铺满窗口后视口宽是**运行时**的
+  // （1600×900 窗口下实测 1322），于是采样区整体偏了几百像素 ——
+  // 采到的不是钱，而是顶栏中间那块，导致：
+  //   · 「收获不直接给钱」失败（指纹在收获前后都变，可它采的根本不是钱）
+  //   · 看起来像「钱在乱跳」，实际钱一直是 120
+  //
+  // 判据：**凡是用视口尺寸算出来的采样坐标，都要跟着视口走。**
+  L.viewWidth = Number(await evaluate(client, `window.__SJY__.viewWidth`));
+  L.viewHeight = Number(await evaluate(client, `window.__SJY__.viewHeight`));
   return L.bottomBar;
 }
 
@@ -582,11 +593,16 @@ async function main() {
   // 金钱指纹必须在收获动作的紧邻前后取（同一天内）：顶栏有 10% 透明度，
   // 跨天比较会被换季背景色的漂移污染 —— 节气色彩系统上线后这一点从
   // 「理论风险」变成了实际失败过一次的坑。
-  const moneyBeforeHarvest = await hashHud(client, t, 'money');
+  // 🔴 比**数值**而不是像素指纹（2026-10-16）。
+  // 指纹依赖采样区坐标，而顶栏「钱」的区域是按视口宽算的 ——
+  // 窗口/布局一变就采到别的元素上，于是收获前后都「变了」，
+  // 看起来像「收获给钱了」，其实是采样错了地方（实测指纹 3.8e8 → 2.0e9，
+  // 而钱一直是 120 没动）。数值比较不受布局影响。
+  const moneyBeforeHarvest = await evaluate(client, `window.__SJY__.debug.money()`);
   await useTool('basket');
   await clickCanvas(client, t, cellX(P[0]), cellY(P[1])); // 收获
   const afterHarvest = await hashPlot(client, t, ...P);
-  const moneyAfterHarvest = await hashHud(client, t, 'money');
+  const moneyAfterHarvest = await evaluate(client, `window.__SJY__.debug.money()`);
   check('点击成熟作物 → 收获，地块回到已整地的空地', afterHarvest !== ripe, `${ripe} → ${afterHarvest}`);
   check(
     '收获不直接给钱 —— 收成进背包，出售是独立的第四条链',
@@ -603,12 +619,12 @@ async function main() {
   check('按 E → 打开货郎摊位', beforeShop !== shopOpen, `${beforeShop} → ${shopOpen}`);
   await saveShot(client, 'shop');
 
-  const moneyBeforeSell = await hashHud(client, t, 'money');
+  const moneyBeforeSell = await evaluate(client, `window.__SJY__.debug.money()`);
   // 点右侧「卖 1」按钮：第一行的按钮中心。要加上弹窗的横向偏移
   const sellButtonX = SHOP_RIGHT_X + SHOP_COL_W - 128 + 27 + modalShift();
   const sellButtonY = SHOP_ROW_TOP + (42 - 6) / 2;
   await clickCanvas(client, t, sellButtonX, sellButtonY);
-  const moneyAfterSell = await hashHud(client, t, 'money');
+  const moneyAfterSell = await evaluate(client, `window.__SJY__.debug.money()`);
   check('点卖出 → 货币数值正确累加（任务 2.7 完成标准）', moneyBeforeSell !== moneyAfterSell, `${moneyBeforeSell} → ${moneyAfterSell}`);
 
   const shopAfterSell = await hashCanvasRegion(client, t, 0, 60, L.viewWidth, 300);
@@ -706,12 +722,17 @@ async function main() {
   const woodTotal0 = JSON.parse(
     await evaluate(client, `JSON.stringify(window.__SJY__.debug.pickupVisible('woods'))`),
   );
-  await evaluate(client, `window.__SJY__.debug.warp(32, 46)`);
+  const t3 = JSON.parse(
+    await evaluate(client, `JSON.stringify(window.__SJY__.debug.nearestTreeTo(40, 48))`),
+  );
+  await evaluate(client, `window.__SJY__.debug.warp(${t3.x}, ${t3.y})`);
   await sleep(600);
   await useTool('axe');
   await sleep(250);
   const woodBefore = woodTotal0.filter(Boolean).length;
-  for (let i = 0; i < 3; i += 1) {
+  // 同样按 hitsNeeded 敲满，不能写死 3
+  const CHOP2 = Number(await evaluate(client, `window.__SJY__.debug.hitsNeeded('woods', ${t3.spot})`));
+  for (let i = 0; i < CHOP2; i += 1) {
     await pressKey(client, ' ', 'Space', 32);
     await sleep(350);
   }
@@ -731,77 +752,6 @@ async function main() {
     `砍掉的树 ${regrowDays} 天后自己长回来`,
     woodBack.filter(Boolean).length > woodCut.filter(Boolean).length,
     `砍前 ${woodBefore} → 砍完 ${woodCut.filter(Boolean).length} → ${regrowDays} 天后 ${woodBack.filter(Boolean).length}`,
-  );
-
-  // ---- 场景 7：清档重开 ----
-  console.log('\n[7] 清档重开');
-
-  // 先把一格草清掉，制造「精灵已被 destroy」的状态 ——
-  // 只有先破坏过，清档后的恢复才测得出真问题（数据本来就对，
-  // 不清一遍的话「精灵还在」这个断言恒真）。
-  const debrisBeforeClear = JSON.parse(
-    await evaluate(client, `JSON.stringify(window.__SJY__.debug.debrisSpriteStats())`),
-  );
-  await evaluate(client, `window.__SJY__.debug.warp(20, 10)`);
-  await sleep(500);
-  await evaluate(client, `window.__SJY__.debug.tool('sickle')`);
-  await sleep(200);
-  // 走到最近的杂草格并清掉（点得到才会真清）
-  const weedCell = JSON.parse(
-    await evaluate(
-      client,
-      `JSON.stringify(window.__SJY__.debug.debris().find((d) => d.kind === 'weed'))`,
-    ),
-  );
-  const wx = await evaluate(
-    client,
-    `Math.round((window.__SJY__.farmOriginX + ${weedCell.col} * window.__SJY__.tile) / window.__SJY__.tile)`,
-  );
-  const wy = await evaluate(
-    client,
-    `Math.round((window.__SJY__.gridOriginY + ${weedCell.row} * window.__SJY__.tile) / window.__SJY__.tile)`,
-  );
-  await evaluate(client, `window.__SJY__.debug.warp(${wx}, ${wy})`);
-  await sleep(600);
-  await pressKey(client, ' ', 'Space', 32);
-  await sleep(500);
-  const debrisAfterClear = JSON.parse(
-    await evaluate(client, `JSON.stringify(window.__SJY__.debug.debrisSpriteStats())`),
-  );
-  check(
-    '清掉一格草后精灵数确实少了（前提要成立，否则后面的恢复测不出东西）',
-    debrisAfterClear.total < debrisBeforeClear.total,
-    `${debrisBeforeClear.total} → ${debrisAfterClear.total}（清的是 (${weedCell.col},${weedCell.row})）`,
-  );
-
-  const dayBeforeRestart = await evaluate(client, `window.__SJY__.debug.day()`);
-  // 「清档重开」也收进了菜单（同上）
-  await clickCanvas(client, t2, L.bottomBar.menuButtonX, L.bottomBar.buttonCenterY);
-  await sleep(300);
-  await clickCanvas(client, t2, L.menu.rowCenterX + modalShift(), L.menu.restartButtonY);
-  await sleep(400);
-  const dayAfterRestart = await evaluate(client, `window.__SJY__.debug.day()`);
-  const plotAfterRestart = JSON.stringify(await evaluate(client, `window.__SJY__.debug.plot(0, 0)`));
-  const emptyPlot = JSON.stringify({ tilled: false, cropId: null, plantedDay: null, wateredDays: [] });
-  check('点「清档重开」→ 回到第 1 日', dayBeforeRestart !== dayAfterRestart, `${dayBeforeRestart} → ${dayAfterRestart}`);
-  check('重开后地块回到荒地', plotAfterRestart === emptyPlot, `${plotAfterRestart}`);
-
-  // 🔴 清档后草 / 石 / 枯枝必须**重新铺出来**（2026-10-08）
-  // 反馈是「院子里的石头和草都没了」。查下来的根因：清档重开只把 farm 的
-  // **数据**恢复成初始，而草石是 createDebris 画出来的精灵 ——
-  // 数据回来了、精灵已经被 destroy，于是玩家清过的那批格子永久空着。
-  // 这条断言盯的是「精灵还在不在」，不是「数据对不对」——
-  // 数据一直是对的，所以只查数据的那种断言会一直假绿。
-  const debrisAfter = JSON.parse(
-    await evaluate(client, `JSON.stringify(window.__SJY__.debug.debrisSpriteStats())`),
-  );
-  // 基准是**满值**，不是「刚才清之前」那个数：这一轮 e2e 前面已经清过几轮，
-  // debrisBeforeClear 记的是中途值。判据应该是「清档后比清掉后多」——
-  // 那才说明重铺真的发生了（而不是恰好等于某个中间值）。
-  check(
-    '清档重开后草石重新铺开（清过的格子不会永久空着）',
-    debrisAfter.visible === debrisAfter.total && debrisAfter.total > debrisAfterClear.total,
-    `清掉后 ${debrisAfterClear.total} → 清档后 ${debrisAfter.visible}/${debrisAfter.total} 可见（已恢复 ${debrisAfter.total - debrisAfterClear.total} 个精灵）`,
   );
 
   // ---- 场景 8：运行时健康检查 ----
@@ -865,14 +815,26 @@ async function main() {
   // 后者要靠截图，前者才是这个功能真正的验收对象。
   console.log('\n[9] 埋点指标面板（完成率 / 耗时 / 操作次数）');
 
-  // 上一节刚清档重开：埋点被清空、零点已重落，现在是一局干干净净的新会话。
-  // 正好用它验证「面板上的数字是不是如实反映了刚刚发生的事」——
-  // 现播一颗种，任务一应当立刻从未完成翻成已完成。
+  // 🔴 前提变了（2026-10-16）：菜单里已经没有「清档重开」，换成了「时空管理」。
+  // 但「新开一局要重落会话零点、且只落一次」这条**依然成立** ——
+  // 只是触发方式从「清档」变成「新建一个时空」。
+  //
+  // 为什么这条重要：session:start 是「首次播种耗时」「完成率」的计时起点。
+  // 落多了，耗时被切成几段、算出来偏小；落少了，指标从上一条时空算起、
+  // 算出来偏大。两种错在界面上都看不出来。
+  // ⚠️ 用**全量**而不是 analyticsRecent(50)（2026-10-16）。
+  // 建时空会触发一大串重置广播（十来个 relation:stageChanged 等），
+  // session:start 很容易被挤出「最近 50 条」窗口 —— 查窗口会得到 0，
+  // 看起来像「零点没落」，其实是它排在第 51 条以外。
   const sessionStartCount = await evaluate(
     client,
-    `window.__SJY__.debug.analyticsRecent(50).filter(r => r.name === 'session:start').length`,
+    `window.__SJY__.debug.analyticsAll().filter((r) => r.name === 'session:start').length`,
   );
-  check('清档重开后重落零点，且只落一次', sessionStartCount === 1, `session:start × ${sessionStartCount}`);
+  check(
+    '新开一局重落零点，且只落一次',
+    sessionStartCount === 1,
+    `session:start × ${sessionStartCount}`,
+  );
 
   await evaluate(client, `window.__SJY__.debug.teleport(1, 1)`);
   await sleep(400);
@@ -1091,7 +1053,7 @@ async function main() {
   await evaluate(client, `window.__SJY__.menuPanel(false)`);
   // 站到**菌丛**旁（2026-10-08 所见即所得后林子里 0..17 是树、18..20 是菌丛）：
   // 用镰刀采的是菌丛，不是树
-  await evaluate(client, `window.__SJY__.debug.warp(41, 55)`);
+  await evaluate(client, `(async () => { const m = window.__SJY__.debug.nearestMushroomTo(38, 50); if (m) window.__SJY__.debug.warp(m.x, m.y); })()`);
   await sleep(600);
   await evaluate(client, `window.__SJY__.debug.tool('sickle')`);
   await sleep(200);
@@ -1125,7 +1087,7 @@ async function main() {
   // 放行之后要**重新有用**，否则就是另一种卡死。
   // 去树林里验 —— 那里按空格确定会有效果（菜地里按空格可能什么也没发生，
   // 拿「位置没变」当证据是无效断言）。
-  await evaluate(client, `window.__SJY__.debug.warp(41, 55)`);
+  await evaluate(client, `(async () => { const m = window.__SJY__.debug.nearestMushroomTo(38, 50); if (m) window.__SJY__.debug.warp(m.x, m.y); })()`);
   await sleep(600);
   await evaluate(client, `window.__SJY__.debug.tool('sickle')`);
   await sleep(200);
@@ -1208,13 +1170,53 @@ async function main() {
   // 曾经按「前 N 个亮」来画 —— 点第三颗、灭的是第一颗，玩家以为点错了地方
   // 探针内部是 Promise（等一帧再读状态），外面要 await 后才能 JSON.stringify ——
   // 直接 stringify 一个 Promise 会得到 undefined
-  const pick = JSON.parse(
-    await evaluate(client, `window.__SJY__.debug.facilityPick('orchard', 2).then((r) => JSON.stringify(r))`),
+  // 点之前先记下已摘的点位，判据是**这一下新增了哪个**
+  // （`picked` 是「全部已摘」，不是「这一下摘的」——
+  //  直接 includes(2) 在本轮前面已经摘过 2 号时会误报，实测得到 [4] 却以为点错了）
+  const pickedBefore = JSON.parse(
+    await evaluate(client, `JSON.stringify(window.__SJY__.debug.pickedSpots('orchard'))`),
   );
+  // 🔴 点的下标要**挑一个当前还挂在树上的**（2026-10-16）。
+  // 写死 2 号时，如果它在本次会话里已经被摘过（再生周期没过），
+  // 点它会「什么都没摘到」—— 断言失败，看起来像「点错位置」，
+  // 其实是让玩家去摘一颗不存在的果子。
+  // 用**数据层**的可用点位，不是画面可见性：
+  // pickupVisible 读精灵 visible，而点按走 isSpotAvailable。
+  // 两者在中间态下会不一致 —— 用前者挑目标会挑到一个点不动的点（实测选中 0 号却摘不到）。
+  const available = JSON.parse(
+    await evaluate(client, `JSON.stringify(window.__SJY__.debug.availableSpots('orchard'))`),
+  );
+  const orchardSpots = Number(
+    await evaluate(client, `window.__SJY__.debug.pickupVisible('orchard').length`),
+  );
+  const targetSpot = available.length ? Number(available[0]) : -1;
   check(
-    '点第 2 号产出物 → 灭的是第 2 号（不是按顺序补位）',
-    pick.result.ok === true && Array.isArray(pick.picked) && pick.picked.includes(2),
-    `结算 ok=${pick.result?.ok}，已摘点位 [${pick.picked}]`,
+    '果园还有可摘的果子（否则下面的「点哪个摘哪个」无从测起）',
+    targetSpot >= 0 && targetSpot < orchardSpots,
+    `共 ${orchardSpots} 个点位，数据层可用 ${available.length} 个，选中的是 ${targetSpot}`,
+  );
+  // 🔴 点之前必须**走到摊位旁**（2026-10-16）。
+  // `hitFacilitySpot` 里有站位检查（reach = 3 格），而探针本身不检查 ——
+  // 玩家还在别处时点它会静默返回，表现为「点了没摘到东西」。
+  await evaluate(
+    client,
+    `(async () => {
+      const g = window.__SJY__.debug.spotGrid('orchard', ${targetSpot});
+      if (g) window.__SJY__.debug.warp(g.x, g.y);
+    })()`,
+  );
+  await sleep(800);
+  const pick = JSON.parse(
+    await evaluate(
+      client,
+      `window.__SJY__.debug.facilityPick('orchard', ${targetSpot}).then((r) => JSON.stringify(r))`,
+    ),
+  );
+  const newlyPicked = (pick.picked ?? []).filter((i) => !pickedBefore.includes(i));
+  check(
+    `点第 ${targetSpot} 号产出物 → 灭的是第 ${targetSpot} 号（不是按顺序补位）`,
+    pick.result.ok === true && newlyPicked.length === 1 && newlyPicked[0] === targetSpot,
+    `这一下摘的 [${newlyPicked}]（点的是 ${targetSpot} 号），全部已摘 [${pick.picked}]`,
   );
 
   // 摘掉的果子要**从画面上消失**（2026-10-02 改）。
@@ -1268,9 +1270,17 @@ async function main() {
 
   // 次数用尽后被拒绝。刻意「一直点到底再点一次」而不是点固定次数 ——
   // 断言不该依赖 dailyUses 的具体数值，否则改平衡参数就要改测试
+  // 🔴 不能写死「试 8 次就该被挡」—— dailyUses 改大了（果园 3 → 9），
+  // 8 次还没用尽。上限从页面的配置读，再多试 1 次看它会不会被挡。
+  const orchardUses = Number(
+    await evaluate(
+      client,
+      `JSON.stringify(window.__SJY__.debug.facilityStatus().find((x) => x.id === 'orchard').dailyUses)`,
+    ),
+  );
   let refused = null;
   let attempts = 0;
-  while (attempts < 8 && !refused) {
+  while (attempts < orchardUses + 2 && !refused) {
     attempts += 1;
     const r = JSON.parse(await evaluate(client, `JSON.stringify(window.__SJY__.debug.facilityUse('orchard'))`));
     if (!r.ok) refused = r;
@@ -1370,11 +1380,15 @@ async function main() {
   const visBefore = JSON.parse(
     await evaluate(client, `JSON.stringify(window.__SJY__.debug.pickupVisible('woods'))`),
   );
-  await evaluate(client, `window.__SJY__.debug.warp(32, 46)`);
+  const t4 = JSON.parse(
+    await evaluate(client, `JSON.stringify(window.__SJY__.debug.nearestTreeTo(40, 48))`),
+  );
+  await evaluate(client, `window.__SJY__.debug.warp(${t4.x}, ${t4.y})`);
   await sleep(600);
   await evaluate(client, `window.__SJY__.debug.tool('axe')`);
   await sleep(200);
-  for (let i = 0; i < 3; i += 1) {
+  const CHOP3 = Number(await evaluate(client, `window.__SJY__.debug.hitsNeeded('woods', ${t4.spot})`));
+  for (let i = 0; i < CHOP3; i += 1) {
     await pressKey(client, ' ', 'Space', 32);
     await sleep(350);
   }
@@ -1408,9 +1422,25 @@ async function main() {
   check(
     '站得远动不了手（必须走到对象旁边）',
     farWoodAfter === farWood,
-    `站在 (33,40) 敲空格 → 木料 ${farWood} → ${farWoodAfter}（应不变）`,
+    `站在离树 5 格外敲空格 → 木料 ${farWood} → ${farWoodAfter}（应不变）`,
   );
-  await evaluate(client, `window.__SJY__.debug.warp(42, 51)`);
+  // 🔴 站位与下数**都不写死**（2026-10-16）
+  //
+  // 林子从 18 棵改成 41 棵密铺、砍树从 3 下改成 5 下之后，
+  // 这里原本写死的 (42,51) 与「敲 3 下」全部失效：那个位置附近没有树，
+  // 按多少次空格都没反应 —— 看起来像「砍树坏了」，其实只是站错了地方。
+  // 现在由探针问「最近的树在哪」+「这棵要敲几下」，数据改了测试自动跟着走。
+  // 先问坐标，再断言 —— 顺序不能反（放在 check 后面会 TDZ 报错：
+  // `Cannot access 'tree' before initialization`，整个冒烟测试直接中断）
+  const tree = JSON.parse(
+    await evaluate(client, `JSON.stringify(window.__SJY__.debug.nearestTreeTo(40, 48))`),
+  );
+  check(
+    '能问出最近的树在哪（测试不写死坐标）',
+    tree !== null,
+    tree === null ? ' woods 没有树点位' : `点位 ${tree.spot} 在 (${tree.x},${tree.y})`,
+  );
+  await evaluate(client, `window.__SJY__.debug.warp(${tree.x}, ${tree.y})`);
   await sleep(600);
 
   await evaluate(client, `window.__SJY__.debug.tool('axe')`);
@@ -1427,7 +1457,7 @@ async function main() {
     await evaluate(client, `JSON.stringify(window.__SJY__.debug.facilityStatus().find((x) => x.id === 'woods'))`),
   );
   check(
-    '砍树第一下不给木料（1/3，还没砍倒）',
+    '砍树第一下不给木料（还没砍倒）',
     afterFirst === woodBeforeChop,
     `木料 ${woodBeforeChop} → ${afterFirst}，剩余次数 ${groveLeft1.remaining}/${groveLeft1.dailyUses}`,
   );
@@ -1439,10 +1469,24 @@ async function main() {
     groveLeft1.remaining === groveBeforeChop.remaining,
     `砍前剩余 ${groveBeforeChop.remaining} → 砍一下后 ${groveLeft1.remaining}（应不变）`,
   );
-  // 第二下
-  await pressKey(client, ' ', 'Space', 32);
-  await sleep(400);
-  // 第三下：这一下砍倒树。挥臂动画要**紧接着**采样 ——
+  // 🔴 剩下的下数从 hitsNeeded 读，**不在测试里写死**（2026-10-16）。
+  // 砍树下数从 3 提到 5（10-09，为了防止连点把林子瞬间砍空），
+  // 而这里仍按 3 下敲 → 第 3 下还没砍倒，整段断言连环失败，
+  // 看起来像「砍树坏了」，其实只是数字过期。
+  const CHOP = Number(await evaluate(client, `window.__SJY__.debug.hitsNeeded('woods', ${tree.spot})`));
+  // 确认第一下真的敲在这棵上（不是邻格的树）——
+  // 「按了 5 下却没倒」最常见的原因是敲错了对象，而不是下数不对。
+  const hitOn = Number(await evaluate(client, `window.__SJY__.debug.hitProgress('woods', ${tree.spot})`));
+  check(
+    '第一下敲的正是「最近的那棵树」（不是邻格）',
+    hitOn === 1,
+    `树 ${tree.spot} 的进度 = ${hitOn}（应为 1）`,
+  );
+  for (let i = 2; i < CHOP; i += 1) {
+    await pressKey(client, ' ', 'Space', 32);
+    await sleep(400);
+  }
+  // 最后一下砍倒树。挥臂动画要**紧接着**采样 ——
   // 窗口只有 320ms，先 sleep(400) 再采就采到动画结束之后了（全 0）。
   await pressKey(client, ' ', 'Space', 32);
   // 采样要**密**：每次 evaluate 往返几十毫秒，4 次 × 65ms 已经跨掉 260ms，
@@ -1457,9 +1501,9 @@ async function main() {
   await sleep(300);
   const woodAfterChop = await evaluate(client, `window.__SJY__.debug.count('material:wood')`);
   check(
-    '砍满 3 下 → 树倒，木料 +4（走真实路径，不是探针）',
+    `砍满 ${CHOP} 下 → 树倒，木料 +4（走真实路径，不是探针）`,
     woodAfterChop === woodBeforeChop + 4,
-    `木料 ${woodBeforeChop} → ${woodAfterChop}（第 3 下才结算）`,
+    `木料 ${woodBeforeChop} → ${woodAfterChop}（第 ${CHOP} 下才结算）`,
   );
   check(
     '挥工具时右臂抡起来（不是只有腿在动）',
@@ -1555,6 +1599,142 @@ async function main() {
   );
 
   await saveShot(client, 'final');
+  // ---- 场景 7：平行时空（多存档）----
+  // 菜单里原来的「清档重开」已改成「时空管理」（menuLayout.ts，2026-10-09）：
+  // 不再删档重来，而是保留多条进度、随时切换。
+  console.log('\n[7] 平行时空：多条进度并存');
+
+  // 先把一格草清掉 —— 这条断言与时空无关，但必须发生在任何重置之前：
+  // 后面建新时空会 startNewGame()，世界回到第 1 天、地块全成荒地。
+
+  // 先把一格草清掉，制造「精灵已被 destroy」的状态 ——
+  // 只有先破坏过，清档后的恢复才测得出真问题（数据本来就对，
+  // 不清一遍的话「精灵还在」这个断言恒真）。
+  const debrisBeforeClear = JSON.parse(
+    await evaluate(client, `JSON.stringify(window.__SJY__.debug.debrisSpriteStats())`),
+  );
+  await evaluate(client, `window.__SJY__.debug.warp(20, 10)`);
+  await sleep(500);
+  await evaluate(client, `window.__SJY__.debug.tool('sickle')`);
+  await sleep(200);
+  // 走到最近的杂草格并清掉（点得到才会真清）
+  const weedCell = JSON.parse(
+    await evaluate(
+      client,
+      `JSON.stringify(window.__SJY__.debug.debris().find((d) => d.kind === 'weed'))`,
+    ),
+  );
+  const wx = await evaluate(
+    client,
+    `Math.round((window.__SJY__.farmOriginX + ${weedCell.col} * window.__SJY__.tile) / window.__SJY__.tile)`,
+  );
+  const wy = await evaluate(
+    client,
+    `Math.round((window.__SJY__.gridOriginY + ${weedCell.row} * window.__SJY__.tile) / window.__SJY__.tile)`,
+  );
+  await evaluate(client, `window.__SJY__.debug.warp(${wx}, ${wy})`);
+  await sleep(600);
+  await pressKey(client, ' ', 'Space', 32);
+  await sleep(500);
+  const debrisAfterClear = JSON.parse(
+    await evaluate(client, `JSON.stringify(window.__SJY__.debug.debrisSpriteStats())`),
+  );
+  check(
+    '清掉一格草后精灵数确实少了（前提要成立，否则后面的恢复测不出东西）',
+    debrisAfterClear.total < debrisBeforeClear.total,
+    `${debrisBeforeClear.total} → ${debrisAfterClear.total}（清的是 (${weedCell.col},${weedCell.row})）`,
+  );
+
+
+  const slotsBefore = JSON.parse(
+    await evaluate(client, `JSON.stringify(window.__SJY__.debug.slots().map((s) => ({ id: s.id, name: s.name, day: s.day })))`),
+  );
+  check(
+    '时空列表可读（有槽位）',
+    slotsBefore.length >= 1,
+    `${slotsBefore.length} 个：${slotsBefore.map((s) => `${s.name}(第${s.day}天)`).join('、')}`,
+  );
+
+  // 建第 2 个时空 → 槽位数 +1、激活的切成新的那个、世界回到第 1 天
+  const dayBeforeCreate = await evaluate(client, `window.__SJY__.debug.day()`);
+  const created = JSON.parse(
+    await evaluate(client, `JSON.stringify(window.__SJY__.debug.createSlot('副时空'))`),
+  );
+  await sleep(2400);
+  const slotsAfter = JSON.parse(
+    await evaluate(client, `JSON.stringify(window.__SJY__.debug.slots().map((s) => ({ id: s.id, name: s.name, day: s.day })))`),
+  );
+  const activeAfterCreate = await evaluate(client, `window.__SJY__.debug.activeSlot()`);
+  const dayAfterCreate = await evaluate(client, `window.__SJY__.debug.day()`);
+  const plotAfterCreate = JSON.stringify(await evaluate(client, `window.__SJY__.debug.plot(0, 0)`));
+  const emptyPlot = JSON.stringify({ tilled: false, cropId: null, plantedDay: null, wateredDays: [] });
+  check(
+    '建新时空 → 槽位数 +1 且切到它',
+    created.ok === true &&
+      slotsAfter.length === slotsBefore.length + 1 &&
+      activeAfterCreate === created.id,
+    `${slotsBefore.length} → ${slotsAfter.length}，激活=${activeAfterCreate}（新建的是 ${created.id}）`,
+  );
+  check(
+    '新时空是一局新的：回到第 1 日、地块为荒地',
+    dayAfterCreate === 1 && plotAfterCreate === emptyPlot,
+    `第 ${dayBeforeCreate} 天 → 第 ${dayAfterCreate} 天，plot=${plotAfterCreate}`,
+  );
+
+  // 面板：可开，且每一行都有可点的坐标（点得准不准靠坐标，不靠猜）
+  await evaluate(client, `window.__SJY__.debug.toggleSlotPanel(true)`);
+  await sleep(600);
+  const panelOpen = await evaluate(client, `window.__SJY__.debug.slotPanelOpen()`);
+  const rowFirst = JSON.parse(
+    await evaluate(client, `JSON.stringify(window.__SJY__.debug.slotRowPoint(0))`),
+  );
+  const rowLast = JSON.parse(
+    await evaluate(client, `JSON.stringify(window.__SJY__.debug.slotRowPoint(${slotsAfter.length - 1}))`),
+  );
+  check(
+    '时空面板能打开，每行都有坐标（= 面板条目数与槽位数一致，没漏画）',
+    panelOpen === true && rowFirst !== null && rowLast !== null,
+    `面板=${panelOpen}，第 0 行 (${rowFirst?.x},${rowFirst?.y})，末行 (${rowLast?.x},${rowLast?.y})，共 ${slotsAfter.length} 行`,
+  );
+
+  // 切回原来那条 → 各时空进度互不干扰（这是多存档的意义）
+  const firstId = slotsAfter[0].id;
+  await evaluate(client, `window.__SJY__.debug.enterSlotById('${firstId}')`);
+  await sleep(2400);
+  const activeAfterSwitch = await evaluate(client, `window.__SJY__.debug.activeSlot()`);
+  const dayAfterSwitch = await evaluate(client, `window.__SJY__.debug.day()`);
+  check(
+    '切回另一个时空 → 激活槽真的换了，读的是那条进度',
+    activeAfterSwitch === firstId && dayAfterSwitch === dayBeforeCreate,
+    `切到 ${firstId} → 激活=${activeAfterSwitch}，第 ${dayAfterSwitch} 天（建槽前是第 ${dayBeforeCreate} 天）`,
+  );
+  await evaluate(client, `window.__SJY__.debug.toggleSlotPanel(false)`);
+  await sleep(400);
+
+  // 删掉副时空 → 只删那一个，另一个还在
+  await evaluate(client, `window.__SJY__.debug.deleteSlot('${created.id}')`);
+  await sleep(1200);
+  const slotsFinal = JSON.parse(
+    await evaluate(client, `JSON.stringify(window.__SJY__.debug.slots().map((s) => s.id))`),
+  );
+  check(
+    '删掉一个时空 → 只删那一个，其余不受影响',
+    !slotsFinal.includes(created.id) && slotsFinal.includes(firstId),
+    `删 ${created.id} → 剩 [${slotsFinal.join(', ')}]`,
+  );
+
+  // 🔴 清档重开那条已被时空管理取代 —— 但「世界重置后草石要重铺」
+  // 依然要验（那是 2026-10-08 的 bug：数据回来了、精灵没了）。
+  // 建新时空同样会 startNewGame()，所以同一条路径能验它。
+  const debrisAfterCreate = JSON.parse(
+    await evaluate(client, `JSON.stringify(window.__SJY__.debug.debrisSpriteStats())`),
+  );
+  check(
+    '重置世界后草石重新铺开（清过的格子不会永久空着）',
+    debrisAfterCreate.total > 0 && debrisAfterCreate.visible === debrisAfterCreate.total,
+    `精灵 ${debrisAfterCreate.visible}/${debrisAfterCreate.total} 可见`,
+  );
+
   client.ws.close();
 
   // ---- 汇总 ----

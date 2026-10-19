@@ -142,8 +142,7 @@ describe('每日限次与换日重置', () => {
   it('换日之后次数回满', () => {
     const w = makeWorld();
     const coop = f('coop');
-    use(w, 'coop');
-    use(w, 'coop');
+    for (let i = 0; i < coop.dailyUses; i += 1) use(w, 'coop');
     expect(w.facility.remaining(coop)).toBe(0);
 
     w.time.advanceDayManually();
@@ -245,11 +244,13 @@ describe('树林（2026-10-04 合并林间与树林）：拿什么工具决定�
   /** 树点位：2026-10-08 所见即所得后 0..17 全是树 */
   const TREE = 0;
   /** 第一个菌丛点位下标（18..20 不是树，砍不了） */
-  const MUSH = 18;
+  const MUSH = 53;
 
-  it('拿斧头砍树 → 木料 +4（一次敲满 3 下）', () => {
+  it('拿斧头砍树 → 木料 +4（一次敲满 5 下）', () => {
     const w = makeWorld();
     const before = w.inventory.countOf(MATERIAL_IDS.wood);
+    w.facility.hit(woods(), TREE, 'axe');
+    w.facility.hit(woods(), TREE, 'axe');
     w.facility.hit(woods(), TREE, 'axe');
     w.facility.hit(woods(), TREE, 'axe');
     const r = w.facility.hit(woods(), TREE, 'axe');
@@ -264,7 +265,7 @@ describe('树林（2026-10-04 合并林间与树林）：拿什么工具决定�
     const woodBefore = w.inventory.countOf(MATERIAL_IDS.wood);
     const r = w.facility.hit(woods(), MUSH, 'sickle');
     expect(r.done).toBe(true);
-    expect(w.inventory.countOf(WILD_IDS.mushroom)).toBe(mushroomsBefore + 1);
+    expect(w.inventory.countOf(WILD_IDS.mushroom)).toBe(mushroomsBefore + 2);
     // 🔴 核心断言：拿镰刀绝不能给木料 —— 否则「合并成一片」就只是换了名字
     expect(w.inventory.countOf(MATERIAL_IDS.wood)).toBe(woodBefore);
   });
@@ -367,9 +368,7 @@ describe('树林（2026-10-04 合并林间与树林）：拿什么工具决定�
   it('树林 5 天再长回来（砍出的空地要能观察得到）', () => {
     const w = makeWorld();
     const woods = f('woods');
-    w.facility.hit(woods, TREE, 'axe');
-    w.facility.hit(woods, TREE, 'axe');
-    w.facility.hit(woods, TREE, 'axe');
+    for (let i = 0; i < 5; i += 1) w.facility.hit(woods, TREE, 'axe');
     expect(w.facility.isSpotAvailable(woods, TREE)).toBe(false);
 
     // 第 4 天还没回来 —— 周期太短的话「砍出的空地」这个反馈就没了
@@ -389,11 +388,9 @@ describe('树林（2026-10-04 合并林间与树林）：拿什么工具决定�
     const woods = f('woods');
     const before = w.inventory.countOf(MATERIAL_IDS.wood);
     const trees = woods.woodSpots!;
-    // 砍**每一棵不同的树**（2026-10-08 起同一棵砍倒就是砍倒了）
+    // 砍**每一棵不同的树**（2026-10-08 起同一棵砍倒就是砍倒了；2026-10-09 起要 5 下才倒）
     for (let k = 0; k < woods.dailyUses; k += 1) {
-      w.facility.hit(woods, trees[k], 'axe');
-      w.facility.hit(woods, trees[k], 'axe');
-      w.facility.hit(woods, trees[k], 'axe');
+      for (let i = 0; i < 5; i += 1) w.facility.hit(woods, trees[k], 'axe');
     }
     const gained = w.inventory.countOf(MATERIAL_IDS.wood) - before;
     // 5 斧落在树上（每棵 4 份 = 20 份）+ 第 6 斧轮到菌丛 → 约 20 份木料。
@@ -403,9 +400,9 @@ describe('树林（2026-10-04 合并林间与树林）：拿什么工具决定�
     expect(woods.dailyUses).toBeLessThan(trees.length);
   });
 
-  it('树要 3 下、菌丛 1 下 —— 次数按点位类型定，不是整处一个值', () => {
+  it('树要 5 下、菌丛 1 下 —— 次数按点位类型定，不是整处一个值', () => {
     const w = makeWorld();
-    expect(w.facility.hitsNeeded(woods(), TREE)).toBe(3);
+    expect(w.facility.hitsNeeded(woods(), TREE)).toBe(5);
     expect(w.facility.hitsNeeded(woods(), MUSH)).toBe(1);
   });
 
@@ -413,11 +410,9 @@ describe('树林（2026-10-04 合并林间与树林）：拿什么工具决定�
     const w = makeWorld();
     const before = w.inventory.countOf(MATERIAL_IDS.wood);
     const trees = woods().woodSpots!;
-    // 拿斧头采满一整天（砍不同的树）
+    // 拿斧头采满一整天（砍不同的树，每棵要 5 下）
     for (let k = 0; k < woods().dailyUses; k += 1) {
-      w.facility.hit(woods(), trees[k], 'axe');
-      w.facility.hit(woods(), trees[k], 'axe');
-      w.facility.hit(woods(), trees[k], 'axe');
+      for (let i = 0; i < 5; i += 1) w.facility.hit(woods(), trees[k], 'axe');
     }
     const gained = w.inventory.countOf(MATERIAL_IDS.wood) - before;
     expect(gained).toBeGreaterThan(0);
@@ -429,18 +424,18 @@ describe('树林（2026-10-04 合并林间与树林）：拿什么工具决定�
 describe('敲击累积（2026-10-04）——「点一下按钮」与「砍树」的区别', () => {
   const woods = () => f('woods');
   const TREE = 0;
-  const MUSH = 18;
+  const MUSH = 53;
 
-  it('砍树要敲满 3 下才给木料，前两下不结算也不消耗每日次数', () => {
+  it('砍树要敲满 5 下才给木料，前四下不结算也不消耗每日次数', () => {
     const w = makeWorld();
     const before = w.inventory.countOf(MATERIAL_IDS.wood);
 
-    for (let i = 1; i < 3; i += 1) {
+    for (let i = 1; i < 5; i += 1) {
       const r = w.facility.hit(woods(), TREE, 'axe');
       expect(r.ok).toBe(true);
       expect(r.done).toBe(false);
       expect(r.hits).toBe(i);
-      // 关键：**没敲满就不给东西**，否则「敲 3 下」和「点 3 次按钮」没区别
+      // 关键：**没敲满就不给东西**，否则「敲 5 下」和「点 5 次按钮」没区别
       expect(r.gained).toBeUndefined();
       expect(w.inventory.countOf(MATERIAL_IDS.wood)).toBe(before);
       // 也没消耗每日次数 —— 砍到一半松手不该白掉一整天的额度
@@ -460,7 +455,7 @@ describe('敲击累积（2026-10-04）——「点一下按钮」与「砍树」
     const r = w.facility.hit(woods(), MUSH, 'sickle');
     expect(r.ok).toBe(true);
     expect(r.done).toBe(true);
-    expect(w.inventory.countOf(WILD_IDS.mushroom)).toBe(before + 1);
+    expect(w.inventory.countOf(WILD_IDS.mushroom)).toBe(before + 2);
   });
 
   it('进度记在**点位**上：同一棵没砍倒，不影响旁边那棵从头开始', () => {
@@ -469,10 +464,9 @@ describe('敲击累积（2026-10-04）——「点一下按钮」与「砍树」
     expect(w.facility.hitProgress(woods(), TREE)).toBe(1);
     expect(w.facility.hitProgress(woods(), 4)).toBe(0);
 
-    // 砍满旁边那棵（第 4 棵也是树）
-    w.facility.hit(woods(), 4, 'axe');
-    w.facility.hit(woods(), 4, 'axe');
-    const done = w.facility.hit(woods(), 4, 'axe');
+    // 砍满旁边那棵（第 4 棵也是树，要 5 下）
+    let done = w.facility.hit(woods(), 4, 'axe');
+    for (let i = 1; i < 5; i += 1) done = w.facility.hit(woods(), 4, 'axe');
     expect(done.done).toBe(true);
 
     // 原来那棵的进度仍在，没被旁边那棵的结算清掉
@@ -515,11 +509,9 @@ describe('点位再生（2026-10-08）—— 砍掉的树按周期长回来，�
   const TREE = 0;
   const TREE2 = 1;
 
-  /** 砍倒一棵树（敲满 3 下） */
+  /** 砍倒一棵树（敲满 5 下，2026-10-09 提高难度） */
   function fell(w: ReturnType<typeof makeWorld>, spot: number): void {
-    w.facility.hit(woods(), spot, 'axe');
-    w.facility.hit(woods(), spot, 'axe');
-    w.facility.hit(woods(), spot, 'axe');
+    for (let i = 0; i < 5; i += 1) w.facility.hit(woods(), spot, 'axe');
   }
 
   it('砍倒的树当天不再有，**第二天也不会**原样回来', () => {
@@ -575,14 +567,18 @@ describe('点位再生（2026-10-08）—— 砍掉的树按周期长回来，�
   it('砍光一片林子之后，第二天牌子会诚实写「还剩 0」而不是凭空冒出新的', () => {
     const w = makeWorld();
     const trees = woods().woodSpots!;
-    // 今天的额度是 6 次，全砍在 6 棵不同的树上
-    for (let k = 0; k < woods().dailyUses; k += 1) fell(w, trees[k]);
+    // 一棵一棵砍，直到今日额度耗尽（避开「砍到不可用点位导致 commit 数偏少」）
+    let ki = 0;
+    while (w.facility.remaining(woods()) > 0 && ki < trees.length) {
+      fell(w, trees[ki]);
+      ki += 1;
+    }
     expect(w.facility.remaining(woods())).toBe(0);
 
     w.time.advanceDayManually();
-    // 额度回满（6），但场上一棵都没长回来 → 真正还能做的仍是 0
+    // 额度回满，但今天砍过的 ki 棵还没长回来 → 可用点位 = 全部点位 - 今天砍过的
     expect(w.facility.availableSpotIndices(woods())).toHaveLength(
-      woods().visual!.spots.length - woods().dailyUses,
+      woods().visual!.spots.length - ki,
     );
 
     // 等到最长的那批长回来
@@ -650,10 +646,9 @@ describe('点位再生（2026-10-08）—— 砍掉的树按周期长回来，�
     const w = makeWorld();
     const coop = f('coop');
     expect(coop.regrowDays).toBe(1);
-    w.facility.hit(coop, 0, 'basket');
-    w.facility.hit(coop, 1, 'basket');
+    for (let i = 0; i < coop.dailyUses; i += 1) w.facility.hit(coop, i, 'basket');
     w.time.advanceDayManually();
-    expect(w.facility.availableSpotIndices(coop)).toHaveLength(2);
+    expect(w.facility.availableSpotIndices(coop)).toHaveLength(coop.dailyUses);
   });
 });
 
@@ -674,12 +669,11 @@ describe('按位置找设施', () => {
 describe('存档往返', () => {
   it('存下的当日次数读回来还在', () => {
     const w = makeWorld();
-    use(w, 'coop');
-    use(w, 'coop');
+    for (let i = 0; i < f('coop').dailyUses; i += 1) use(w, 'coop');
     const saved = JSON.parse(JSON.stringify(w.facility.toJSON()));
 
     w.facility.reset(w.time.currentDay);
-    expect(w.facility.remaining(f('coop'))).toBe(2);
+    expect(w.facility.remaining(f('coop'))).toBe(f('coop').dailyUses);
 
     w.facility.load(saved, w.time.currentDay);
     expect(w.facility.remaining(f('coop'))).toBe(0);
@@ -689,7 +683,7 @@ describe('存档往返', () => {
     const w = makeWorld();
     const saved = { day: 1, used: { coop: 2 } };
     w.facility.load(saved, 5);
-    expect(w.facility.remaining(f('coop'))).toBe(2);
+    expect(w.facility.remaining(f('coop'))).toBe(f('coop').dailyUses);
   });
 });
 
@@ -747,7 +741,7 @@ describe('真实存档往返 —— 跨过 validateSave 那一道', () => {
   it('再生状态也能走完整往返（读档后树不会提前长回来）', () => {
     const w = makeWorld();
     const tree = f('woods').woodSpots![0];
-    for (let i = 0; i < 3; i += 1) w.facility.hit(f('woods'), tree, 'axe');
+    for (let i = 0; i < 5; i += 1) w.facility.hit(f('woods'), tree, 'axe');
     expect(w.save.save(snapshot(w))).toBe(true);
 
     const w2 = revived(w);

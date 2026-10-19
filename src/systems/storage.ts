@@ -19,7 +19,7 @@ export interface KVStore {
 }
 
 /** 内存实现：Node 环境与单元测试使用 */
-export function createMemoryStore(seed: Record<string, string> = {}): KVStore {
+export function createMemoryStore(seed: Record<string, string> = {}): KVStore & { keys(): string[] } {
   const map = new Map<string, string>(Object.entries(seed));
   return {
     get: (key) => map.get(key) ?? null,
@@ -29,6 +29,7 @@ export function createMemoryStore(seed: Record<string, string> = {}): KVStore {
     remove: (key) => {
       map.delete(key);
     },
+    keys: () => [...map.keys()],
   };
 }
 

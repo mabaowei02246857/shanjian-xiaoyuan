@@ -6,7 +6,8 @@ import { AnalyticsSystem } from '../src/systems/analyticsSystem';
 import { SaveSystem, SAVE_KEY, SAVE_VERSION } from '../src/systems/saveSystem';
 import type { SaveSnapshot } from '../src/systems/saveSystem';
 import { createDefaultStore, createMemoryStore } from '../src/systems/storage';
-import { collect, makeWorld } from './helpers';
+import { deleteSlotById } from '../src/session';
+import { cloneStore, collect, makeWorld } from './helpers';
 
 /**
  * 存档与埋点落盘 —— 流程表任务 2.9 与第 2 周闸门 M2 的第三项
@@ -185,9 +186,9 @@ describe('整局往返 —— 「刷新页面后进度不丢失」', () => {
     const seedCount = first.inventory.countOf(SEED);
     const stage = first.relation.stageOf('N01');
 
-    // 模拟刷新页面：全新的世界，但共用同一份存储
+    // 模拟刷新页面：全新的世界，但整份存储（槽存档 + 索引 + 激活槽）原样搬过来
     const second = makeWorld();
-    second.store.set(SAVE_KEY, first.store.get(SAVE_KEY)!);
+    cloneStore(first.store, second.store);
     const restored = new SaveSystem(second.bus, second.store);
 
     const data = restored.load();
@@ -308,7 +309,7 @@ describe('埋点写入本地存储（第 2 周闸门 M2 第三项）', () => {
     w.farm.act(0, 0);
     w.analytics.flush();
 
-    expect(w.store.get(SAVE_KEY)).not.toBeNull();
+    expect(w.store.get(`${SAVE_KEY}.${w.save.activeSlot}`)).not.toBeNull();
     expect(w.store.get('sjy.analytics.v1')).not.toBeNull();
     expect(w.save.load()).not.toBeNull();
   });
@@ -331,5 +332,103 @@ describe('数据层自洽性', () => {
       expect(() => seedId(crop.id)).not.toThrow();
       expect(() => produceId(crop.id)).not.toThrow();
     }
+  });
+
+  // ---- 平行时空的埋点隔离（2026-10-16）----
+  //
+  // 🔴 这一组是**数据正确性**的护栏，不是功能测试。
+  // 平行时空之前只有一个存档，埋点混在一起无所谓；有了多个时空之后混在
+  // 一起的后果是：「3 号被试的首次播种耗时」被另外几个人稀释成平均值 ——
+  // 而埋点是 D3 测试数据集与 D4 对比的产出来源，数字错了交付物就废。
+  //
+  // 更麻烦的是**这类错误界面上完全看不出来**：游戏正常跑、
+  // 指标面板正常显示，只是算出来的数不对。
+  describe('埋点按平行时空隔离', () => {
+    it('两个时空的记录互不干扰（all() 默认只看当前时空）', () => {
+      const w = makeWorld();
+      // helper 建的测试时空是第 1 个
+      const slotA = w.save.listSlots()[0].id;
+      const slotB = w.save.createSlot('第二时空').ok ? 'slot_2' : 'slot_2';
+
+      // 先切到 A 再记，避免把建槽期间的那些记录算进 A
+      w.save.setActiveSlot(slotA);
+      const aBefore = w.analytics.all().length;
+      w.bus.emit('day:end', { day: 1, actionsToday: 0 });
+      w.save.setActiveSlot(slotB);
+      const bBefore = w.analytics.all().length;
+      w.bus.emit('day:end', { day: 2, actionsToday: 0 });
+
+      // 判据是**增量**，不是总数 —— 建槽/切槽本身也会产生记录
+      // （slot:entered、money:changed 等），断言绝对条数会误判。
+      expect(w.analytics.all().length).toBe(bBefore + 1);
+      w.save.setActiveSlot(slotA);
+      expect(w.analytics.all().length).toBe(aBefore + 1);
+      // 两个时空的 day:end 各自只有一条，没有串味
+      expect(w.analytics.countOf('day:end')).toBe(1);
+    });
+
+    it('ofSlot 能单独取回某个时空的记录', () => {
+      const w = makeWorld();
+      const slotA = w.save.listSlots()[0].id;
+      w.save.createSlot('第二时空');
+      const slotB = w.save.listSlots()[1].id;
+
+      w.save.setActiveSlot(slotA);
+      w.bus.emit('day:end', { day: 1, actionsToday: 0 });
+      w.save.setActiveSlot(slotB);
+      w.bus.emit('day:end', { day: 2, actionsToday: 0 });
+
+      expect(w.analytics.ofSlot(slotA)).toHaveLength(1);
+      expect(w.analytics.ofSlot(slotB)).toHaveLength(1);
+      expect(w.analytics.ofSlot('slot_9')).toHaveLength(0);
+    });
+
+    it('删一个时空只删它的埋点，别人的数据必须保住', () => {
+      const w = makeWorld();
+      const slotA = w.save.listSlots()[0].id;
+      w.save.createSlot('第二时空');
+      const slotB = w.save.listSlots()[1].id;
+
+      w.save.setActiveSlot(slotA);
+      w.bus.emit('day:end', { day: 1, actionsToday: 0 });
+      w.save.setActiveSlot(slotB);
+      w.bus.emit('day:end', { day: 2, actionsToday: 0 });
+      expect(w.analytics.raw()).toHaveLength(2);
+
+      w.analytics.clearSlot(slotA);
+      expect(w.analytics.raw()).toHaveLength(1);
+      w.save.setActiveSlot(slotB);
+      expect(w.analytics.all()).toHaveLength(1);
+    });
+
+    it('删掉的时空 id 永不复用（否则新时空的埋点会串到旧名下）', () => {
+      const w = makeWorld();
+      const first = w.save.listSlots()[0].id;
+      w.save.deleteSlot(first);
+      expect(w.save.listSlots()).toHaveLength(0);
+
+      const r = w.save.createSlot('重建');
+      expect(r.ok).toBe(true);
+      if (!r.ok) return;
+      // 关键：新 id 不能等于刚删掉的那个。
+      // 复用会让「删槽时的重置广播」产生的记录挂到已删除时空名下 ——
+      // 实测表现为「删完还剩 11 条属于旧时空的脏数据」。
+      expect(r.slot.id).not.toBe(first);
+    });
+
+    it('删掉时空会连带清掉它的埋点（不留脏数据污染别人的指标）', () => {
+      const w = makeWorld();
+      const slotA = w.save.listSlots()[0].id;
+      w.save.setActiveSlot(slotA);
+      w.bus.emit('day:end', { day: 1, actionsToday: 0 });
+      const before = w.analytics.raw().length;
+      expect(before).toBeGreaterThan(0);
+
+      deleteSlotById(w, slotA);
+      expect(
+        w.analytics.raw().filter((r) => r.slot === slotA),
+        'A 时空的埋点没被清掉 —— 它会污染其他时空的指标',
+      ).toHaveLength(0);
+    });
   });
 });

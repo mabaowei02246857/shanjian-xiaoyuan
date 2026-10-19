@@ -3,7 +3,20 @@ import Phaser from 'phaser';
 import './style.css';
 import { GRID_ORIGIN_Y, RENDER_SCALE, TILE, VIEW_HEIGHT, WORLD_WIDTH } from './config';
 import { currentZoom, legacyOffsetX, setCanvasSize, viewportHeight, viewportWidth } from './layout';
-import { advanceOneDay, analytics, bus, economy, facility, farm, inventory, time } from './context';
+import {
+  advanceOneDay,
+  analytics,
+  bus,
+  createNewSlot,
+  deleteSlotById,
+  economy,
+  enterSlot,
+  facility,
+  farm,
+  inventory,
+  save,
+  time,
+} from './context';
 import { SPEED_OPTIONS } from './systems/timeSystem';
 import { FACILITIES, type Facility } from './data/facilities';
 import { BAIT_ID, FISH_ID, ITEM_BY_ID } from './data/items';
@@ -397,6 +410,8 @@ game.events.once(Phaser.Core.Events.READY, () => {
     /** 记录条数（判「这一步有没有被采集」） */
     analyticsCount: () => analytics.all().length,
     /** 最近若干条事件的「事件名 + 相对开局的毫秒」—— 断言采集顺序用 */
+    /** 当前时空的全部埋点（不加窗口；查「某事件发生过几次」用它） */
+    analyticsAll: () => analytics.all().map((r) => ({ name: r.name, ts: r.ts })),
     analyticsRecent: (n = 10) => {
       const all = analytics.all();
       return all.slice(-n).map((r) => ({ name: r.name, ts: r.ts }));
@@ -447,6 +462,13 @@ game.events.once(Phaser.Core.Events.READY, () => {
      * 这个走场景层，验证「玩家点的那一颗是不是真的灭掉了」——
      * 曾经按「前 N 个亮」来画，摘第三颗、灭的却是第一颗，就是这类断言抓的。
      */
+    /** 某设施已摘掉/已采走的点位（e2e 用它取「点之前」的基线） */
+    pickedSpots: (id: string) => {
+      const scene = game.scene.getScene('FarmScene') as unknown as {
+        pickedSpots: Map<string, Set<number>>;
+      };
+      return [...(scene.pickedSpots.get(id) ?? [])].sort((a, b) => a - b);
+    },
     facilityPick: (id: string, spotIndex: number) => {
       const f = FACILITIES.find((x) => x.id === id);
       if (!f) return { result: { ok: false, message: `没有这个设施：${id}` }, picked: [], hits: 0 };
@@ -575,6 +597,29 @@ game.events.once(Phaser.Core.Events.READY, () => {
       const list = scene.facilityPickups.get(id) ?? [];
       return list.map((im) => im.visible);
     },
+    /**
+     * 某设施**数据层**认为还挂着的点位（不是画面上的可见性）。
+     *
+     * 与 `pickupVisible` 的区别很关键：那个读的是精灵的 `visible`，
+     * 这个读的是 `isSpotAvailable()`。两者在「精灵已画但状态已摘」
+     * 这类中间态下会不一致 —— 点按走的是后者，
+     * 所以测试挑目标必须用后者，否则会挑到一个点不动的点位。
+     */
+    availableSpots: (id: string) => {
+      const f = FACILITIES.find((x) => x.id === id);
+      if (!f) return [];
+      const n = (f.visual?.spots ?? []).length;
+      const out: number[] = [];
+      for (let i = 0; i < n; i += 1) if (facility.isSpotAvailable(f, i)) out.push(i);
+      return out;
+    },
+    /** 某设施某个点位的世界坐标（格）。e2e 要走过去点，得先知道往哪走 */
+    spotGrid: (id: string, spotIndex: number) => {
+      const f = FACILITIES.find((x) => x.id === id);
+      const sp = f?.visual?.spots?.[spotIndex];
+      if (!sp) return null;
+      return { x: Math.floor(sp.x / 32), y: Math.floor(sp.y / 32) };
+    },
     /** 已拿走的点位序号 */
     picked: (id: string) => {
       const scene = game.scene.getScene('FarmScene') as unknown as {
@@ -583,6 +628,87 @@ game.events.once(Phaser.Core.Events.READY, () => {
       return [...(scene.pickedSpots.get(id) ?? [])].sort((a, b) => a - b);
     },
     /** 某点位已敲了几下（验证砍树的 3 下累积） */
+    /**
+     * 找 woods 里**离某格最近的一个树点位**（2026-10-16）。
+     *
+     * 为什么需要它：树林的点位表改过好几轮（18 棵 → 31 棵密铺网格），
+     * 而 e2e 一直**写死站位**（比如 42,51）。改完点位那个位置附近
+     * 什么都没有，按多少次空格都没反应 —— 看起来像「砍树坏了」，
+     * 其实只是站错了地方（实测站位要差 2 格以上才触发 reach 检查）。
+     *
+     * 由测试问「最近的树在哪」，而不是把坐标写死：
+     * 点位表再改，测试自动跟着走。
+     */
+    nearestTree: () => {
+      const f = FACILITIES.find((x) => x.id === 'woods');
+      const spots = f?.visual?.spots ?? [];
+      const wood = new Set(f?.woodSpots ?? []);
+      const out: Array<{ spot: number; x: number; y: number }> = [];
+      spots.forEach((sp, i) => {
+        if (!wood.has(i)) return;
+        if (!facility.isSpotAvailable(f!, i)) return;
+        out.push({ spot: i, x: Math.floor(sp.x / 32), y: Math.floor(sp.y / 32) });
+      });
+      return out;
+    },
+    /**
+     * 离 (tx,ty) 最近的**菌丛**（拿镰刀采的那种，不是树）。
+     *
+     * 与 `nearestTreeTo` 成对：e2e 里「拿镰刀采菌」那几条也要站位，
+     * 而菌丛的点位同样改过（密铺之后原来的 (41,55) 已经不是菌丛），
+     * 写死坐标就会「按空格没反应」，看起来像闸门坏了。
+     */
+    nearestMushroomTo: (tx: number, ty: number) => {
+      const f = FACILITIES.find((x) => x.id === 'woods');
+      const spots = f?.visual?.spots ?? [];
+      const wood = new Set(f?.woodSpots ?? []);
+      let best: { spot: number; x: number; y: number } | null = null;
+      let bestD = Infinity;
+      spots.forEach((sp, i) => {
+        if (wood.has(i)) return;
+        if (!facility.isSpotAvailable(f!, i)) return;
+        const gx = Math.floor(sp.x / 32);
+        const gy = Math.floor(sp.y / 32);
+        const d = Math.max(Math.abs(gx - tx), Math.abs(gy - ty));
+        if (d < bestD) {
+          bestD = d;
+          best = { spot: i, x: gx, y: gy };
+        }
+      });
+      return best;
+    },
+    /**
+     * 离 (tx,ty) 最近的**当前还在场上的**树（站在它旁边就能砍）。
+     *
+     * 🔴 「还在场上」这个条件不能省（2026-10-16）：
+     * 静态查最近的点位会返回**已经被砍掉的那棵** —— 它已经不在画面上了，
+     * 走过去当然砍不动。症状是「按了 5 下树不倒、挥臂也没动」，
+     * 看起来像砍树坏了，其实是选了一个不存在的目标。
+     */
+    nearestTreeTo: (tx: number, ty: number) => {
+      const f = FACILITIES.find((x) => x.id === 'woods');
+      const spots = f?.visual?.spots ?? [];
+      const wood = new Set(f?.woodSpots ?? []);
+      let best: { spot: number; x: number; y: number } | null = null;
+      let bestD = Infinity;
+      spots.forEach((sp, i) => {
+        if (!wood.has(i)) return;
+        if (!facility.isSpotAvailable(f!, i)) return;
+        const gx = Math.floor(sp.x / 32);
+        const gy = Math.floor(sp.y / 32);
+        const d = Math.max(Math.abs(gx - tx), Math.abs(gy - ty));
+        if (d < bestD) {
+          bestD = d;
+          best = { spot: i, x: gx, y: gy };
+        }
+      });
+      return best;
+    },
+    /** 某点位要敲几下才结算（砍树下数改过，别在测试里写死） */
+    hitsNeeded: (id: string, spot: number) => {
+      const f = FACILITIES.find((x) => x.id === id);
+      return f ? facility.hitsNeeded(f, spot) : -1;
+    },
     hitProgress: (id: string, spot: number) => {
       const f = FACILITIES.find((x) => x.id === id);
       return f ? facility.hitProgress(f, spot) : -1;
@@ -639,6 +765,52 @@ game.events.once(Phaser.Core.Events.READY, () => {
         }
       }
       return n;
+    },
+    /**
+     * 平行时空：当前各槽位（2026-10-13）。
+     *
+     * 为什么要有这组探针：时空选择面板**整块都是 Canvas 图形**，
+     * e2e 要点某一行就得知道那一行的**屏幕绝对坐标**。
+     * 而坐标由容器 anchor 决定（面板整体居中），
+     * 测试自己算一遍公式 = 布局一改就静默点空 ——
+     * 症状是「点了没反应」，很容易误判成功能坏了。
+     * 所以坐标直接问场景，测试只负责点。
+     */
+    slots: () => save.listSlots(),
+    activeSlot: () => save.activeSlot,
+    /** 时空选择面板当前是否开着 */
+    slotPanelOpen: () => {
+      const ui = game.scene.getScene('UIScene') as unknown as {
+        debugSlotPanelOpen: () => boolean;
+      };
+      return ui.debugSlotPanelOpen();
+    },
+    /** 面板上第 i 行（时空条目）的中心点，设计坐标 */
+    slotRowPoint: (i: number) => {
+      const ui = game.scene.getScene('UIScene') as unknown as {
+        debugSlotRowPoint: (idx: number) => { x: number; y: number } | null;
+      };
+      return ui.debugSlotRowPoint(i);
+    },
+    /** 开合时空面板（测试用；启动时的自动弹出也走它） */
+    toggleSlotPanel: (force?: boolean) => {
+      const ui = game.scene.getScene('UIScene') as unknown as {
+        debugToggleSlotPanel: (v?: boolean) => void;
+      };
+      ui.debugToggleSlotPanel(force);
+      return true;
+    },
+    /** 直接进入某个时空（跳过一次点击，验的是切换本身而不是点得准不准） */
+    enterSlotById: (id: string) => enterSlot(id),
+    /** 建一个新时空 */
+    createSlot: (name: string) => {
+      const r = createNewSlot(name);
+      return r.ok ? { ok: true, id: r.slotId } : { ok: false, reason: r.reason };
+    },
+    /** 删掉某个时空 */
+    deleteSlot: (id: string) => {
+      deleteSlotById(id);
+      return true;
     },
     menuOpen: () => {
       const ui = game.scene.getScene('UIScene') as unknown as { debugMenuOpen: () => boolean };

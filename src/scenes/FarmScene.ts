@@ -9,7 +9,7 @@ import {
   WORLD_WIDTH,
 } from '../config';
 import { onViewportChange, viewportHeight, viewportWidth } from '../layout';
-import { advanceOneDay, facility, farm, hotbar, inventory, loadOrStartNew, saveNow, time } from '../context';
+import { advanceOneDay, facility, farm, hotbar, inventory, startupBoot, saveNow, time } from '../context';
 import { FACILITIES, type Facility } from '../data/facilities';
 import { HUD_BOTTOM_H } from './bottomBarLayout';
 import { CROP_BY_ID } from '../data/crops';
@@ -33,7 +33,6 @@ import {
   COOP_RECT,
   DOCK_RECT,
   MARKET_RECT,
-  ORCHARD_RECT,
   ORIGIN_X as FARM_ORIGIN_X,
   REGION_HEIGHT,
   VILLAGE_HOUSE_BASE_Y,
@@ -131,7 +130,6 @@ const BITE_DELAY_RANGE = 1200;
 
 // 光标色。角色与作物的配色统一在 art.ts 的 PALETTE 里，
 // 那里也说明了「作物状态色不随节气变」的理由。
-const COLOR_CURSOR = 0xffd54f;
 
 // 渲染深度：装饰 < 地块底色 < 土壤颗粒 < 作物 < 光标 < 邻居 < 角色
 const DEPTH_SCENERY = -1;
@@ -202,7 +200,7 @@ export class FarmScene extends Phaser.Scene {
   private swingUntil = 0;
   /** 此刻是否在移动（走路动画的开关） */
   private movingNow = false;
-  private cursor!: Phaser.GameObjects.Rectangle;
+  private cursor!: Phaser.GameObjects.Ellipse;
 
   /** 程序化生成的纹理键（运行时生成，不是打包进来的图片） */
   /** 每种作物的各阶段纹理：cropId → stage → key */
@@ -242,6 +240,12 @@ export class FarmScene extends Phaser.Scene {
    * 摘第一颗和摘第三颗看起来一模一样 —— 玩家会以为点错了地方（实测反馈正是如此）。
    */
   private pickedSpots = new Map<string, Set<number>>();
+  /** 上次砍/采的时间戳：抡斧节奏冷却，防止连点把树瞬间砍空（2026-10-09） */
+  private lastFacilityHitAt = 0;
+  /** 黑夜遮罩：按当天进度从黄昏渐入到入夜（盖在场景上、UI 之下） */
+  private nightOverlay!: Phaser.GameObjects.Rectangle;
+  /** 本游戏日是否已强制回家过一次（换日重置） */
+  private nightRestSent = false;
   /** 河里的水车（修好后出现并转动） */
   private waterwheelSprite?: Phaser.GameObjects.Image;
 
@@ -347,8 +351,9 @@ export class FarmScene extends Phaser.Scene {
     this.input.mouse?.disableContextMenu();
     this.game.canvas.addEventListener('contextmenu', (e) => e.preventDefault());
 
-    // 开局：有存档就接着玩，没有就新开一局并发放初始种子
-    const mode = loadOrStartNew();
+    // 开局：没有任何时空就先建第一个，否则进入上次激活的那个平行时空。
+    // 「是否再弹选择列表」由 UIScene 按时空数决定（≥2 个才弹）。
+    const mode = startupBoot();
 
     // 角色位置随存档往返；旧档/非法位置回出生点（自己屋里）
     this.px = (playerPos.x + 0.5) * TILE;
@@ -388,6 +393,7 @@ export class FarmScene extends Phaser.Scene {
     this.createCursor();
     this.createPlayer();
     this.createCurtain();
+    this.createNightOverlay();
     // 抛竿的临时图形层（力度条、落点预览）：只建一次，每帧 clear 后重画
     this.castGfx = this.add.graphics().setDepth(DEPTH_CURSOR + 2);
     this.bindRightClick();
@@ -439,6 +445,8 @@ export class FarmScene extends Phaser.Scene {
       }),
       // 时间推进：换季走颜色过渡，同季也要重绘地块（作物生长/枯萎状态变了）
       bus.on('time:changed', (p) => {
+        // 进入新的一天：允许今晚再次触发强制回家
+        this.nightRestSent = false;
         if (p.seasonIndex !== this.colorTo) {
           this.transitionSeasonColors(p.seasonIndex);
         } else {
@@ -459,31 +467,14 @@ export class FarmScene extends Phaser.Scene {
       // 那种状态下随手点在田里最容易误锄掉一块地
       bus.on('help:opened', () => this.setFarmInputEnabled(false)),
       bus.on('help:closed', () => this.setFarmInputEnabled(true)),
-      // 菜单面板（含「清档重开」）：开着时地块必须冻住
+      // 菜单面板（含「时空管理」）：开着时地块必须冻住
       bus.on('menu:opened', () => this.setFarmInputEnabled(false)),
       bus.on('menu:closed', () => this.setFarmInputEnabled(true)),
-      // 清档重开：整块地图回到初始状态，需要整体重绘
-      bus.on('game:restarted', () => {
-        // 角色回到出生点（自己屋里）—— startNewGame 已重置 playerPos
-        this.setTile(playerPos.x, playerPos.y, 'down');
-        this.updateCursor();
-        // 重开回到第 1 日（芒种）：环境色直接归位，不做过渡 ——
-        // 清档本来就是状态归零，再播一段「换季动画」反而误导
-        this.colorFrom = time.currentSeasonIndex;
-        this.colorTo = time.currentSeasonIndex;
-        this.colorMix = 1;
-        this.cameras.main.setBackgroundColor(SEASONS[time.currentSeasonIndex].colors.sky);
-        this.applyTreeTint();
-        this.refreshAllPlots();
-        // 设施次数也归零了（FacilitySystem 跟着 time 一起重置）
-        this.syncPickedWithFacility();
-        this.renderFacilityState();
-        // 🔴 杂物（草 / 石 / 枯枝）必须**重铺**（2026-10-08）
-        // 清档重开只把 farm 的数据恢复成初始，而草石是用 createDebris 画出来的精灵 ——
-        // 数据回来了、精灵却已经不存在，于是**清过的那些格子永远空着**，
-        // 只有刷新页面才会重铺。玩家的观感正是「草和石消失了」。
-        this.rebuildDebris();
-      }),
+      // 世界数据整体换了一份（清档重开 / 切换平行时空 / 新建时空）：
+      // 地块、杂物、角色位置、节气色都要跟着重绘。两条事件走同一个重绘方法 ——
+      // 从 A 时空切到 B 时空时，内存里的世界还是 A 的画，不重绘就是「进度对不上画面」。
+      bus.on('game:restarted', () => this.redrawWorld()),
+      bus.on('slot:entered', () => this.redrawWorld()),
     );
 
     this.events.once(Phaser.Scenes.Events.SHUTDOWN, () => {
@@ -505,6 +496,8 @@ export class FarmScene extends Phaser.Scene {
     this.followPlayer();
     // 黑幕跟着角色跑：尺寸虽大，但位置必须每帧对齐，否则传送后相机会把它甩在身后
     this.curtain.setPosition(this.player.x, this.player.y);
+    // 黑夜遮罩同步：按当天进度调浓度，入夜自动送回屋内
+    this.applyNightShade();
 
     /**
      * 人物动画放在**每帧最开头**（2026-10-04）。
@@ -1019,15 +1012,17 @@ export class FarmScene extends Phaser.Scene {
     const keys = makeSceneryTextures(this);
 
     // ---- 院子东：果园 ----
-    // 果树按行列排布，避开农田网格的右侧留白，玩家仍可走到树间。
-    // 不再另加「果园」大字标签 —— createFacilities 里已有「果园 · 采摘 今日 N/N」
-    // 的木牌，再叠一个黑字纯属噪声（界面精简诉求）
-    for (let row = 0; row < 3; row += 1) {
-      for (let col = 0; col < 3; col += 1) {
-        const x = (ORCHARD_RECT.x1 + 1 + col * 3 + 0.5) * TILE;
-        const y = (ORCHARD_RECT.y1 + 1 + row * 3 + 1) * TILE;
-        this.add.image(x, y, keys.tree).setOrigin(0.5, 1).setScale(0.85).setDepth(DEPTH_SCENERY);
-      }
+    // 果树位置不规则（不排成 3×3 棋盘），与 facilities.ts 果园果子点一一对应。
+    // 每项 [格x, 格y]，格中心 = (x+0.5)*TILE；树根在该格底边，树冠在正上方。
+    const orchardTrees: ReadonlyArray<readonly [number, number]> = [
+      [31, 5], [35, 6], [39, 5],
+      [33, 8], [37, 9], [31, 10],
+      [39, 8], [35, 11], [38, 10],
+    ];
+    for (const [tc, tr] of orchardTrees) {
+      const x = (tc + 0.5) * TILE;
+      const y = (tr + 1) * TILE;
+      this.add.image(x, y, keys.tree).setOrigin(0.5, 1).setScale(0.85).setDepth(DEPTH_SCENERY);
     }
 
     // ---- 院子东：鸡舍与晒场 ----
@@ -1039,7 +1034,20 @@ export class FarmScene extends Phaser.Scene {
       .setScale(0.62)
       .setDepth(DEPTH_SCENERY);
 
-    // 晒场：一片压实的浅色地面，日后放加工台
+    // 鸡窝（2026-10-09）：蛋下在草编的椭圆窝里，与鸡舍 5 个产蛋点位对齐
+    for (const [col, row] of [[30, 17], [31, 18], [33, 16], [35, 17], [36, 18]] as const) {
+      const cx = (col + 0.5) * TILE;
+      const cy = (row + 0.5) * TILE;
+      g.fillStyle(0xb89a5e, 0.95);
+      g.fillEllipse(cx, cy, 28, 15);
+      g.lineStyle(1, 0x8a6f3e, 0.9);
+      g.strokeEllipse(cx, cy, 28, 15);
+      // 窝内一点草色，避免就是一个纯色椭圆
+      g.fillStyle(0x9a7d44, 0.9);
+      g.fillEllipse(cx, cy + 2, 18, 8);
+    }
+
+    // 晒场：一片压实的浅色地面
     g.fillStyle(0xd8c79a, 0.55);
     g.fillRect(
       WORKSHOP_RECT.x1 * TILE,
@@ -1047,6 +1055,28 @@ export class FarmScene extends Phaser.Scene {
       (WORKSHOP_RECT.x2 - WORKSHOP_RECT.x1 + 1) * TILE,
       (WORKSHOP_RECT.y2 - WORKSHOP_RECT.y1 + 1) * TILE,
     );
+
+    // 晒场酱缸（2026-10-09）：原来只是一片空地，太简陋。
+    // 一排粗陶缸 + 缸口，腌菜/晒酱就靠它们；与可交互产出物 (42,16)/(45,18) 错开，不挡点击。
+    for (const [col, row] of [[43, 15], [45, 16], [46, 18]] as const) {
+      const cx = (col + 0.5) * TILE;
+      const cy = (row + 0.5) * TILE;
+      g.fillStyle(0x7a4a32, 1);
+      g.fillEllipse(cx, cy, 22, 17);
+      g.fillStyle(0x5a3222, 1);
+      g.fillEllipse(cx, cy - 3, 13, 7);
+      g.fillStyle(0x3a1e12, 1);
+      g.fillEllipse(cx, cy - 3, 9, 4);
+    }
+    // 晒匾：一块扁圆竹匾摊在边上，丰富晒场层次
+    for (const [col, row] of [[42, 18], [44, 15]] as const) {
+      const cx = (col + 0.5) * TILE;
+      const cy = (row + 0.5) * TILE;
+      g.fillStyle(0xc9a86a, 0.95);
+      g.fillEllipse(cx, cy, 24, 8);
+      g.lineStyle(1, 0x9a7d44, 0.9);
+      g.strokeEllipse(cx, cy, 24, 8);
+    }
 
     // ---- 村东：树林（2026-10-04 合并林间 + 树林，捡菌与伐木同一处）----
     // 一整片林子的地面。原来是两块（林间 30–44、树林 45–49），
@@ -1072,6 +1102,35 @@ export class FarmScene extends Phaser.Scene {
     // （woodSpotsAt() 也就不需要了）。
     //
     // 密度（每 2 格 1 棵，沿两条走道两侧）已由 spots 的位置直接表达。
+
+    // 林子里的杂草与枯树干（纯装饰，不可点）：让林子不只有树，还有地面细节。
+    // 枯树干是短粗棕桩，草是几撇嫩绿短线，错落散布在树间空隙。
+    const grassSpots: Array<[number, number]> = [
+      [18, 44], [24, 47], [28, 51], [35, 46], [40, 54], [46, 44],
+      [52, 49], [58, 46], [64, 52], [72, 47], [79, 50], [86, 46],
+      [22, 55], [38, 49], [48, 55], [60, 54], [75, 53], [84, 55],
+    ];
+    g.lineStyle(1.5, 0x6fae4e, 0.8);
+    for (const [gc, gr] of grassSpots) {
+      const gx = (gc + 0.5) * TILE;
+      const gy = (gr + 0.8) * TILE;
+      g.lineBetween(gx - 3, gy, gx - 1, gy - 5);
+      g.lineBetween(gx, gy, gx, gy - 6);
+      g.lineBetween(gx + 1, gy, gx + 3, gy - 5);
+    }
+    // 枯树干：短棕桩
+    const stumpSpots: Array<[number, number]> = [
+      [26, 45], [44, 51], [56, 44], [69, 52], [82, 47],
+    ];
+    g.fillStyle(0x6b4a2e, 0.95);
+    for (const [sc, sr] of stumpSpots) {
+      const sx = (sc + 0.5) * TILE;
+      const sy = (sr + 0.6) * TILE;
+      g.fillRect(sx - 3, sy - 8, 6, 10);
+      g.fillStyle(0x8a6240, 0.95);
+      g.fillRect(sx - 3, sy - 8, 6, 2);
+      g.fillStyle(0x6b4a2e, 0.95);
+    }
 
     // 林间**不立路牌**（2026-10-02）：它的用法就该和割草一样 ——
     // 拿着镰刀走过去，看见蘑菇直接点。立一块「林间 · 拾取」的牌子反而把
@@ -1137,20 +1196,16 @@ export class FarmScene extends Phaser.Scene {
       const x = this.tileCenterX(f.x);
       const y = this.tileCenterY(f.y);
 
-      // 牌子：深木色底 + 浅色边，与路牌同一套视觉语言
-      const plate = this.add.rectangle(x, y - 26, 84, 30, 0x6b4a2a, 0.92).setDepth(DEPTH_SCENERY + 1);
-      plate.setStrokeStyle(1, 0xd9c9a3, 0.85);
-
-      const label = addText(this, x, y - 26, '', {
+      // 所见即所得（2026-10-09）：不再立「树林·采集 日 6/6」这种文字牌。
+      // 产出物（树/果子/蛋）直接摆在场景里，看见什么就点什么。
+      // 点击热区下方保留——它只是透明判定区，不再有木牌底板和文字。
+      this.facilityLabels.push({ id: f.id, text: addText(this, x, y - 26, '', {
         fontFamily: FONT_FAMILY,
         fontSize: '12px',
         color: '#f4e6c8',
         align: 'center',
         lineSpacing: 2,
-      })
-        .setOrigin(0.5, 0.5)
-        .setDepth(DEPTH_SCENERY + 2);
-      this.facilityLabels.push({ id: f.id, text: label });
+      }).setOrigin(0.5, 0.5).setDepth(DEPTH_SCENERY + 2).setAlpha(0) });
 
       // 牌子热区：覆盖判定半径。这里**仍然要求玩家走到跟前** ——
       // 牌子是一个抽象的点，允许隔空点它会让「走位」这层设计失效
@@ -1478,6 +1533,10 @@ export class FarmScene extends Phaser.Scene {
    * （东西晃一下、飘出「1/3」），玩家才知道「我在砍它，还差两下」。
    */
   private hitFacilitySpot(f: Facility, spotIndex: number): void {
+    // 抡斧节奏冷却：500ms 内不重复结算，动作看起来是一斧一斧抡出来的，不是连点
+    const now = this.time.now;
+    if (now - this.lastFacilityHitAt < 500) return;
+    this.lastFacilityHitAt = now;
     // 交互动作一律延后一拍（见 deferAction 的注释：输入回调里直接改状态会卡死）
     this.deferAction(() => {
       const list = this.facilityPickups.get(f.id);
@@ -2141,6 +2200,33 @@ export class FarmScene extends Phaser.Scene {
    * 清除时按格清（farm 层仍是「一格一个杂物」），视觉与逻辑解耦。
    */
   /**
+   * 世界数据整体换了一份之后，把画面同步到新数据上。
+   *
+   * 两个事件共用：
+   *   - `game:restarted` —— 旧版清档重开（保留入口）
+   *   - `slot:entered`   —— 启动选时空 / 切换平行时空 / 新建时空
+   *
+   * 切时空和清档重开对画面来说是同一件事：内存里的世界是旧一份数据画的，
+   * 现在数据换成新一份了，地块、杂物、角色位置、节气色都要重画。
+   */
+  private redrawWorld(): void {
+    // 角色落位：startNewGame / loadOrStartNewInner 已把 playerPos 设好
+    this.setTile(playerPos.x, playerPos.y, 'down');
+    this.updateCursor();
+    // 环境色直接归位到当前节气，不做换季过渡 —— 世界是整体换的，不是一天天过渡来的
+    this.colorFrom = time.currentSeasonIndex;
+    this.colorTo = time.currentSeasonIndex;
+    this.colorMix = 1;
+    this.cameras.main.setBackgroundColor(SEASONS[time.currentSeasonIndex].colors.sky);
+    this.applyTreeTint();
+    this.refreshAllPlots();
+    this.syncPickedWithFacility();
+    this.renderFacilityState();
+    // 草/石/枯枝是画出来的精灵，数据换了必须重铺，否则旧时空清过的格子永久空着
+    this.rebuildDebris();
+  }
+
+  /**
    * 把所有杂物精灵销毁后按当前 farm 数据重铺一遍（2026-10-08）。
    *
    * 为什么需要它：清档重开（`game:restarted`）只重置了**数据**，
@@ -2233,8 +2319,8 @@ export class FarmScene extends Phaser.Scene {
   }
 
   private createCursor(): void {
-    this.cursor = this.add.rectangle(0, 0, TILE - 2, TILE - 2);
-    this.cursor.setStrokeStyle(2, COLOR_CURSOR, 0.9);
+    // 脚底下的选中标记：柔和的半透明椭圆阴影，不再用黄色方框
+    this.cursor = this.add.ellipse(0, 0, TILE - 8, TILE - 16, 0x1a2a12, 0.28);
     this.cursor.setDepth(DEPTH_CURSOR);
   }
 
@@ -2935,6 +3021,36 @@ export class FarmScene extends Phaser.Scene {
   }
 
   /**
+   * 黑夜遮罩（2026-10-09）：随当天进度从黄昏渐入到入夜，
+   * 到夜里自动把角色送回屋内，强制休息，让伐木与再生达成平衡。
+   * 盖在场景之上、UI 之下（depth 5000 < curtain 9999），跟随相机。
+   */
+  private createNightOverlay(): void {
+    this.nightOverlay = this.add
+      .rectangle(0, 0, 4096, 4096, 0x0a1430, 0)
+      .setDepth(5000);
+  }
+
+  /** 每帧按当天进度刷新黑夜遮罩浓度，并在入夜时强制回家休息 */
+  private applyNightShade(): void {
+    const p = time.dayProgress;
+    // 0~0.7 白天透亮；0.7~0.9 黄昏渐入；0.9 之后入夜（最深 alpha 0.5）
+    const target = p <= 0.7 ? 0 : p >= 0.9 ? 0.5 : ((p - 0.7) / 0.2) * 0.5;
+    this.nightOverlay.setAlpha(target);
+    this.nightOverlay.setPosition(this.player.x, this.player.y);
+
+    // 入夜（进度 ≥0.85）：自动传送回出生点（屋内），每游戏日只触发一次
+    if (p >= 0.85 && !this.nightRestSent) {
+      this.nightRestSent = true;
+      const home = this.findStandableNear(PLAYER_SPAWN.x, PLAYER_SPAWN.y) ?? { x: PLAYER_SPAWN.x, y: PLAYER_SPAWN.y };
+      this.px = (home.x + 0.5) * TILE;
+      this.py = (home.y + 0.5) * TILE;
+      this.player.setPosition(this.px, this.py);
+      bus.emit('ui:message', { text: '天黑了，回家休息吧 —— 明日再进山', kind: 'info' });
+    }
+  }
+
+  /**
    * 门/路牌的右键热区（需求 10 与 17）。
    *
    * 进屋与走路牌都改成「走到近前 + 右键点击」：走路是移动、点门是交互，
@@ -3129,9 +3245,9 @@ export class FarmScene extends Phaser.Scene {
     }
     this.cursor.setVisible(true);
     this.cursor.setPosition(this.cellX(cell.col), this.cellY(cell.row));
-    // 未选到种子时把光标描边转成警示色，让「没有种子」这件事在场景里可见
+    // 未选到种子时阴影变浅，提示「没有种子」
     const noSeed = hotbar.selectedSeedItemId === null;
-    this.cursor.setStrokeStyle(2, noSeed ? 0xff8a65 : COLOR_CURSOR, noSeed ? 0.65 : 0.9);
+    (this.cursor as Phaser.GameObjects.Ellipse).setFillStyle(0x1a2a12, noSeed ? 0.12 : 0.28);
   }
 
   // -------------------------------------------------------------------------

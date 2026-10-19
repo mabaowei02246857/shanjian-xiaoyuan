@@ -9,6 +9,9 @@ import {
   advanceOneDay,
   buyBait,
   buybackFromNpc,
+  createNewSlot,
+  deleteSlotById,
+  enterSlot,
   loadOrStartNew,
   repairWaterwheel,
   restartGame,
@@ -19,7 +22,7 @@ import {
 import { SAVE_KEY } from '../src/systems/saveSystem';
 import { TOTAL_DAYS } from '../src/data/seasons';
 import { isFinalDay } from '../src/systems/timeSystem';
-import { collect, makeWorld } from './helpers';
+import { cloneStore, collect, makeWorld } from './helpers';
 
 /**
  * 一局游戏的编排 —— 开局、存档、读档、重开。
@@ -115,9 +118,9 @@ describe('saveNow / loadOrStartNew', () => {
       plot: w.farm.lifecycleAt(0, 0),
     };
 
-    // 模拟刷新：同一份存储，全新的系统实例
+    // 模拟刷新：把整份存储（槽存档 + 索引 + 激活槽）搬到全新的系统实例
     const fresh = makeWorld();
-    fresh.store.set(SAVE_KEY, w.store.get(SAVE_KEY)!);
+    cloneStore(w.store, fresh.store);
 
     expect(loadOrStartNew(fresh.world)).toBe('loaded');
     expect(fresh.time.currentDay).toBe(expected.day);
@@ -134,13 +137,14 @@ describe('saveNow / loadOrStartNew', () => {
     w.time.setDay(15);
     saveNow(w.world);
 
-    // 把存档里的网格改大，制造「来自另一套网格配置的存档」
-    const raw = JSON.parse(w.store.get(SAVE_KEY)!);
+    // 把当前槽存档里的网格改大，制造「来自另一套网格配置的存档」
+    const slotKey = `${SAVE_KEY}.${w.save.activeSlot}`;
+    const raw = JSON.parse(w.store.get(slotKey)!);
     raw.farm.cols += 1;
-    w.store.set(SAVE_KEY, JSON.stringify(raw));
+    w.store.set(slotKey, JSON.stringify(raw));
 
     const w2 = makeWorld();
-    w2.store.set(SAVE_KEY, w.store.get(SAVE_KEY)!);
+    cloneStore(w.store, w2.store);
 
     expect(loadOrStartNew(w2.world)).toBe('new');
     expect(w2.time.currentDay).toBe(1);
@@ -148,14 +152,15 @@ describe('saveNow / loadOrStartNew', () => {
   });
 });
 
-describe('restartGame —— 顺序正确性（本次修复的 bug）', () => {
-  it('清档重开后全部系统都回到初始状态', () => {
+describe('restartGame —— 创建平行时空（旧档保留）', () => {
+  it('重开后全部系统都回到初始状态，且新时空已落盘', () => {
     const w = makeWorld();
     startNewGame(w.world);
     w.farm.act(0, 0);
     w.farm.act(0, 0, { seedItemId: SEED });
     w.time.setDay(12);
     w.economy.buy(SEED, 1);
+    const slotCountBefore = w.save.listSlots().length;
 
     restartGame(w.world);
 
@@ -164,19 +169,20 @@ describe('restartGame —— 顺序正确性（本次修复的 bug）', () => {
     expect(w.farm.lifecycleAt(0, 0)).toBe('wild');
     expect(w.inventory.countOf(SEED)).toBe(STARTER_SEED_COUNT);
     expect(w.save.hasSave()).toBe(true);
+    // 旧时空没有被删：槽位只多了一个
+    expect(w.save.listSlots().length).toBe(slotCountBefore + 1);
   });
 
-  it('game:restarted 广播时，农田已经回到初始状态', () => {
+  it('slot:entered 广播时，农田已经回到初始状态', () => {
     const w = makeWorld();
     startNewGame(w.world);
     w.farm.act(0, 0);
     w.farm.act(0, 0, { seedItemId: SEED });
     expect(w.farm.lifecycleAt(0, 0)).toBe('growing');
 
-    // 这是本文件的核心断言：事件到达时状态必须已经是「新局」。
-    // 若哪天有人把广播位置挪到重置之前，这条会立刻变红。
+    // 核心断言：事件到达时状态必须已经是「新局」，画面重绘才能与数据对齐。
     let stateWhenNotified: string | null = null;
-    w.bus.on('game:restarted', () => {
+    w.bus.on('slot:entered', () => {
       stateWhenNotified = w.farm.lifecycleAt(0, 0);
     });
 
@@ -184,25 +190,23 @@ describe('restartGame —— 顺序正确性（本次修复的 bug）', () => {
     expect(stateWhenNotified).toBe('wild');
   });
 
-  it('save:cleared 发生在重置之前，因此不能拿它当界面重绘的信号', () => {
+  it('旧时空的进度保留在另一个槽里，没有被抹掉', () => {
     const w = makeWorld();
     startNewGame(w.world);
-    w.farm.act(0, 0);
-    w.farm.act(0, 0, { seedItemId: SEED });
-
-    let stateAtClear: string | null = null;
-    w.bus.on('save:cleared', () => {
-      stateAtClear = w.farm.lifecycleAt(0, 0);
-    });
+    w.time.setDay(12);
+    w.economy.spend(100);
+    saveNow(w.world);
+    const oldSlot = w.save.activeSlot!;
 
     restartGame(w.world);
 
-    // 记录这个事实，说明为什么必须另加 game:restarted
-    expect(stateAtClear).toBe('growing');
-    expect(stateAtClear).not.toBe('wild');
+    // 切到新时空后，旧槽的存档还在、第 12 天的进度没丢
+    const oldSlotData = enterSlot(w.world, oldSlot);
+    expect(oldSlotData).toBe('loaded');
+    expect(w.time.currentDay).toBe(12);
   });
 
-  it('重开时清空上一局的埋点，避免两次会话的数据混在一起', () => {
+  it('重开不清埋点：平行世界之间行为数据累积（被试隔离走管理面板）', () => {
     const w = makeWorld();
     startNewGame(w.world);
     w.farm.act(0, 0);
@@ -211,12 +215,11 @@ describe('restartGame —— 顺序正确性（本次修复的 bug）', () => {
 
     restartGame(w.world);
 
-    // 重开之后只剩新局产生的记录（重置过程中各系统自身的广播）
-    const names = w.analytics.all().map((r) => r.name);
-    expect(names).not.toContain('plot:stateChanged');
+    // 多时空后，埋点是全局的（可用性测试换被试由管理面板清），旧记录仍在
+    expect(w.analytics.size).toBeGreaterThan(0);
   });
 
-  it('重开后重落一次会话零点（清空的数据需要一个新起点）', () => {
+  it('新时空诞生重落一次会话零点', () => {
     const w = makeWorld();
     startNewGame(w.world);
     w.analytics.clear();
@@ -246,10 +249,10 @@ describe('restartGame —— 顺序正确性（本次修复的 bug）', () => {
     expect(w.analytics.countOf('session:start')).toBe(1);
   });
 
-  it('重开后 game:restarted 只广播一次', () => {
+  it('重开后 slot:entered 只广播一次', () => {
     const w = makeWorld();
     startNewGame(w.world);
-    const events = collect(w.bus, 'game:restarted');
+    const events = collect(w.bus, 'slot:entered');
     restartGame(w.world);
     expect(events).toHaveLength(1);
     expect(events[0].day).toBe(1);
@@ -268,6 +271,63 @@ describe('restartGame —— 顺序正确性（本次修复的 bug）', () => {
     expect(w.farm.lifecycleAt(0, 0)).toBe('wild');
     expect(w.inventory.countOf(SEED)).toBe(STARTER_SEED_COUNT);
     expect(w.relation.stageOf('N01')).toBe(0);
+  });
+});
+
+describe('平行时空：创建 / 切换 / 删除', () => {
+  it('创建新时空后槽位 +1，且世界是全新的', () => {
+    const w = makeWorld();
+    startNewGame(w.world);
+    w.time.setDay(10);
+    w.economy.spend(50);
+
+    const r = createNewSlot(w.world, '平行世界');
+    expect(r.ok).toBe(true);
+    expect(w.time.currentDay).toBe(1);
+    expect(w.save.listSlots()).toHaveLength(2);
+  });
+
+  it('名字为空 / 超长时拒绝创建', () => {
+    const w = makeWorld();
+    expect(createNewSlot(w.world, '   ').ok).toBe(false);
+    expect(createNewSlot(w.world, '这是一个特别特别特别长的时空名字').ok).toBe(false);
+  });
+
+  it('切换时空后两边进度互不污染', () => {
+    const w = makeWorld();
+    startNewGame(w.world);
+    w.time.setDay(8);
+    saveNow(w.world);
+    const slotA = w.save.activeSlot!;
+
+    createNewSlot(w.world, 'B 世界');
+    w.time.setDay(20);
+    saveNow(w.world);
+
+    enterSlot(w.world, slotA);
+    expect(w.time.currentDay).toBe(8);
+  });
+
+  it('删除当前时空会自动切到剩余的时空', () => {
+    const w = makeWorld();
+    startNewGame(w.world);
+    const slotA = w.save.activeSlot!;
+    createNewSlot(w.world, 'B 世界');
+    const slotB = w.save.activeSlot!;
+
+    deleteSlotById(w.world, slotB);
+    // 当前时空被删，自动回到 A
+    expect(w.save.activeSlot).toBe(slotA);
+    expect(w.save.listSlots()).toHaveLength(1);
+  });
+
+  it('删除最后一个时空后自动再建一个，不会黑屏', () => {
+    const w = makeWorld();
+    startNewGame(w.world);
+    const only = w.save.activeSlot!;
+    deleteSlotById(w.world, only);
+    expect(w.save.listSlots().length).toBeGreaterThanOrEqual(1);
+    expect(w.save.activeSlot).not.toBeNull();
   });
 });
 
@@ -291,7 +351,7 @@ describe('advanceOneDay —— 推进一日（按钮与快捷键共用这一份�
     advanceOneDay(w.world);
 
     const other = makeWorld();
-    other.store.set(SAVE_KEY, w.store.get(SAVE_KEY)!);
+    cloneStore(w.store, other.store);
     expect(loadOrStartNew(other.world)).toBe('loaded');
     expect(other.time.currentDay).toBe(3);
   });
@@ -320,7 +380,7 @@ describe('advanceOneDay —— 推进一日（按钮与快捷键共用这一份�
     saveNow(w.world);
 
     const other = makeWorld();
-    other.store.set(SAVE_KEY, w.store.get(SAVE_KEY)!);
+    cloneStore(w.store, other.store);
     expect(loadOrStartNew(other.world)).toBe('loaded');
 
     expect(other.time.speed).toBe(24);

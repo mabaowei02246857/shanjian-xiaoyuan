@@ -344,16 +344,15 @@ export class FarmSystem {
       return seed / 4294967296;
     };
 
-    // 约 55% 的格子长草（每格还会在渲染层叠 1–3 株，见 FarmScene.createDebris），
-    // 石块与枯枝另算 10% + 10% —— 草地要一眼看出「荒着」，
-    // 石头太多会变成障碍赛，枯枝太多则把「捡一根」的惊喜摊薄
+    // 加密杂物（2026-10-09 用户反馈「杂草枯木都少」）：
+    // 杂草约 61%、石头 12%、枯枝 12% —— 整片地一眼「荒着、有得清」。
     for (let row = 0; row < this.rows - 1; row += 1) {
       for (let col = 0; col < this.cols; col += 1) {
         if (row < 3 && col < 3) continue; // 入口 3×3 保持干净
         const r = rnd();
-        if (r < 0.1) this.debris.set(`${col},${row}`, 'rock');
-        else if (r < 0.2) this.debris.set(`${col},${row}`, 'branch');
-        else if (r < 0.75) this.debris.set(`${col},${row}`, 'weed');
+        if (r < 0.12) this.debris.set(`${col},${row}`, 'rock');
+        else if (r < 0.24) this.debris.set(`${col},${row}`, 'branch');
+        else if (r < 0.85) this.debris.set(`${col},${row}`, 'weed');
       }
     }
   }

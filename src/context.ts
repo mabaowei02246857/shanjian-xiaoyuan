@@ -13,10 +13,15 @@ import {
   advanceOneDay as sessionAdvanceOneDay,
   buyBait as sessionBuyBait,
   buybackFromNpc as sessionBuyback,
+  createNewSlot as sessionCreateNewSlot,
+  deleteSlotById as sessionDeleteSlot,
+  enterSlot as sessionEnterSlot,
   loadOrStartNew as sessionLoadOrStartNew,
+  renameSlotById as sessionRenameSlot,
   repairWaterwheel as sessionRepairWaterwheel,
   restartGame as sessionRestartGame,
   saveNow as sessionSaveNow,
+  startupBoot as sessionStartupBoot,
   startNewGame as sessionStartNewGame,
   takeSnapshot,
 } from './session';
@@ -59,7 +64,11 @@ const save = new SaveSystem(bus, store);
  * 放在最后意味着不会把各系统构造时的初始广播也记进去，
  * 数据集里留下的才是真正的玩法行为。
  */
-const analytics = new AnalyticsSystem(bus, store);
+// slotId 注入：埋点按平行时空隔离（2026-10-16）。
+// 必须在 save 之后 —— 这里只取函数引用，实际调用发生在运行时。
+const analytics = new AnalyticsSystem(bus, store, {
+  slotId: () => save.activeSlot,
+});
 
 // 背包一变就校正选中态：避免出现「选中了一个已经用完的种子，点不动地」的卡壳感
 bus.on('inventory:changed', () => hotbar.ensureValid(inventory));
@@ -87,14 +96,29 @@ export const startNewGame = (): void => sessionStartNewGame(world);
 /** 立即存档 */
 export const saveNow = (): boolean => sessionSaveNow(world);
 
-/** 读档；没有存档则开新局 */
+/** 读档；没有存档则开新局（按当前激活槽） */
 export const loadOrStartNew = (): 'loaded' | 'new' => sessionLoadOrStartNew(world);
+
+/** 启动决策：没有时空就建第一个，否则进入上次激活的时空 */
+export const startupBoot = (): 'loaded' | 'new' => sessionStartupBoot(world);
 
 /** 推进一个游戏日（界面按钮与快捷键共用这一份实现） */
 export const advanceOneDay = (): { ok: boolean; day: number } => sessionAdvanceOneDay(world);
 
-/** 清档并重开 */
+/** 另开一个平行时空（旧时空全部保留，默认命名，可后续改名） */
 export const restartGame = (): void => sessionRestartGame(world);
+
+/** 切换到指定时空并重绘世界 */
+export const enterSlot = (slotId: string): 'loaded' | 'new' => sessionEnterSlot(world, slotId);
+
+/** 创建新时空并进入；失败返回原因 */
+export const createNewSlot = (name: string) => sessionCreateNewSlot(world, name);
+
+/** 删除指定时空；删的是当前时空会自动切走 */
+export const deleteSlotById = (slotId: string): void => sessionDeleteSlot(world, slotId);
+
+/** 重命名时空 */
+export const renameSlotById = (slotId: string, name: string): boolean => sessionRenameSlot(world, slotId, name);
 
 /** 邻居服务：卖给阿云（高价收购当天紧俏作物） */
 export const buybackFromNpc = () => sessionBuyback(world, world.time.currentDay);

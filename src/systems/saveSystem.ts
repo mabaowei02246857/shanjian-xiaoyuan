@@ -15,11 +15,54 @@ import type { KVStore } from './storage';
  * 存档模块一行都不用动。装配的活儿留在场景层（最上层）做。
  *
  * 本模块不依赖 Phaser 与 localStorage（存储经 KVStore 注入）。
+ *
+ * ---------------------------------------------------------------------------
+ * 2026-10-09 多平行时空改造：
+ *
+ * 原设计是「一个网站一个存档」（固定 key `sjy.save.v1`），想重新开始只能
+ * `clear()` 把旧档整个删掉。现在改为**多槽位**：每个平行时空一个独立槽，
+ * 玩家可同时保留多条进度、各自命名，进游戏时选择进入哪个时空。
+ *
+ * 存储布局：
+ *   sjy.slots.v1            槽索引（id / 名字 / 创建时间），一份
+ *   sjy.activeSlot.v1       当前激活槽 id（记住上次进的是哪个时空）
+ *   sjy.save.v1.&lt;slotId&gt;    每个槽各自的 SaveGame JSON
+ *
+ * 旧 key `sjy.save.v1`（无后缀）在首次启动时自动迁移为槽 `slot_1`，
+ * 老玩家的进度不会丢。
  */
 
-/** 存储键。带版本号，将来结构不兼容时直接换键名而不是原地改语义 */
+/** 旧版单存档 key（仅用于一次性迁移，之后不再读写） */
 export const SAVE_KEY = 'sjy.save.v1';
 
+/** 槽索引 key */
+export const SLOT_INDEX_KEY = 'sjy.slots.v1';
+/** 激活槽 key */
+export const ACTIVE_SLOT_KEY = 'sjy.activeSlot.v1';
+
+/** 最多同时保留几个平行时空。localStorage 配额远够，这是给选择列表控长度的 */
+export const MAX_SLOTS = 8;
+
+/** 槽名长度上限（界面一行显示） */
+export const MAX_SLOT_NAME_LEN = 12;
+
+/** 槽的静态信息（索引里持久化的部分） */
+export interface SlotMeta {
+  /** 槽 id，形如 slot_1 */
+  id: string;
+  /** 玩家给这个时空起的名字 */
+  name: string;
+  /** 创建时刻（毫秒） */
+  createdAt: number;
+}
+
+/** 槽 + 从存档里读出来的展示信息（选择界面用） */
+export interface SlotInfo extends SlotMeta {
+  /** 该时空已玩到第几天；存档缺失/损坏时为 null */
+  day: number | null;
+  /** 该存档最后保存时刻；无存档为 null */
+  savedAt: number | null;
+}
 
 /** 当前存档结构版本 */
 /**
@@ -93,29 +136,144 @@ export type SaveSnapshot = Omit<SaveGame, 'version' | 'savedAt'>;
 
 export class SaveSystem {
   private lastAt: number | null = null;
+  /** 当前激活槽 id。为 null 时 save/load 都不工作（必须先选/建槽） */
+  private activeSlotId: string | null = null;
 
   constructor(
     private readonly bus: EventBus,
     private readonly store: KVStore,
     /** 时间源可注入，使单测不必依赖真实时钟 */
     private readonly now: () => number = () => Date.now(),
-  ) {}
+  ) {
+    this.migrateLegacySave();
+    // 恢复上次的激活槽
+    try {
+      const active = this.store.get(ACTIVE_SLOT_KEY);
+      if (active && this.readIndex().some((s) => s.id === active)) {
+        this.activeSlotId = active;
+      }
+    } catch {
+      // 读不到就当没有，不抛
+    }
+  }
 
   /** 最近一次成功存档的时刻，供界面显示「已保存」提示 */
   get lastSavedAt(): number | null {
     return this.lastAt;
   }
 
-  /** 是否存在可读取的存档 */
-  hasSave(): boolean {
-    return this.read() !== null;
+  /** 当前激活槽 id（没有则 null） */
+  get activeSlot(): string | null {
+    return this.activeSlotId;
   }
 
-  /** 写入存档 */
+  /**
+   * 指定激活槽。之后 save/load 都落在这个槽上。
+   * id 不在索引里时静默不生效（返回 false），防止脏 id 写花存储。
+   */
+  setActiveSlot(id: string): boolean {
+    if (!this.readIndex().some((s) => s.id === id)) return false;
+    this.activeSlotId = id;
+    try {
+      this.store.set(ACTIVE_SLOT_KEY, id);
+    } catch {
+      // 记不住上次进哪个时空而已，不影响本局
+    }
+    return true;
+  }
+
+  // ------------------------------------------------------------------
+  // 槽位管理
+  // ------------------------------------------------------------------
+
+  /** 列出全部时空（按创建先后），附带每局的第几天与最后保存时间 */
+  listSlots(): SlotInfo[] {
+    return this.readIndex().map((meta) => {
+      const data = this.readSlot(meta.id);
+      return {
+        ...meta,
+        day: data ? data.day : null,
+        savedAt: data ? data.savedAt : null,
+      };
+    });
+  }
+
+  /**
+   * 创建一个新时空。名字会 trim 后使用。
+   * 失败原因：空名 / 超长 / 槽位已满。
+   */
+  createSlot(rawName: string): { ok: true; slot: SlotMeta } | { ok: false; reason: string } {
+    const name = rawName.trim();
+    if (!name) return { ok: false, reason: '给这个时空起个名字吧' };
+    if (name.length > MAX_SLOT_NAME_LEN) {
+      return { ok: false, reason: `名字最多 ${MAX_SLOT_NAME_LEN} 个字` };
+    }
+    const index = this.readIndex();
+    if (index.length >= MAX_SLOTS) {
+      return { ok: false, reason: `最多保留 ${MAX_SLOTS} 个时空，先删掉不用的` };
+    }
+
+    const id = this.nextSlotId(index);
+    const meta: SlotMeta = { id, name, createdAt: this.now() };
+    this.writeIndex([...index, meta]);
+    this.activeSlotId = id;
+    try {
+      this.store.set(ACTIVE_SLOT_KEY, id);
+    } catch {
+      // 同上，不影响创建
+    }
+    return { ok: true, slot: meta };
+  }
+
+  /** 重命名一个时空。id 不存在时返回 false */
+  renameSlot(id: string, rawName: string): boolean {
+    const name = rawName.trim();
+    if (!name || name.length > MAX_SLOT_NAME_LEN) return false;
+    const index = this.readIndex();
+    const i = index.findIndex((s) => s.id === id);
+    if (i < 0) return false;
+    index[i] = { ...index[i], name };
+    this.writeIndex(index);
+    return true;
+  }
+
+  /**
+   * 删除一个时空（连同它的进度一起抹掉）。
+   * 若删的是当前激活槽，激活指针一并清空 —— 调用方（session）负责把游戏
+   * 切到别的槽或新开一个，避免「激活槽没了但游戏还挂着旧内存状态」。
+   */
+  deleteSlot(id: string): void {
+    this.writeIndex(this.readIndex().filter((s) => s.id !== id));
+    try {
+      this.store.remove(this.slotKey(id));
+    } catch {
+      // 槽存档本来就不存在也无所谓
+    }
+    if (this.activeSlotId === id) {
+      this.activeSlotId = null;
+      try {
+        this.store.remove(ACTIVE_SLOT_KEY);
+      } catch {
+        // ignore
+      }
+    }
+  }
+
+  // ------------------------------------------------------------------
+  // 存 / 读（针对激活槽）
+  // ------------------------------------------------------------------
+
+  /** 激活槽是否已有可读进度 */
+  hasSave(): boolean {
+    return this.activeSlotId !== null && this.readSlot(this.activeSlotId) !== null;
+  }
+
+  /** 写入当前激活槽。没选槽 / 配额满时返回 false，游戏不崩 */
   save(snapshot: SaveSnapshot): boolean {
+    if (!this.activeSlotId) return false;
     const payload: SaveGame = { version: SAVE_VERSION, savedAt: this.now(), ...snapshot };
     try {
-      this.store.set(SAVE_KEY, JSON.stringify(payload));
+      this.store.set(this.slotKey(this.activeSlotId), JSON.stringify(payload));
     } catch {
       // 存储写入失败（配额满 / 隐私模式）不应让游戏崩掉，只是这一局不落盘
       return false;
@@ -126,37 +284,166 @@ export class SaveSystem {
   }
 
   /**
-   * 读取存档。
+   * 读取当前激活槽。
    * 版本不符、结构缺失、JSON 损坏一律返回 null ——
    * 调用方看到 null 就走新开一局的流程，而不是带着半截数据继续跑。
    */
   load(): SaveGame | null {
-    const data = this.read();
+    if (!this.activeSlotId) return null;
+    const data = this.readSlot(this.activeSlotId);
     if (!data) return null;
     this.bus.emit('save:loaded', { day: data.day });
     return data;
   }
 
-  /** 清除存档（重开一局） */
+  /**
+   * 清空**全部**时空与索引（被试隔离 / 换主持人用）。
+   * 与「删除单个时空」的区别：这是把整个存储清零，供可用性测试换下一位被试。
+   */
   clear(): void {
-    this.store.remove(SAVE_KEY);
+    for (const s of this.readIndex()) {
+      try {
+        this.store.remove(this.slotKey(s.id));
+      } catch {
+        // ignore
+      }
+    }
+    try {
+      this.store.remove(SLOT_INDEX_KEY);
+      this.store.remove(ACTIVE_SLOT_KEY);
+    } catch {
+      // ignore
+    }
+    this.activeSlotId = null;
     this.lastAt = null;
     this.bus.emit('save:cleared', {});
   }
 
-  /** 导出为 JSON 字符串，对应交付物 D3 的数据归档需求 */
+  /** 导出当前激活槽为 JSON 字符串，对应交付物 D3 的数据归档需求 */
   exportJSON(): string | null {
-    const data = this.read();
+    if (!this.activeSlotId) return null;
+    const data = this.readSlot(this.activeSlotId);
     return data ? JSON.stringify(data, null, 2) : null;
   }
 
-  // -------------------------------------------------------------------------
+  // ------------------------------------------------------------------
+  // 内部
+  // ------------------------------------------------------------------
 
-  /** 读取并校验。校验不通过返回 null，不抛错 */
-  private read(): SaveGame | null {
+  /** 槽存档 key */
+  private slotKey(id: string): string {
+    return `${SAVE_KEY}.${id}`;
+  }
+
+  /** 从索引里算下一个槽 id：slot_1, slot_2, … */
+  /**
+   * 生成新时空 id —— **永不复用已删除的 id**（2026-10-16）。
+   *
+   * 🔴 原来算的是「现有槽里最大编号 + 1」。删掉最后一个槽之后 index 变成空，
+   * max 回到 0，于是新槽又叫 `slot_1` —— 和被删掉的那个**同名**。
+   *
+   * 后果不是「看起来一样」那么简单：删槽会触发 `startNewGame()`，
+   * 那一串重置广播（time:changed / inventory:changed / money:changed …）
+   * 产生的埋点记录会被打上 `slot_1`，于是**新时空的记录混进了旧时空的名下**。
+   * 实测删完剩 11 条挂在已删除的 slot_1 上，谁看都以为是旧数据没清干净。
+   *
+   * 现在单独存一个单调递增的计数器（`sjy.slotSeq.v1`）：
+   * id 只增不减，删掉的号码作废。这样任何一处按 id 引用的数据
+   * （埋点、导出、日志）都不会因为「删了又建」而串味。
+   */
+  private nextSlotId(index: SlotMeta[]): string {
+    const KEY = 'sjy.slotSeq.v1';
+    let seq = 0;
+    try {
+      seq = Number(this.store.get(KEY) ?? '0') || 0;
+    } catch {
+      seq = 0;
+    }
+    // 兼容：老存档没有计数器时，从现有 id 的最大值起步，避免撞上已有号码
+    for (const s of index) {
+      const m = /^slot_(\d+)$/.exec(s.id);
+      if (m) seq = Math.max(seq, Number(m[1]));
+    }
+    seq += 1;
+    try {
+      this.store.set(KEY, String(seq));
+    } catch {
+      // 存不了计数器也不该让建槽失败：退回「最大+1」，只是有撞号风险
+    }
+    return `slot_${seq}`;
+  }
+
+  private readIndex(): SlotMeta[] {
+    let raw: string | null;
+    try {
+      raw = this.store.get(SLOT_INDEX_KEY);
+    } catch {
+      return [];
+    }
+    if (!raw) return [];
+    try {
+      const parsed: unknown = JSON.parse(raw);
+      if (!Array.isArray(parsed)) return [];
+      const out: SlotMeta[] = [];
+      for (const item of parsed) {
+        if (
+          item && typeof item === 'object' &&
+          typeof (item as SlotMeta).id === 'string' &&
+          typeof (item as SlotMeta).name === 'string'
+        ) {
+          const m = item as SlotMeta;
+          out.push({ id: m.id, name: m.name, createdAt: typeof m.createdAt === 'number' ? m.createdAt : 0 });
+        }
+      }
+      return out;
+    } catch {
+      return [];
+    }
+  }
+
+  private writeIndex(list: SlotMeta[]): void {
+    this.store.set(SLOT_INDEX_KEY, JSON.stringify(list));
+  }
+
+  /**
+   * 旧版单存档迁移：存储里有裸 `sjy.save.v1` 但还没有槽索引时，
+   * 把它升格为第一个时空「初来小院」。已迁移过（索引非空）则直接清掉残留旧 key。
+   */
+  private migrateLegacySave(): void {
     let raw: string | null;
     try {
       raw = this.store.get(SAVE_KEY);
+    } catch {
+      return;
+    }
+    if (!raw) return;
+
+    if (this.readIndex().length > 0) {
+      // 索引已存在但旧 key 还在 = 迁移异常残留，删掉避免双份
+      try {
+        this.store.remove(SAVE_KEY);
+      } catch {
+        // ignore
+      }
+      return;
+    }
+
+    try {
+      this.store.set(this.slotKey('slot_1'), raw);
+      this.writeIndex([{ id: 'slot_1', name: '初来小院', createdAt: this.now() }]);
+      this.store.set(ACTIVE_SLOT_KEY, 'slot_1');
+      this.activeSlotId = 'slot_1';
+      this.store.remove(SAVE_KEY);
+    } catch {
+      // 迁移失败就保持旧样子，下一次启动再试
+    }
+  }
+
+  /** 读取并校验指定槽。校验不通过返回 null，不抛错 */
+  private readSlot(id: string): SaveGame | null {
+    let raw: string | null;
+    try {
+      raw = this.store.get(this.slotKey(id));
     } catch {
       return null;
     }

@@ -70,7 +70,7 @@ export const HELP_SECTIONS: readonly HelpSection[] = [
       { keys: '点地块没反应', what: '手里那件农具不对，屏幕下方会说该用哪件' },
       { keys: '人物走不动', what: '可能有面板还开着（E / C / H），关掉即可' },
       { keys: '走不出这一屏', what: '区域之间要走到路牌或门前，点右键（或按 F）' },
-      { keys: '想重新开始', what: '点底部「清档重开」' },
+      { keys: '想再玩一局', what: '菜单 →「时空管理」→ 创建新时空，旧进度会保留' },
     ],
   },
 ];

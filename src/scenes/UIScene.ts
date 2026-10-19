@@ -8,6 +8,7 @@ import {
   HUD_BAR_HEIGHT,
   MESSAGE_Y,
   TILE,
+  VIEW_HEIGHT,
   VIEW_WIDTH,
   WORLD_HEIGHT,
   WORLD_WIDTH,
@@ -16,7 +17,8 @@ import { onViewportChange, viewportHeight, viewportWidth } from '../layout';
 import { DOORS, NPC_SPOTS, ORIGIN_X, REGIONS, REGION_BANDS, regionAtPlayer } from '../data/worldMap';
 import { HELP_SECTIONS } from '../data/help';
 import { playerPos } from '../session';
-import { audio, craft, economy, flags, hotbar, inventory, relation, restartGame, time, upgrades } from '../context';
+import { audio, craft, createNewSlot, deleteSlotById, economy, enterSlot, flags, hotbar, inventory, relation, restartGame, save, time, upgrades } from '../context';
+import type { SlotInfo } from '../systems/saveSystem';
 import { RECIPES } from '../data/recipes';
 import { AUDIO_CHANNELS, CHANNEL_LABELS, formatVolume } from '../systems/audioSettings';
 import type { AudioChannel } from '../systems/audioSettings';
@@ -90,11 +92,13 @@ const PANEL_DEPTH = 210;
  * 缩放必须按**世界宽度**算：以前按 960 算，那是旧世界宽度，
  * 世界加宽后按旧值画出来的小地图只有西边三分之二，东侧新地全在地图外。
  */
-const MINIMAP_W = 80;
+const MINIMAP_W = 140;
 const MINIMAP_SCALE = MINIMAP_W / WORLD_WIDTH;
 const MINIMAP = {
-  x: VIEW_WIDTH - 92,
-  y: 54,
+  // 挪到左下角（2026-10-09）：原来贴右上角，半透明面板正好盖在角色和树上挡视线。
+  // 左下角是空旷草地，没有可交互物，缩略图放那儿不挡任何东西。
+  x: 12,
+  y: VIEW_HEIGHT - Math.round(MINIMAP_SCALE * WORLD_HEIGHT) - 12,
   w: MINIMAP_W,
   // 高度由同一份缩放推出，世界再改宽度时这里自动跟上
   h: Math.round(MINIMAP_SCALE * WORLD_HEIGHT),
@@ -112,6 +116,8 @@ export class UIScene extends Phaser.Scene {
 
   /** 自动计时的当日进度条（前景，随进度伸缩） */
   private dayProgressBar!: Phaser.GameObjects.Rectangle;
+  /** 顶栏数字时刻表：第几天 · 当天已过比例 · 还剩几分钟（2026-10-09） */
+  private dayTimeText!: Phaser.GameObjects.Text;
   /** 顶栏下的常驻目标提示（已改为收进帮助面板，见 festivalTitleText） */
   private festivalTitleText: Phaser.GameObjects.Text | null = null;
 
@@ -137,6 +143,7 @@ export class UIScene extends Phaser.Scene {
 
   // ---- 小地图（需求 15）----
   private minimapPlayer?: Phaser.GameObjects.Arc;
+  private minimapBox?: Phaser.GameObjects.Container;
   /** 右上角的「山间小院 · 某区域」标签（「一屏一区」后的所在地提示） */
   private regionText!: Phaser.GameObjects.Text;
   /** 上一次写进去的区域名，用来避免每帧 setText（那会重建文字纹理） */
@@ -177,6 +184,24 @@ export class UIScene extends Phaser.Scene {
   private menuSpeedLabel: Phaser.GameObjects.Text | null = null;
   /** 流速下拉浮层（null = 未展开） */
   private speedDropdown: Phaser.GameObjects.Container | null = null;
+
+  // ---- 时空选择 / 管理面板（多平行时空）----
+  /** 全屏遮罩。启动自动弹出时不可点它关闭（必须选一个时空才能玩） */
+  private slotMask!: Phaser.GameObjects.Rectangle;
+  private slotPanel!: Phaser.GameObjects.Container;
+  /** 列表行容器：每次打开按当前槽位重建 */
+  private slotRowsHolder?: Phaser.GameObjects.Container;
+  /** 命名输入模式下显示当前输入的文字 */
+  private slotInputText?: Phaser.GameObjects.Text;
+  private slotHintText?: Phaser.GameObjects.Text;
+  /** 命名模式正在累积的字符草稿 */
+  private slotNameDraft = '';
+  /** 当前是否在命名模式（点了「创建新时空」之后） */
+  private slotNaming = false;
+  /** 面板是否由启动流程自动弹出（true = 必须选一个才能关） */
+  private slotMustChoose = false;
+  /** 命名输入的键盘监听引用（关闭面板时摘掉） */
+  private slotKeyHandler?: (e: KeyboardEvent) => void;
   /** 登记所有关闭叉号：面板归属 + 坐标 + 命中区（供测试断言统一性） */
   private closeButtons: Array<{
     panel: Phaser.GameObjects.Container;
@@ -199,7 +224,7 @@ export class UIScene extends Phaser.Scene {
    *   center → 水平居中（提示条、底部工具栏整体）
    * 重排时统一加同一个位移量，天然幂等 —— 反复缩放窗口也不会越跑越偏。
    */
-  private anchors: Array<{ obj: { x: number }; x0: number; mode: 'right' | 'center' }> = [];
+  private anchors: Array<{ obj: { x: number }; x0: number; mode: 'right' | 'center' | 'left' }> = [];
 
   /** 需要跟着视口拉伸宽度的横条（顶栏底、当日进度条） */
   private stretchy: Array<{ obj: Phaser.GameObjects.Rectangle; h: number }> = [];
@@ -214,8 +239,8 @@ export class UIScene extends Phaser.Scene {
    */
   private respace: Array<() => void> = [];
 
-  /** 把一个对象登记为「贴右边」或「水平居中」 */
-  private anchor<T extends { x: number }>(obj: T, mode: 'right' | 'center'): T {
+  /** 把一个对象登记为「贴左边 / 贴右边 / 水平居中」 */
+  private anchor<T extends { x: number }>(obj: T, mode: 'right' | 'center' | 'left'): T {
     this.anchors.push({ obj, x0: obj.x, mode });
     return obj;
   }
@@ -325,7 +350,7 @@ export class UIScene extends Phaser.Scene {
   private relayout(): void {
     const delta = viewportWidth() - VIEW_WIDTH;
     for (const a of this.anchors) {
-      a.obj.x = a.x0 + (a.mode === 'right' ? delta : delta / 2);
+      a.obj.x = a.x0 + (a.mode === 'right' ? delta : a.mode === 'left' ? 0 : delta / 2);
     }
     for (const s of this.stretchy) {
       s.obj.setSize(viewportWidth(), s.h);
@@ -354,6 +379,7 @@ export class UIScene extends Phaser.Scene {
     this.createCraftPanel();
     this.createHelpPanel();
     this.createMenuPanel();
+    this.createSlotPanel();
     this.createSpeedControl();
     this.bindShortcuts();
 
@@ -431,6 +457,12 @@ export class UIScene extends Phaser.Scene {
     // 结算就永远错过了 —— 而第 40 天再点「下一天」只会被 isFinalDay 拦住。
     if (time.currentDay >= TOTAL_DAYS) this.openFestival();
 
+    // 多平行时空：有 ≥2 个时空时，进游戏先弹选择列表，让玩家选这次进哪个世界。
+    // 只有 0/1 个时空时不打扰（0 个已由 startupBoot 自动建好第一个）。
+    if (save.listSlots().length >= 2) {
+      this.openSlotPanel(true);
+    }
+
     this.events.once(Phaser.Scenes.Events.SHUTDOWN, () => {
       for (const off of this.unsubscribers) off();
       this.unsubscribers = [];
@@ -445,6 +477,10 @@ export class UIScene extends Phaser.Scene {
   update(): void {
     // 进度条宽 = 背景宽 × 进度；用 scaleX 而非 setDisplaySize 避免每帧重算锚点
     this.dayProgressBar.setScale(time.dayProgress, 1);
+    // 时刻表：第几天 · 当天过了几成 · 还剩几分钟（按当前流速换算）
+    const pct = Math.round(time.dayProgress * 100);
+    const leftMin = Math.ceil(time.msUntilNextDay / 60000);
+    this.dayTimeText.setText(`第 ${time.currentDay} 天 · 过了 ${pct}% · 约剩 ${leftMin} 分`);
     this.updateMinimap();
   }
 
@@ -489,6 +525,16 @@ export class UIScene extends Phaser.Scene {
         fontFamily: FONT_FAMILY,
         fontSize: '16px',
         color: '#ffd54f',
+      }).setOrigin(1, 0),
+      'right',
+    );
+
+    // 时刻表：钱袋左边，数字直读「第几天 · 过了几成 · 还剩几分钟」
+    this.dayTimeText = this.anchor(
+      addText(this, VIEW_WIDTH - 96, 16, '', {
+        fontFamily: FONT_FAMILY,
+        fontSize: '12px',
+        color: '#cfe3c6',
       }).setOrigin(1, 0),
       'right',
     );
@@ -946,6 +992,12 @@ export class UIScene extends Phaser.Scene {
       { label: '货郎 E（买卖）', onClick: () => this.toggleShop() },
       { label: '制造 C', onClick: () => this.toggleCraftPanel() },
       { label: '说明 H', onClick: () => this.toggleHelpPanel() },
+      {
+        label: '小地图 M',
+        onClick: () => {
+          if (this.minimapBox) this.minimapBox.setVisible(!this.minimapBox.visible);
+        },
+      },
       { label: '音量', onClick: () => this.toggleVolumePanel() },
       {
         // 流速：下拉选择（2026-10-04）。原来是「点一下循环 6→12→24」——
@@ -956,11 +1008,9 @@ export class UIScene extends Phaser.Scene {
         onClick: () => this.toggleSpeedDropdown(),
       },
       {
-        label: '清档重开',
-        onClick: () => {
-          restartGame();
-          this.showMessage('已清档，重新开始', 'warn');
-        },
+        // 多平行时空：不再删档重来，而是打开时空管理 —— 切换 / 新建 / 删除平行世界
+        label: '时空管理',
+        onClick: () => this.openSlotPanel(false),
       },
     ];
 
@@ -1061,6 +1111,241 @@ export class UIScene extends Phaser.Scene {
     if (!this.speedDropdown) return;
     this.speedDropdown.destroy(true);
     this.speedDropdown = null;
+  }
+
+  // -------------------------------------------------------------------------
+  // 平行时空：选择 / 新建 / 删除
+  // -------------------------------------------------------------------------
+
+  /**
+   * 时空选择面板：全屏遮罩 + 居中列表。
+   *
+   * 启动时若有 ≥2 个时空会自动弹出（mustChoose=true，遮罩与叉号都关不掉，
+   * 必须选一个才能开始）；从菜单「时空管理」打开时可随时关掉继续玩当前世界。
+   */
+  private createSlotPanel(): void {
+    this.slotMask = this.stretch(
+      this.add.rectangle(0, 0, VIEW_WIDTH, viewportHeight(), 0x000000, 0.68).setOrigin(0, 0),
+    ).setVisible(false);
+    this.slotMask.setInteractive({ useHandCursor: true });
+    this.slotMask.on('pointerdown', () => {
+      if (!this.slotMustChoose) this.closeSlotPanel();
+    });
+
+    const w = 300;
+    const h = 430;
+    const px = (960 - w) / 2;
+    const py = (640 - h) / 2;
+
+    this.slotPanel = this.anchor(this.add.container(0, 0).setVisible(false), 'center');
+    this.slotPanel.setDepth(PANEL_DEPTH + 10);
+
+    const bg = this.add.rectangle(px, py, w, h, 0x101a0e, 0.97).setOrigin(0, 0);
+    bg.setStrokeStyle(1, 0x8fae88, 0.85);
+    this.slotPanel.add(bg);
+
+    this.slotPanel.add(
+      addText(this, px + 16, py + 12, '选择一个时空', {
+        fontFamily: FONT_FAMILY,
+        fontSize: '14px',
+        color: '#e8f5e9',
+      }),
+    );
+    this.closeButtonOwner = 'slots';
+    this.addCloseX(this.slotPanel, px + w - 16, py + 22, () => {
+      if (this.slotMustChoose) {
+        this.showMessage('先选一个时空再开始', 'warn');
+        return;
+      }
+      this.closeSlotPanel();
+    });
+
+    // 列表行容器：每次打开按当前槽位重建
+    this.slotRowsHolder = this.add.container(px + 12, py + 46);
+    this.slotPanel.add(this.slotRowsHolder);
+
+    // 创建新时空按钮（左上角坐标：默认 origin(0.5,0.5) 会让它向左戳出面板边界）
+    const createBtn = this.add.rectangle(px + 12, py + h - 46, w - 24, 32, SLOT_BG, 0.95).setOrigin(0, 0);
+    createBtn.setStrokeStyle(1, SLOT_STROKE, 0.9);
+    createBtn.setInteractive({ useHandCursor: true });
+    createBtn.on('pointerdown', () => this.beginSlotNaming());
+    this.slotPanel.add(createBtn);
+    this.slotPanel.add(
+      addText(this, px + w / 2, py + h - 30, '＋ 创建新时空', {
+        fontFamily: FONT_FAMILY,
+        fontSize: '12px',
+        color: '#dfeedd',
+      }).setOrigin(0.5, 0.5),
+    );
+
+    // 命名输入行（点了「创建新时空」后才显示）
+    this.slotInputText = addText(this, px + 16, py + h - 82, '', {
+      fontFamily: FONT_FAMILY,
+      fontSize: '12px',
+      color: '#ffd54f',
+    }).setVisible(false);
+    this.slotHintText = addText(this, px + 16, py + h - 64, '', {
+      fontFamily: FONT_FAMILY,
+      fontSize: '10px',
+      color: '#9fb8a4',
+    }).setVisible(false);
+    this.slotPanel.add(this.slotInputText);
+    this.slotPanel.add(this.slotHintText);
+
+    this.bindSlotKeyboard();
+  }
+
+  /** 重建时空列表（打开面板、增删槽后调用） */
+  private refreshSlotRows(): void {
+    this.slotRowsHolder?.removeAll(true);
+    if (!this.slotRowsHolder) return;
+
+    save.listSlots().forEach((slot, i) => {
+      const y = i * 40;
+      const row = this.add.rectangle(138, y, 276, 36, SLOT_BG_EMPTY, 0.9);
+      row.setStrokeStyle(1, SLOT_STROKE, 0.9);
+      row.setInteractive({ useHandCursor: true });
+      row.on('pointerdown', () => this.enterChosenSlot(slot));
+      this.slotRowsHolder!.add(row);
+
+      this.slotRowsHolder!.add(
+        addText(this, 10, y - 8, `${slot.name} · 第 ${slot.day ?? 1} 天`, {
+          fontFamily: FONT_FAMILY,
+          fontSize: '12px',
+          color: '#e8f5e9',
+        }),
+      );
+      const sub = slot.savedAt
+        ? `最后进入 ${new Date(slot.savedAt).toLocaleDateString()}`
+        : '尚未开始';
+      this.slotRowsHolder!.add(
+        addText(this, 10, y + 6, sub, {
+          fontFamily: FONT_FAMILY,
+          fontSize: '10px',
+          color: '#9fb8a4',
+        }),
+      );
+
+      // 删除小按钮（✕）
+      const del = this.add.text(256, y, '✕', {
+        fontFamily: FONT_FAMILY,
+        fontSize: '12px',
+        color: '#d98c8c',
+      }).setOrigin(0.5, 0.5);
+      del.setInteractive({ useHandCursor: true });
+      del.on('pointerdown', (p: Phaser.Input.Pointer) => {
+        p.event.stopPropagation();
+        this.removeSlot(slot);
+      });
+      this.slotRowsHolder!.add(del);
+    });
+  }
+
+  /** 选了某个时空：切过去并重绘世界，然后关面板 */
+  private enterChosenSlot(slot: SlotInfo): void {
+    enterSlot(slot.id);
+    this.showMessage(`进入「${slot.name}」`, 'success');
+    this.closeSlotPanel();
+  }
+
+  /** 删除一个时空；若删的是当前世界，编排层会自动切到别的时空 */
+  private removeSlot(slot: SlotInfo): void {
+    deleteSlotById(slot.id);
+    this.showMessage(`已删除「${slot.name}」`, 'info');
+    this.refreshSlotRows();
+  }
+
+  /** 进入命名模式：开始累积键盘输入 */
+  private beginSlotNaming(): void {
+    this.slotNaming = true;
+    this.slotNameDraft = '';
+    this.slotInputText?.setVisible(true).setText('名字：');
+    this.slotHintText?.setVisible(true).setText('输入名字 · 回车确认 · Esc 取消');
+  }
+
+  /** 命名键盘：回车创建、Esc 取消、Backspace 删字、可打印字符累积 */
+  private bindSlotKeyboard(): void {
+    if (!this.input.keyboard) return;
+    this.slotKeyHandler = (e: KeyboardEvent) => {
+      if (!this.slotNaming) return;
+      if (e.key === 'Enter') {
+        const name = this.slotNameDraft.trim();
+        if (!name) {
+          this.showMessage('给这个时空起个名字吧', 'warn');
+          return;
+        }
+        const r = createNewSlot(name);
+        if (!r.ok) {
+          this.showMessage(r.reason, 'warn');
+          return;
+        }
+        this.showMessage(`已创建「${name}」`, 'success');
+        this.closeSlotPanel();
+        return;
+      }
+      if (e.key === 'Escape') {
+        this.slotNaming = false;
+        this.slotInputText?.setVisible(false);
+        this.slotHintText?.setVisible(false);
+        return;
+      }
+      if (e.key === 'Backspace') {
+        this.slotNameDraft = this.slotNameDraft.slice(0, -1);
+      } else if (e.key.length === 1 && this.slotNameDraft.length < 12) {
+        this.slotNameDraft += e.key;
+      }
+      this.slotInputText?.setText(`名字：${this.slotNameDraft}`);
+    };
+    this.input.keyboard.on('keydown', this.slotKeyHandler);
+  }
+
+  openSlotPanel(mustChoose: boolean): void {
+    this.slotMustChoose = mustChoose;
+    this.refreshSlotRows();
+    this.slotPanel.setVisible(true);
+    this.slotMask.setVisible(true);
+    this.slotPanel.setDepth(PANEL_DEPTH + 10);
+  }
+
+  private closeSlotPanel(): void {
+    this.slotNaming = false;
+    this.slotInputText?.setVisible(false);
+    this.slotHintText?.setVisible(false);
+    this.slotPanel.setVisible(false);
+    this.slotMask.setVisible(false);
+  }
+
+  /** 测试专用：时空面板是否开着 */
+  debugSlotPanelOpen(): boolean {
+    return this.slotPanel.visible;
+  }
+
+  /**
+   * 测试专用：面板第 i 行（时空条目）的**世界坐标**。
+   *
+   * 为什么必须由场景算：那一行的位置 = `slotRowsHolder` 的位置 + 行内偏移，
+   * 而 holder 挂在 `slotPanel` 容器里、容器又按 anchor 整体居中。
+   * e2e 自己推这套公式，布局一改就**静默点空** ——
+   * 症状是「点了没反应」，很容易误判成功能坏了（2026-10-13 踩过：
+   * 按截图比例猜的坐标点不中，第一反应竟然是「切换坏了」）。
+   */
+  debugSlotRowPoint(i: number): { x: number; y: number } | null {
+    const holder = this.slotRowsHolder;
+    if (!holder || !this.slotPanel.visible) return null;
+    // holder.list 每行放 4 个对象（底板 + 两行字 + 删除叉），按 4 索引出底板
+    const row = holder.list[i * 4] as Phaser.GameObjects.Rectangle | undefined;
+    if (!row || row.type !== 'Rectangle') return null;
+    const p = row.getWorldPoint(new Phaser.Math.Vector2(0, 0));
+    return { x: Math.round(p.x), y: Math.round(p.y) };
+  }
+
+  /** 测试专用：开合时空面板（force=true 强制开） */
+  debugToggleSlotPanel(force?: boolean): void {
+    if (force === true) {
+      this.openSlotPanel(false);
+      return;
+    }
+    if (this.slotPanel.visible) this.closeSlotPanel();
   }
 
   /** 开合菜单。传值则为显式设置，不传则取反 */
@@ -1287,10 +1572,9 @@ export class UIScene extends Phaser.Scene {
    */
   private createMinimap(): void {
     const { w, h, scale } = MINIMAP;
-    // 整块小地图放进一个容器，位置从 (0,0) 起算 ——
-    // 这样「贴右边缘」只需要移动容器，不必把里面每个坐标都重算一遍
-    // 贴右边缘：位移量是 delta（不是 delta/2）—— 小地图要靠到屏幕右边，不是居中
-    const box = this.anchor(this.add.container(MINIMAP.x, MINIMAP.y), 'right');
+    // 整块小地图放进一个容器；2026-10-09 起可左键拖动到屏幕任意位置，
+    // 不再注册 anchor（位置由玩家拖定，resize 时不强制拉回边角）。
+    const box = this.add.container(MINIMAP.x, MINIMAP.y);
     const g = this.add.graphics();
     box.add(g);
 
@@ -1343,6 +1627,21 @@ export class UIScene extends Phaser.Scene {
       color: '#cfe3c6',
     }).setOrigin(1, 0);
     box.add(this.regionText);
+
+    // 左键拖动：按住小地图拖到屏幕任意位置（2026-10-09）
+    box.setSize(w, h);
+    box.setInteractive({ useHandCursor: true, draggable: true });
+    this.input.setDraggable(box);
+    box.on('drag', (_pointer: Phaser.Input.Pointer, dragX: number, dragY: number) => {
+      box.setPosition(dragX, dragY);
+    });
+
+    // M 键隐藏/显示小地图（H 已被「说明」占用）
+    this.minimapBox = box;
+    this.input.keyboard?.on('keydown-M', () => {
+      box.setVisible(!box.visible);
+    });
+
     this.updateMinimap();
   }
 

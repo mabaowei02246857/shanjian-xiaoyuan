@@ -63,7 +63,7 @@ export const WORLD_HEIGHT = 2560;
  * 坐标/判定失效 —— 地图加宽过一次就踩过这个坑（TILE 48→32 时漏改出生点，
  * 人物直接出生在墙里）。
  */
-export const WORLD_WIDTH = 1600;
+export const WORLD_WIDTH = 3200;
 
 /** 初始货币（文） */
 export const INITIAL_MONEY = 120;

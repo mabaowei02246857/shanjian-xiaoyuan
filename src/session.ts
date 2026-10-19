@@ -365,23 +365,118 @@ export function advanceOneDay(world: GameWorld): { ok: boolean; day: number } {
 }
 
 /**
- * 清档并重开。
+ * 清档并重开（2026-10-09 语义变更）。
  *
- * 注意最后一步广播 `game:restarted` 而不是复用 `save:cleared`：
- * 清档发生在整个重置流程的开头，那时农田还没回到初始状态，
- * 场景收到 `save:cleared` 后重绘出来的会是上一局的画面。
- * 只有等全部系统都重置完毕后再通知界面，画面才和状态一致。
+ * 原来是「把旧档整个删掉、世界归零重来」。现在改为**另开一个平行时空**：
+ * 旧时空的进度全部保留，玩家等于在平行世界里再玩一局。
+ * 这正是用户要的「取消清档重开、改成多平行时空存档」。
+ *
+ * 命名由 UI（时空管理面板）收集；这里给一个默认名兜底，确保从节日结算
+ * 点「明年再来」这类无 UI 的路径进来也不会因为没名字而失败。
+ *
+ * 注意最后广播 `slot:entered`（而不是旧的 `game:restarted`）：
+ * 它在全部系统重置完毕后才发，画面重绘与新数据对齐。
  */
 export function restartGame(world: GameWorld): void {
-  world.save.clear();
-  // 埋点一并清空：清档重开在可用性测试里的实际用途就是「换下一位被试」，
-  // 两轮数据混在一个文件里会让 D3 数据集直接作废。
-  world.analytics.clear();
+  const r = createNewSlot(world, defaultSlotName(world));
+  if (!r.ok) {
+    world.bus.emit('ui:message', { text: r.reason, kind: 'warn' });
+  }
+}
+
+/** 新时空的默认名：「小院 N」，N 随现有时空数递增；玩家可在管理里改名 */
+function defaultSlotName(world: GameWorld): string {
+  return `小院 ${world.save.listSlots().length + 1}`;
+}
+
+/**
+ * 启动决策（FarmScene.create 入口）：进游戏时以哪份数据跑起来。
+ *
+ * - 一个时空都没有 → 自动建第一个「初来小院」并开新局（避免黑屏无世界可画）
+ * - 有时空 → 进入上次激活的那个；没有激活记录就进第一个
+ *
+ * 「是否再弹时空选择列表」由 UI 决定（时空数 ≥ 2 才弹），不在此函数里。
+ */
+export function startupBoot(world: GameWorld): 'loaded' | 'new' {
+  const slots = world.save.listSlots();
+  if (slots.length === 0) {
+    const r = world.save.createSlot('初来小院');
+    if (!r.ok) return loadOrStartNew(world);
+    startNewGame(world);
+    saveNow(world);
+    // 首次打开：埋点机器是空的，落会话零点
+    emitSessionStart(world.bus, true);
+    return 'new';
+  }
+  const target = world.save.activeSlot ?? slots[0].id;
+  return enterSlot(world, target);
+}
+
+/**
+ * 进入指定时空：设为激活槽，按它的存档读档或新开，然后广播 `slot:entered`
+ * 让画面（地块/杂物/角色位置/节气色）整体重绘到新时空的状态。
+ *
+ * 切到「已存在的时空」不重落会话零点 —— 那是玩家自己的另一条进度线，
+ * 不是新被试。新时空诞生时的零点落在 createNewSlot 里。
+ */
+export function enterSlot(world: GameWorld, slotId: string): 'loaded' | 'new' {
+  if (!world.save.setActiveSlot(slotId)) {
+    const rest = world.save.listSlots();
+    if (rest.length === 0) return startupBoot(world);
+    world.save.setActiveSlot(rest[0].id);
+    slotId = rest[0].id;
+  }
+  const mode = loadOrStartNewInner(world);
+  world.bus.emit('slot:entered', { slotId, day: world.time.currentDay });
+  return mode;
+}
+
+/**
+ * 创建一个新平行时空并立刻进入它。
+ * 名字为空 / 超长 / 槽位已满时失败，原因直接给界面展示。
+ */
+export function createNewSlot(
+  world: GameWorld,
+  name: string,
+): { ok: true; slotId: string } | { ok: false; reason: string } {
+  const r = world.save.createSlot(name);
+  if (!r.ok) return r;
   startNewGame(world);
   saveNow(world);
-  world.bus.emit('game:restarted', { day: world.time.currentDay });
-  // 清空之后必须重落一次零点：此时记录已经被删干净，
-  // loadOrStartNew 的「数据为空才落零点」这条规则在这里不会被触发
-  // （重置过程本身又产生了一批系统事件），所以这里显式补一次。
+  // 新时空 = 新的一局：重落会话零点，否则「首次播种耗时」会从上一条时空算起
   emitSessionStart(world.bus, true);
+  world.bus.emit('slot:entered', { slotId: r.slot.id, day: world.time.currentDay });
+  return { ok: true, slotId: r.slot.id };
+}
+
+/**
+ * 删除一个时空（连同它的进度一起抹掉）。
+ * 若删的正是当前在玩的时空：内存里的世界状态已经不属于任何存档，
+ * 必须立刻切走 —— 有剩余时空就进第一个，删空了就再建一个，绝不留黑屏。
+ */
+export function deleteSlotById(world: GameWorld, slotId: string): void {
+  const wasActive = world.save.activeSlot === slotId;
+  // 🔴 埋点要在**删除之前**清（2026-10-16）。
+  //
+  // 先删再清会漏：`deleteSlot` 之后紧接着 `enterSlot` 会 `startNewGame`，
+  // 那一串重置广播（money:changed / inventory:changed …）产生的记录
+  // 会被打上「当时还残留的 activeSlot」—— 也就是刚被删掉的那个 id。
+  // 于是 clearSlot 在它们之前跑完了，这十几条新记录反而留下来，
+  // 变成挂在**已删除时空**名下的脏数据（实测 11 条）。
+  // 放在最前面：先清干净，再删槽、再进下一个时空，新记录自然归到新时空。
+  world.analytics.clearSlot(slotId);
+  world.save.deleteSlot(slotId);
+  if (!wasActive) return;
+
+  const rest = world.save.listSlots();
+  if (rest.length === 0) {
+    createNewSlot(world, '初来小院');
+  } else {
+    enterSlot(world, rest[0].id);
+  }
+}
+
+/** 重命名一个时空（改名不影响进度） */
+export function renameSlotById(world: GameWorld, slotId: string, name: string): boolean {
+  return world.save.renameSlot(slotId, name);
 }

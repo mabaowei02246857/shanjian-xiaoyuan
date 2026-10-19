@@ -511,7 +511,8 @@ export class FacilitySystem {
    */
   hitsNeeded(f: Facility, spotIndex: number): number {
     if ((f.woodSpots?.length ?? 0) > 0) {
-      return (f.woodSpots ?? []).includes(spotIndex) ? 3 : 1;
+      // 树 5 下才倒（2026-10-09 提高难度：防止连点把林子瞬间砍空），菌丛仍是 1 下
+      return (f.woodSpots ?? []).includes(spotIndex) ? 5 : 1;
     }
     return f.hits ?? 1;
   }
@@ -528,7 +529,14 @@ export class FacilitySystem {
    *                  该点位从此进入再生周期（见 isSpotAvailable）
    */
   private commit(f: Facility, spotIndex?: number): void {
-    const n = (this.used.get(f.id) ?? 0) + 1;
+    // 菌丛（树林里非 woodSpots 的点位）不占每日额度（2026-10-09）：
+    // 用户反馈「明明还有蘑菇却采不了」——根因是砍树把 dailyUses 额度耗光，
+    // 蘑菇视觉上还在却点不动。菌丛是「捡」的，看见就能捡；采完照常进再生表。
+    const isMushroom =
+      (f.woodSpots?.length ?? 0) > 0 &&
+      spotIndex !== undefined &&
+      !f.woodSpots!.includes(spotIndex);
+    const n = (this.used.get(f.id) ?? 0) + (isMushroom ? 0 : 1);
     this.used.set(f.id, n);
     if (spotIndex !== undefined && spotIndex >= 0) {
       this.regrow.set(this.spotKey(f, spotIndex), this.usedDay);

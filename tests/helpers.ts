@@ -9,6 +9,7 @@ import { InventorySystem } from '../src/systems/inventorySystem';
 import { RelationSystem } from '../src/systems/relationSystem';
 import { SaveSystem } from '../src/systems/saveSystem';
 import { createMemoryStore } from '../src/systems/storage';
+import type { KVStore } from '../src/systems/storage';
 import { TimeSystem } from '../src/systems/timeSystem';
 import type { GameWorld } from '../src/session';
 import type { EventName, GameEventMap } from '../src/types/events';
@@ -36,8 +37,21 @@ export function makeWorld() {
   const hotbar = new HotbarSystem(bus);
   const farm = new FarmSystem(bus, time, inventory);
   const save = new SaveSystem(bus, store, () => 1_700_000_000_000);
+  // 多平行时空：测试世界默认带一个「测试时空」槽并设为激活，
+  // 这样 save()/load() 开箱即用，不必每个测试先建槽。
+  save.createSlot('测试时空');
   // flushDelayMs = 0：每次记录立即写盘，测试不必等定时器
-  const analytics = new AnalyticsSystem(bus, store, { flushDelayMs: 0, restore: false });
+  //
+  // slotId 必须注入（2026-10-16）：不注入的话所有记录都归到 null，
+  // 「按时空隔离」在测试里等于没生效 —— 三条隔离用例全部失败，
+  // 而问题不在被测代码，在 helper 少传了一个参数。
+  // **helper 的装配必须与 src/context.ts 保持一致**，
+  // 否则单测验的是另一个世界。
+  const analytics = new AnalyticsSystem(bus, store, {
+    flushDelayMs: 0,
+    restore: false,
+    slotId: () => save.activeSlot,
+  });
   const facility = new FacilitySystem(bus, time, inventory);
 
   bus.on('inventory:changed', () => hotbar.ensureValid(inventory));
@@ -66,4 +80,20 @@ export function collect<K extends EventName>(bus: EventBus, name: K): GameEventM
     seen.push(payload);
   });
   return seen;
+}
+
+/**
+ * 把一个 KVStore 的全部内容复制到另一个。
+ *
+ * 模拟「刷新页面」：存储里既有槽存档，也有多槽位改造后新加的槽索引、激活槽 key。
+ * 只搬旧的存档 key 会让新世界读不到索引，等于玩家刚清空过存储。
+ * createMemoryStore 内部是一个 Map，这里把它的 key 全部倒过去。
+ */
+export function cloneStore(src: KVStore, dst: KVStore): void {
+  const keys = (src as unknown as { keys?: () => string[] }).keys;
+  if (!keys) return;
+  for (const key of keys()) {
+    const v = src.get(key);
+    if (v !== null) dst.set(key, v);
+  }
 }
