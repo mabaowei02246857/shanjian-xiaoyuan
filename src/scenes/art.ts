@@ -684,6 +684,10 @@ function drawHouse(g: Phaser.GameObjects.Graphics): void {
     g.fillRect(wx + 6, 56, 2, 12);
     g.fillRect(wx, 61, 14, 2);
   }
+
+  // 墙脚接触阴影：房屋压在草地上的一小片暗部，让屋子「落地」而不是悬浮
+  g.fillStyle(0x2f3a24, 0.35);
+  g.fillRect(12, 92, 88, 4);
 }
 
 // ---------------------------------------------------------------------------
