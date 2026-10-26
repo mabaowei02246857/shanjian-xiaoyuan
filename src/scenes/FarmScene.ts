@@ -990,10 +990,27 @@ export class FarmScene extends Phaser.Scene {
 
     // 贯穿南北的土路：从村屋门前的横街一直铺到村南口
     g.fillStyle(0xa58a5e, 0.55);
-    g.fillRect(14 * TILE + TILE / 2 - 16, top + 4 * TILE, 32, bottom - (top + 4 * TILE));
+    const roadX = 14 * TILE + TILE / 2 - 16;
+    g.fillRect(roadX, top + 4 * TILE, 32, bottom - (top + 4 * TILE));
 
     // 村屋门前的一条横街，把三户人家连起来
     g.fillRect(3 * TILE, VILLAGE_HOUSE_BASE_Y + 10, 24 * TILE, 22);
+
+    // 土路泥粒：纵向路带与横街各撒深浅小粒，土路不再是平色块
+    let rdSeed = 20261032;
+    const drnd = () => {
+      rdSeed = (rdSeed * 1664525 + 1013904223) % 4294967296;
+      return rdSeed / 4294967296;
+    };
+    for (let i = 0; i < 120; i += 1) {
+      const onVertical = drnd() < 0.6;
+      const x = onVertical ? roadX + drnd() * 32 : 3 * TILE + drnd() * 24 * TILE;
+      const y = onVertical
+        ? top + 4 * TILE + drnd() * (bottom - (top + 4 * TILE))
+        : VILLAGE_HOUSE_BASE_Y + 10 + drnd() * 22;
+      g.fillStyle(drnd() > 0.5 ? 0xb89c6c : 0x8d7449, 0.55);
+      g.fillRect(x, y, 2, 2);
+    }
 
     // 三座小屋：同一结构、不同主色 —— 靠颜色认出「这是谁家」。
     // x 与各自 NPC 的 houseX 对齐（格中心 = (g+0.5)*TILE），门洞才不会偏
@@ -1062,6 +1079,19 @@ export class FarmScene extends Phaser.Scene {
     const g = this.add.graphics().setDepth(DEPTH_SCENERY);
     g.fillStyle(0xb5a37e, 0.7);
     g.fillRect(0, waterTop - 10, WORLD_WIDTH, 10);
+
+    // 岸线沙砾：沿水边线撒深浅小粒，避免一条平色带
+    let sgSeed = 20261031;
+    const srnd = () => {
+      sgSeed = (sgSeed * 1664525 + 1013904223) % 4294967296;
+      return sgSeed / 4294967296;
+    };
+    for (let i = 0; i < 100; i += 1) {
+      const x = srnd() * WORLD_WIDTH;
+      const y = waterTop - 10 + srnd() * 10;
+      g.fillStyle(srnd() > 0.5 ? 0xc9b88f : 0x9c8a63, 0.6);
+      g.fillRect(x, y, 2, 2);
+    }
 
     // 回村路牌（与 DOORS 的传送格一致）
     this.makeSign(4, 64, '回村里');
