@@ -2389,8 +2389,8 @@ export class FarmScene extends Phaser.Scene {
   }
 
   /**
-   * 院子框外的自然点缀：草簇 / 零星小石 / 枯枝稀疏铺到整片院子，
-   * 而不是只长在中央农田矩形里。
+   * 院子框外的自然点缀：草簇 / 小石 / 枯枝均匀铺满整片院子，
+   * 而不是只长在中央农田矩形里（避免视觉上杂物全挤在框内）。
    *
    * 纯视觉、无 hitbox、不可清除，不进 farmSystem 的杂物表、不参与点击；
    * 固定种子保证每次开局长相一致。避让中央农田框、屋门垫与村口路牌。
@@ -2423,30 +2423,35 @@ export class FarmScene extends Phaser.Scene {
     const nearAvoid = (x: number, y: number): boolean =>
       avoid.some(([ax, ay, r]) => Math.abs(x - ax) < r && Math.abs(y - ay) < r);
 
-    const target = 52;
-    let placed = 0;
-    let guard = 0;
-    while (placed < target && guard < target * 40) {
-      guard += 1;
-      const x = rnd() * WORLD_WIDTH;
-      // y 从 GRID_ORIGIN_Y 起：顶部 0..96 是天空远山带，不在地面撒草
-      const y = GRID_ORIGIN_Y + rnd() * (REGION_HEIGHT - GRID_ORIGIN_Y);
-      if (inPlot(x, y) || nearAvoid(x, y)) continue;
+    // 网格化均匀铺满：把地面切成 96px 单元，每单元按概率落 1 个。
+    // 纯随机会成簇、大片空地仍空；网格保证框外整片院子都有石/草/枯枝，
+    // 而不是视觉上「杂物全挤在中央农田矩形里」。单元内再随机抖动，不排成网。
+    const cell = 96;
+    const y0 = GRID_ORIGIN_Y;
+    const y1 = REGION_HEIGHT;
+    const cols = Math.ceil(WORLD_WIDTH / cell);
+    const rows = Math.ceil((y1 - y0) / cell);
+    for (let r = 0; r < rows; r += 1) {
+      for (let c = 0; c < cols; c += 1) {
+        if (rnd() > 0.62) continue;
+        const x = c * cell + rnd() * cell;
+        const y = y0 + r * cell + rnd() * cell;
+        if (inPlot(x, y) || nearAvoid(x, y)) continue;
 
-      const roll = rnd();
-      if (roll < 0.7) {
-        const key = weedKeys[Math.floor(rnd() * weedKeys.length)];
-        this.add
-          .image(x, y, key)
-          .setScale(0.6 + rnd() * 0.3)
-          .setFlipX(rnd() < 0.5)
-          .setDepth(DEPTH_CROP + 1);
-      } else if (roll < 0.88) {
-        this.add.image(x, y, rockKey).setScale(0.55).setDepth(DEPTH_CROP + 1);
-      } else {
-        this.add.image(x, y, branchKey).setScale(0.55).setDepth(DEPTH_CROP + 1);
+        const roll = rnd();
+        if (roll < 0.6) {
+          const key = weedKeys[Math.floor(rnd() * weedKeys.length)];
+          this.add
+            .image(x, y, key)
+            .setScale(0.6 + rnd() * 0.3)
+            .setFlipX(rnd() < 0.5)
+            .setDepth(DEPTH_CROP + 1);
+        } else if (roll < 0.82) {
+          this.add.image(x, y, rockKey).setScale(0.55).setDepth(DEPTH_CROP + 1);
+        } else {
+          this.add.image(x, y, branchKey).setScale(0.55).setDepth(DEPTH_CROP + 1);
+        }
       }
-      placed += 1;
     }
   }
 
