@@ -520,7 +520,20 @@ async function main() {
   check('canvas 已挂载并完成初始化', await evaluate(client, `!!document.querySelector('canvas')`), `渲染器：${renderer}`);
 
   // 从页面读取真实布局（见 src/main.ts 的 __SJY__ 钩子）；读不到再用源码快照
-  const layoutRaw = await evaluate(client, `JSON.stringify(window.__SJY__ ?? null)`);
+  // __SJY__ 里挂了 Phaser game 实例（供手动调试取场景/纹理），整体 JSON.stringify
+  // 会因 game 内部循环引用（含 window）抛 "Converting circular structure to JSON"。
+  // 测试只需要布局标量，这里在页面内挑出可序列化字段，不碰 game 实例。
+  const layoutRaw = await evaluate(client, `(() => {
+    const s = window.__SJY__;
+    if (!s) return null;
+    return JSON.stringify({
+      viewWidth: s.viewWidth, viewHeight: s.viewHeight, zoom: s.zoom,
+      tile: s.tile, gridOriginY: s.gridOriginY, worldWidth: s.worldWidth,
+      farmOriginX: s.farmOriginX, cols: s.cols, rows: s.rows,
+      renderScale: s.renderScale, modalShift: s.modalShift,
+      bottomBar: s.bottomBar, menu: s.menu,
+    });
+  })()`);
   if (layoutRaw) {
     L = JSON.parse(layoutRaw);
     check('布局钩子 __SJY__ 可用（测试坐标与实现同源）', true, `renderScale=${L.renderScale} 画布 ${L.viewWidth * L.renderScale}×${L.viewHeight * L.renderScale}`);

@@ -36,6 +36,14 @@ let designHeight = VIEW_HEIGHT;
  */
 let canvasZoom = 2;
 
+/** 用户缩放因子，范围 [1, 2]：1 全景，2 最大放大。连续浮点，滚轮平滑步进。 */
+const ZOOM_MIN = 1;
+const ZOOM_MAX = 2;
+let userZoom = 1;
+
+const clampZoom = (v: number): number =>
+  Math.min(ZOOM_MAX, Math.max(ZOOM_MIN, v));
+
 /** 视口变化的订阅者（界面在窗口缩放时重新摆位） */
 const listeners = new Set<(w: number, h: number) => void>();
 
@@ -49,9 +57,44 @@ export function viewportHeight(): number {
   return designHeight;
 }
 
-/** 当前相机缩放 */
+/** 当前相机缩放（基础 zoom × 用户缩放因子） */
 export function currentZoom(): number {
-  return canvasZoom;
+  return canvasZoom * userZoom;
+}
+
+/** 当前用户缩放因子（1 全景 ~ 2 最大） */
+export function getZoom(): number {
+  return userZoom;
+}
+
+/** 设置用户缩放，自动夹到 [1, 2] */
+export function setUserZoom(v: number): void {
+  userZoom = clampZoom(v);
+}
+
+/**
+ * 滚轮步进：上滚放大、下滚缩小，每步 step（默认 0.15），夹在 [1, 2]。
+ * 返回步进后的缩放因子。
+ */
+export function stepZoom(direction: 1 | -1, step = 0.15): number {
+  userZoom = clampZoom(userZoom + direction * step);
+  return userZoom;
+}
+
+/** @deprecated 用 getZoom/setUserZoom。返回当前浮点缩放因子 */
+export function getZoomLevel(): number {
+  return userZoom;
+}
+
+/** @deprecated 用 setUserZoom。夹到 [1, 2] */
+export function setZoomLevel(level: number): void {
+  userZoom = clampZoom(level);
+}
+
+/** @deprecated 两档跳变已弃用，连续缩放下回到全景 1 */
+export function toggleZoomLevel(): number {
+  userZoom = ZOOM_MIN;
+  return userZoom;
 }
 
 /** 可视区水平中心 —— 居中元素的锚点 */

@@ -2,6 +2,8 @@ import Phaser from 'phaser';
 
 import { TILE } from '../config';
 import { CROPS } from '../data/crops';
+// 环境结构色板（木/树冠/石/剪影），别名 ENV 以避开本文件内的角色 PALETTE
+import { PALETTE as ENV } from '../data/palette';
 import type { ToolId } from '../data/tools';
 import type { CropStage } from '../types/game';
 
@@ -108,17 +110,17 @@ function drawLegs(g: Phaser.GameObjects.Graphics): void {
   g.fillRoundedRect(17, 37, 7, 5, 2);
 }
 
-/** 草帽：帽檐 + 帽顶。朝向只影响帽檐的偏移 */
+/** 草帽：平檐 + 台阶式锥顶（方块化，不用椭圆/三角）。朝向只影响帽檐偏移 */
 function drawHat(g: Phaser.GameObjects.Graphics, cx: number, tilt: number): void {
+  // 帽檐：两层横条
   g.fillStyle(PALETTE.hatDark);
-  g.fillEllipse(cx + tilt, 10, 32, 10);
+  g.fillRect(cx - 16 + tilt, 10, 32, 4);
   g.fillStyle(PALETTE.hat);
-  g.fillEllipse(cx + tilt, 8, 30, 9);
-  // 帽顶（斗笠的锥形）
+  g.fillRect(cx - 14 + tilt, 7, 28, 3);
+  // 锥顶：两级台阶
   g.fillStyle(PALETTE.hat);
-  g.fillTriangle(cx - 8 + tilt, 9, cx + 8 + tilt, 9, cx + tilt, 0);
-  g.fillStyle(PALETTE.hatDark);
-  g.fillRoundedRect(cx - 8 + tilt, 7, 16, 3, 1);
+  g.fillRect(cx - 6 + tilt, 4, 12, 3);
+  g.fillRect(cx - 3 + tilt, 1, 6, 3);
 }
 
 /** 面向镜头 */
@@ -235,23 +237,22 @@ export type FarmerParts = Record<'down' | 'up' | 'side', Record<string, FarmerPa
 
 const KEY_PART = (facing: string, part: string): string => `sjy-part-${facing}-${part}`;
 
-/** 画一条腿（裤 + 鞋），side 为 true 时朝前迈的形状略有不同 */
+/** 画一条腿（裤 + 鞋），方块化硬边 */
 function drawPartLeg(g: Phaser.GameObjects.Graphics, side: 'left' | 'right'): void {
   const x = side === 'left' ? 9 : 17;
   g.fillStyle(PALETTE.pants);
-  g.fillRoundedRect(x, 30, 7, 9, 2);
+  g.fillRect(x, 30, 7, 9);
   g.fillStyle(PALETTE.boot);
-  g.fillRoundedRect(x - 1, 37, 7, 5, 2);
+  g.fillRect(x - 1, 37, 7, 5);
 }
 
-/** 画一条手臂（袖 + 手），side 为 true 时是远侧手臂（画得暗一点） */
+/** 画一条手臂（袖 + 方块手） */
 function drawPartArm(g: Phaser.GameObjects.Graphics, side: 'left' | 'right'): void {
   const x = side === 'left' ? 4 : 22;
-  // 远侧手臂用深一档的蓝，画的时候被身体压住一半，暗示「在身体后面」
-  g.fillStyle(side === 'left' ? PALETTE.shirtDark : PALETTE.shirtDark);
-  g.fillRoundedRect(x, 22, 6, 11, 3);
+  g.fillStyle(PALETTE.shirtDark);
+  g.fillRect(x, 22, 6, 11);
   g.fillStyle(PALETTE.skin);
-  g.fillCircle(x + 3, 33, 3);
+  g.fillRect(x + 2, 32, 4, 4);
 }
 
 /**
@@ -276,6 +277,8 @@ export function makeFarmerParts(scene: Phaser.Scene): FarmerParts {
         const g = offscreen(scene);
         draw(g);
         g.generateTexture(key, FARMER_W, FARMER_H);
+        // 像素风：最近邻硬边，禁止平滑
+        scene.textures.get(key).setFilter(Phaser.Textures.FilterMode.NEAREST);
         g.destroy();
       }
       return { key, pivotX, pivotY, atX, atY, depth };
@@ -288,17 +291,19 @@ export function makeFarmerParts(scene: Phaser.Scene): FarmerParts {
         upper: mk('upper', 16, 34, 16, 34, 3, (g) => {
           drawHat(g, 16, 0);
           if (back) {
+            // 后脑勺：方块头发
             g.fillStyle(PALETTE.hair);
-            g.fillCircle(16, 15, 8);
+            g.fillRect(8, 8, 16, 14);
           } else {
+            // 方脸 + 两个方块眼睛
             g.fillStyle(PALETTE.skin);
-            g.fillCircle(16, 15, 8);
+            g.fillRect(8, 8, 16, 14);
             g.fillStyle(PALETTE.outline);
-            g.fillCircle(13, 15, 1.4);
-            g.fillCircle(19, 15, 1.4);
+            g.fillRect(12, 13, 2, 2);
+            g.fillRect(18, 13, 2, 2);
           }
           g.fillStyle(PALETTE.shirt);
-          g.fillRoundedRect(8, 21, 16, 13, 3);
+          g.fillRect(8, 21, 16, 13);
           if (!back) {
             g.fillStyle(PALETTE.shirtDark);
             g.fillRect(15, 23, 2, 10);
@@ -315,26 +320,27 @@ export function makeFarmerParts(scene: Phaser.Scene): FarmerParts {
     return {
       upper: mk('upper', 16, 34, 16, 34, 3, (g) => {
         drawHat(g, 17, 1);
+        // 方侧脸 + 一只方块眼
         g.fillStyle(PALETTE.skin);
-        g.fillEllipse(17, 15, 14, 16);
+        g.fillRect(10, 8, 14, 14);
         g.fillStyle(PALETTE.outline);
-        g.fillCircle(21, 15, 1.4);
+        g.fillRect(20, 13, 2, 2);
         g.fillStyle(PALETTE.shirt);
-        g.fillRoundedRect(10, 21, 13, 13, 3);
+        g.fillRect(10, 21, 13, 13);
       }),
       armL: mk('armL', 12, 23, 12, 23, 0, (g) => {
         // 侧身时只有一条手臂明显，另一条藏在身体里
         g.fillStyle(PALETTE.shirtDark);
-        g.fillRoundedRect(8, 22, 5, 10, 3);
+        g.fillRect(8, 22, 5, 10);
       }),
       legL: mk('legL', 14, 32, 14, 32, 1, (g) => drawPartLeg(g, 'left')),
       legR: mk('legR', 18, 32, 18, 32, 2, (g) => drawPartLeg(g, 'right')),
       armR: mk('armR', 20, 23, 20, 23, 4, (g) => {
-        // 前臂：略微前伸，是侧面视角的手臂
+        // 前臂：略微前伸，是侧面视角的手臂 + 方块手
         g.fillStyle(PALETTE.shirtDark);
-        g.fillRoundedRect(19, 23, 6, 10, 3);
+        g.fillRect(19, 23, 6, 10);
         g.fillStyle(PALETTE.skin);
-        g.fillCircle(22, 33, 3);
+        g.fillRect(21, 32, 4, 4);
       }),
     };
   };
@@ -367,6 +373,7 @@ export function makeCropTextures(scene: Phaser.Scene): Record<string, Record<Cro
         const g = offscreen(scene);
         drawCrop(g, stage, crop.shape, crop.fruitColor);
         g.generateTexture(key, TILE, TILE);
+        scene.textures.get(key).setFilter(Phaser.Textures.FilterMode.NEAREST);
         g.destroy();
       }
       perStage[stage] = key;
@@ -384,17 +391,17 @@ function drawSeedling(g: Phaser.GameObjects.Graphics, stage: CropStage): void {
   const cx = TILE / 2;
   if (stage === 'seed') {
     g.fillStyle(PALETTE.wiltDark, 0.55);
-    g.fillEllipse(cx, GROUND_Y, 16, 6);
+    g.fillRect(cx - 8, GROUND_Y - 3, 16, 6);
     g.fillStyle(PALETTE.leaf);
-    g.fillEllipse(cx, GROUND_Y - 3, 3, 6);
+    g.fillRect(cx - 1, GROUND_Y - 6, 3, 6);
     return;
   }
   // sprout
   g.fillStyle(PALETTE.leafDark);
   g.fillRect(cx - 1, GROUND_Y - 8, 2, 8);
   g.fillStyle(PALETTE.leaf);
-  g.fillEllipse(cx - 5, GROUND_Y - 9, 8, 5);
-  g.fillEllipse(cx + 5, GROUND_Y - 9, 8, 5);
+  g.fillRect(cx - 9, GROUND_Y - 11, 8, 5);
+  g.fillRect(cx + 5, GROUND_Y - 11, 8, 5);
 }
 
 function drawWilted(g: Phaser.GameObjects.Graphics): void {
@@ -402,9 +409,9 @@ function drawWilted(g: Phaser.GameObjects.Graphics): void {
   g.fillStyle(PALETTE.wiltDark);
   g.fillRect(cx - 1.5, GROUND_Y - 14, 3, 14);
   g.fillStyle(PALETTE.wilt);
-  g.fillEllipse(cx - 8, GROUND_Y - 12, 11, 5);
-  g.fillEllipse(cx + 8, GROUND_Y - 10, 11, 5);
-  g.fillEllipse(cx - 4, GROUND_Y - 15, 9, 5);
+  g.fillRect(cx - 13, GROUND_Y - 14, 11, 5);
+  g.fillRect(cx + 3, GROUND_Y - 12, 11, 5);
+  g.fillRect(cx - 8.5, GROUND_Y - 17, 9, 5);
 }
 
 /** 藤蔓类（黄瓜/丝瓜）：细藤爬架，成熟时垂挂细长果 */
@@ -423,11 +430,11 @@ function drawVine(
     g.lineTo(cx - 3, GROUND_Y - 24);
     g.strokePath();
     g.fillStyle(PALETTE.leaf);
-    g.fillEllipse(cx - 8, GROUND_Y - 12, 10, 6);
-    g.fillEllipse(cx + 8, GROUND_Y - 18, 10, 6);
+    g.fillRect(cx - 13, GROUND_Y - 15, 10, 6);
+    g.fillRect(cx + 3, GROUND_Y - 21, 10, 6);
     return;
   }
-  // mature：藤更高 + 两个垂挂长果
+  // mature：藤更高 + 两个垂挂长果（方块果）
   g.lineStyle(3, PALETTE.leafDark, 1);
   g.beginPath();
   g.moveTo(cx, GROUND_Y);
@@ -435,14 +442,14 @@ function drawVine(
   g.lineTo(cx - 4, GROUND_Y - 30);
   g.strokePath();
   g.fillStyle(PALETTE.leaf);
-  g.fillEllipse(cx - 9, GROUND_Y - 16, 11, 6);
-  g.fillEllipse(cx + 9, GROUND_Y - 22, 11, 6);
+  g.fillRect(cx - 14, GROUND_Y - 19, 11, 6);
+  g.fillRect(cx + 3, GROUND_Y - 25, 11, 6);
   g.fillStyle(fruitDark);
-  g.fillRoundedRect(cx - 9, GROUND_Y - 26, 6, 14, 3);
-  g.fillRoundedRect(cx + 4, GROUND_Y - 32, 6, 14, 3);
+  g.fillRect(cx - 9, GROUND_Y - 26, 6, 14);
+  g.fillRect(cx + 4, GROUND_Y - 32, 6, 14);
   g.fillStyle(fruit);
-  g.fillRoundedRect(cx - 8, GROUND_Y - 25, 4, 11, 2);
-  g.fillRoundedRect(cx + 5, GROUND_Y - 31, 4, 11, 2);
+  g.fillRect(cx - 8, GROUND_Y - 25, 4, 11);
+  g.fillRect(cx + 5, GROUND_Y - 31, 4, 11);
 }
 
 /** 灌木类（番茄/黄豆/茄子/辣椒）：丛生矮株，成熟时挂圆果 */
@@ -457,26 +464,26 @@ function drawBush(
     g.fillStyle(PALETTE.leafDark);
     g.fillRect(cx - 1.5, GROUND_Y - 16, 3, 16);
     g.fillStyle(PALETTE.leaf);
-    g.fillEllipse(cx - 8, GROUND_Y - 10, 11, 6);
-    g.fillEllipse(cx + 8, GROUND_Y - 10, 11, 6);
-    g.fillEllipse(cx, GROUND_Y - 18, 9, 7);
+    g.fillRect(cx - 13.5, GROUND_Y - 13, 11, 6);
+    g.fillRect(cx + 3, GROUND_Y - 13, 11, 6);
+    g.fillRect(cx - 4.5, GROUND_Y - 21.5, 9, 7);
     return;
   }
-  // mature：三丛叶 + 三颗圆果
+  // mature：三丛方块叶 + 三颗方块果
   g.fillStyle(PALETTE.leafDark);
   g.fillRect(cx - 2, GROUND_Y - 20, 4, 20);
   g.fillStyle(PALETTE.leaf);
-  g.fillEllipse(cx - 9, GROUND_Y - 12, 12, 7);
-  g.fillEllipse(cx + 9, GROUND_Y - 12, 12, 7);
-  g.fillEllipse(cx, GROUND_Y - 22, 11, 8);
+  g.fillRect(cx - 15, GROUND_Y - 15.5, 12, 7);
+  g.fillRect(cx + 3, GROUND_Y - 15.5, 12, 7);
+  g.fillRect(cx - 5.5, GROUND_Y - 26, 11, 8);
   g.fillStyle(fruitDark);
-  g.fillCircle(cx - 7, GROUND_Y - 18, 5);
-  g.fillCircle(cx + 7, GROUND_Y - 18, 5);
-  g.fillCircle(cx, GROUND_Y - 27, 5.5);
+  g.fillRect(cx - 12, GROUND_Y - 23, 10, 10);
+  g.fillRect(cx + 2, GROUND_Y - 23, 10, 10);
+  g.fillRect(cx - 5.5, GROUND_Y - 32.5, 11, 11);
   g.fillStyle(fruit);
-  g.fillCircle(cx - 7.5, GROUND_Y - 18.5, 3.8);
-  g.fillCircle(cx + 6.5, GROUND_Y - 18.5, 3.8);
-  g.fillCircle(cx - 0.5, GROUND_Y - 27.5, 4.2);
+  g.fillRect(cx - 10, GROUND_Y - 21, 6, 6);
+  g.fillRect(cx + 4, GROUND_Y - 21, 6, 6);
+  g.fillRect(cx - 3.5, GROUND_Y - 30, 7, 7);
 }
 
 /** 高杆类（玉米）：一根立杆直上，成熟时顶穗 */
@@ -491,24 +498,24 @@ function drawTall(
     g.fillStyle(PALETTE.leafDark);
     g.fillRect(cx - 2, GROUND_Y - 22, 4, 22);
     g.fillStyle(PALETTE.leaf);
-    g.fillEllipse(cx - 9, GROUND_Y - 14, 13, 5);
-    g.fillEllipse(cx + 9, GROUND_Y - 18, 13, 5);
-    g.fillEllipse(cx - 7, GROUND_Y - 6, 11, 5);
+    g.fillRect(cx - 15.5, GROUND_Y - 16.5, 13, 5);
+    g.fillRect(cx + 2.5, GROUND_Y - 20.5, 13, 5);
+    g.fillRect(cx - 12.5, GROUND_Y - 8.5, 11, 5);
     return;
   }
-  // mature：杆到顶 + 长叶披垂 + 顶穗
+  // mature：杆到顶 + 长叶披垂 + 方块顶穗
   g.fillStyle(PALETTE.leafDark);
   g.fillRect(cx - 2.5, GROUND_Y - 30, 5, 30);
   g.fillStyle(PALETTE.leaf);
-  g.fillEllipse(cx - 11, GROUND_Y - 20, 15, 5);
-  g.fillEllipse(cx + 11, GROUND_Y - 24, 15, 5);
-  g.fillEllipse(cx - 9, GROUND_Y - 8, 13, 5);
-  g.fillEllipse(cx + 9, GROUND_Y - 10, 13, 5);
+  g.fillRect(cx - 18.5, GROUND_Y - 22.5, 15, 5);
+  g.fillRect(cx + 3.5, GROUND_Y - 26.5, 15, 5);
+  g.fillRect(cx - 15.5, GROUND_Y - 10.5, 13, 5);
+  g.fillRect(cx + 6.5, GROUND_Y - 12.5, 13, 5);
   // 穗
   g.fillStyle(fruitDark);
-  g.fillEllipse(cx, GROUND_Y - 34, 9, 12);
+  g.fillRect(cx - 4.5, GROUND_Y - 40, 9, 12);
   g.fillStyle(fruit);
-  g.fillEllipse(cx - 1, GROUND_Y - 33, 6, 9);
+  g.fillRect(cx - 3, GROUND_Y - 37.5, 6, 9);
 }
 
 /** 根茎类（南瓜/花生/甘薯/萝卜/白菜）：贴地大叶，成熟时叶心冒出果实 */
@@ -521,20 +528,20 @@ function drawRoot(
   const cx = TILE / 2;
   if (stage === 'growing') {
     g.fillStyle(PALETTE.leaf);
-    g.fillEllipse(cx - 8, GROUND_Y - 6, 13, 8);
-    g.fillEllipse(cx + 8, GROUND_Y - 6, 13, 8);
-    g.fillEllipse(cx, GROUND_Y - 10, 12, 8);
+    g.fillRect(cx - 14.5, GROUND_Y - 10, 13, 8);
+    g.fillRect(cx + 1.5, GROUND_Y - 10, 13, 8);
+    g.fillRect(cx - 6, GROUND_Y - 14, 12, 8);
     return;
   }
-  // mature：叶更大 + 叶心冒出的大果实（贴地）
+  // mature：叶更大 + 叶心冒出的方块大果实（贴地）
   g.fillStyle(PALETTE.leaf);
-  g.fillEllipse(cx - 12, GROUND_Y - 7, 16, 9);
-  g.fillEllipse(cx + 12, GROUND_Y - 7, 16, 9);
-  g.fillEllipse(cx, GROUND_Y - 14, 14, 9);
+  g.fillRect(cx - 20, GROUND_Y - 11.5, 16, 9);
+  g.fillRect(cx + 4, GROUND_Y - 11.5, 16, 9);
+  g.fillRect(cx - 7, GROUND_Y - 18.5, 14, 9);
   g.fillStyle(fruitDark);
-  g.fillCircle(cx, GROUND_Y - 9, 9);
+  g.fillRect(cx - 9, GROUND_Y - 18, 18, 18);
   g.fillStyle(fruit);
-  g.fillCircle(cx - 1.5, GROUND_Y - 10, 7);
+  g.fillRect(cx - 8.5, GROUND_Y - 17, 15, 15);
 }
 
 /**
@@ -592,6 +599,8 @@ export function makeSceneryTextures(scene: Phaser.Scene): { tree: string; house:
     const g = offscreen(scene);
     drawTree(g);
     g.generateTexture(KEY_TREE, TREE_W, TREE_H);
+    // 像素风：贴图放大用最近邻，禁止平滑模糊
+    scene.textures.get(KEY_TREE).setFilter(Phaser.Textures.FilterMode.NEAREST);
     g.destroy();
   }
 
@@ -599,6 +608,7 @@ export function makeSceneryTextures(scene: Phaser.Scene): { tree: string; house:
     const g = offscreen(scene);
     drawHouse(g);
     g.generateTexture(KEY_HOUSE, HOUSE_W, HOUSE_H);
+    scene.textures.get(KEY_HOUSE).setFilter(Phaser.Textures.FilterMode.NEAREST);
     g.destroy();
   }
 
@@ -606,29 +616,27 @@ export function makeSceneryTextures(scene: Phaser.Scene): { tree: string; house:
 }
 
 function drawTree(g: Phaser.GameObjects.Graphics): void {
-  // 树干
-  g.fillStyle(0x6b4f32);
-  g.fillRect(32, 58, 9, 36);
-  g.fillStyle(0x543d26);
-  g.fillRect(32, 58, 3, 36);
+  // 树干（木色板两阶：暗边 + 中色）
+  g.fillStyle(ENV.woodDark);
+  g.fillRect(33, 60, 7, 34);
+  g.fillStyle(ENV.wood);
+  g.fillRect(33, 60, 2, 34);
 
-  // 树冠：三层叠加，底层最深、顶层最亮，做出体积
-  g.fillStyle(0x2f5d2a);
-  g.fillCircle(36, 44, 26);
-  g.fillCircle(20, 52, 17);
-  g.fillCircle(52, 52, 17);
+  // 树冠：方块堆叠的饱满云团，暗/中/亮三阶，边缘呈像素台阶（不用圆弧）。
+  // 底层最深铺大形，中层叠压，亮部只点顶部受光小块。
+  g.fillStyle(ENV.canopyDark);
+  g.fillRect(8, 40, 56, 18); // 主体横块
+  g.fillRect(14, 30, 44, 12); // 上层收窄
+  g.fillRect(6, 46, 6, 8); // 左凸
+  g.fillRect(60, 46, 6, 8); // 右凸
 
-  g.fillStyle(0x3f7a33);
-  g.fillCircle(34, 38, 19);
-  g.fillCircle(48, 46, 13);
+  g.fillStyle(ENV.canopy);
+  g.fillRect(12, 36, 48, 14);
+  g.fillRect(18, 26, 36, 12);
 
-  g.fillStyle(0x59a03f);
-  g.fillCircle(30, 30, 11);
-  g.fillCircle(43, 36, 8);
-
-  // 高光：给顶部一点受光感
-  g.fillStyle(0x74bb52, 0.75);
-  g.fillCircle(27, 25, 6);
+  g.fillStyle(ENV.canopyLight);
+  g.fillRect(24, 20, 18, 8); // 顶部受光
+  g.fillRect(38, 28, 12, 7);
 }
 
 function drawHouse(g: Phaser.GameObjects.Graphics): void {
@@ -638,36 +646,39 @@ function drawHouse(g: Phaser.GameObjects.Graphics): void {
   g.fillStyle(0xc3b189);
   g.fillRect(16, 46, 80, 5);
 
-  // 屋顶（山墙式：两条斜边 + 挑檐）
+  // 台阶式山墙屋顶（逐层收窄横条，不用三角）
   g.fillStyle(0x7a4a33);
-  g.fillTriangle(8, 50, 104, 50, 56, 12);
+  g.fillRect(6, 47, 100, 6); // 挑檐
   g.fillStyle(0x8d5a3e);
-  g.fillTriangle(14, 47, 98, 47, 56, 18);
-  // 屋脊
+  g.fillRect(14, 41, 84, 6);
+  g.fillStyle(0x7a4a33);
+  g.fillRect(22, 35, 68, 6);
+  g.fillStyle(0x8d5a3e);
+  g.fillRect(30, 29, 52, 6);
   g.fillStyle(0x5d3726);
-  g.fillRoundedRect(6, 47, 100, 5, 2);
+  g.fillRect(40, 23, 32, 6); // 屋脊
 
-  // 烟囱
+  // 烟囱（方块）
   g.fillStyle(0x8a6a55);
   g.fillRect(78, 20, 12, 20);
   g.fillStyle(0x6f5442);
   g.fillRect(78, 20, 12, 4);
 
-  // 门
+  // 门（位置不动，去圆角）
   g.fillStyle(0x5b3d26);
-  g.fillRoundedRect(48, 62, 18, 30, 2);
+  g.fillRect(48, 62, 18, 30);
   g.fillStyle(0x7d5738);
-  g.fillRoundedRect(50, 64, 14, 26, 2);
-  // 门把手
+  g.fillRect(50, 64, 14, 26);
+  // 门把
   g.fillStyle(0xd8b871);
-  g.fillCircle(59, 78, 1.6);
+  g.fillRect(58, 77, 3, 3);
 
-  // 两扇窗：暖黄，像屋里点着灯
+  // 两扇窗：暖黄，去圆角，保留窗棂
   for (const wx of [26, 74]) {
     g.fillStyle(0x5b3d26);
-    g.fillRoundedRect(wx - 2, 54, 18, 16, 2);
+    g.fillRect(wx - 2, 54, 18, 16);
     g.fillStyle(0xf0d78a);
-    g.fillRoundedRect(wx, 56, 14, 12, 1);
+    g.fillRect(wx, 56, 14, 12);
     // 窗棂
     g.fillStyle(0x8a6a45);
     g.fillRect(wx + 6, 56, 2, 12);
@@ -730,6 +741,7 @@ export function makeNpcTextures(scene: Phaser.Scene): Record<string, string> {
       const g = offscreen(scene);
       drawNpc(g, NPC_STYLES[npcId], w, h, isKid);
       g.generateTexture(key, w, h);
+      scene.textures.get(key).setFilter(Phaser.Textures.FilterMode.NEAREST);
       g.destroy();
     }
     keys[npcId] = key;
@@ -750,59 +762,59 @@ function drawNpc(
   const k = h / NPC_H;
   const y = (v: number) => v * k;
 
-  // 腿脚
+  // 腿脚（方块硬边）
   g.fillStyle(style.pants);
-  g.fillRoundedRect(cx - 7 * (isKid ? 0.9 : 1), y(30), 14 * (isKid ? 0.9 : 1), y(9), 2);
+  g.fillRect(cx - 7 * (isKid ? 0.9 : 1), y(30), 14 * (isKid ? 0.9 : 1), y(9));
   g.fillStyle(PALETTE.boot);
-  g.fillRoundedRect(cx - 8 * (isKid ? 0.9 : 1), y(37), 7, y(5), 2);
-  g.fillRoundedRect(cx + 1 * (isKid ? 0.9 : 1), y(37), 7, y(5), 2);
+  g.fillRect(cx - 8 * (isKid ? 0.9 : 1), y(37), 7, y(5));
+  g.fillRect(cx + 1 * (isKid ? 0.9 : 1), y(37), 7, y(5));
 
-  // 手臂
+  // 手臂 + 方块手
   g.fillStyle(style.coatDark);
-  g.fillRoundedRect(cx - 12, y(22), 6, y(11), 3);
-  g.fillRoundedRect(cx + 6, y(22), 6, y(11), 3);
+  g.fillRect(cx - 12, y(22), 6, y(11));
+  g.fillRect(cx + 6, y(22), 6, y(11));
   g.fillStyle(PALETTE.skin);
-  g.fillCircle(cx - 9, y(33), 3 * k + 1);
-  g.fillCircle(cx + 9, y(33), 3 * k + 1);
+  g.fillRect(cx - 10, y(32), 4, 4);
+  g.fillRect(cx + 8, y(32), 4, 4);
 
   // 身体
   g.fillStyle(style.coat);
-  g.fillRoundedRect(cx - 8, y(21), 16, y(13), 3);
+  g.fillRect(cx - 8, y(21), 16, y(13));
   g.fillStyle(style.coatDark);
   g.fillRect(cx - 1, y(23), 2, y(10));
 
-  // 头
+  // 方脸
   g.fillStyle(PALETTE.skin);
-  g.fillCircle(cx, y(15), 8 * (isKid ? 0.95 : 1));
+  g.fillRect(cx - 8 * (isKid ? 0.95 : 1), y(7), 16 * (isKid ? 0.95 : 1), y(16));
 
-  // 眼睛：陈伯眯一条线（上了年纪），其余是圆点
+  // 眼睛：陈伯眯一条线（上了年纪），其余是方块眼
   g.fillStyle(PALETTE.outline);
   if (style.hoe) {
     g.fillRect(cx - 4.5, y(15), 3, 1.2);
     g.fillRect(cx + 1.5, y(15), 3, 1.2);
   } else {
-    g.fillCircle(cx - 3, y(15), 1.4);
-    g.fillCircle(cx + 3, y(15), 1.4);
+    g.fillRect(cx - 4, y(15), 2, 2);
+    g.fillRect(cx + 2, y(15), 2, 2);
   }
 
-  // 头发 / 帽子
+  // 头发 / 帽子（方块横条）
   if (style.cap !== undefined) {
     g.fillStyle(style.cap);
-    g.fillEllipse(cx, y(10), 22, 9);
+    g.fillRect(cx - 11, y(8), 22, 4);
     g.fillStyle(style.hair);
     g.fillRect(cx - 7, y(10), 14, y(3));
   } else {
     g.fillStyle(style.hair);
     // 头顶一圈头发，露出脸
-    g.fillEllipse(cx, y(9), 17, 10);
-    g.fillRect(cx - 8.5, y(9), 17, y(4));
+    g.fillRect(cx - 8.5, y(7), 17, y(4));
+    g.fillRect(cx - 8.5, y(11), 17, y(3));
   }
 
-  // 双辫
+  // 双辫（方块条）
   if (style.braid) {
     g.fillStyle(style.hair);
-    g.fillEllipse(cx - 10, y(14), 5, y(11));
-    g.fillEllipse(cx + 10, y(14), 5, y(11));
+    g.fillRect(cx - 12, y(12), 4, y(11));
+    g.fillRect(cx + 8, y(12), 4, y(11));
   }
 
   // 拄着的锄头：一条柄 + 一个锄头刃，立在身体右侧
@@ -810,7 +822,7 @@ function drawNpc(
     g.fillStyle(0x8a6a45);
     g.fillRect(cx + 12, y(14), 2.5, y(27));
     g.fillStyle(0x9aa0a6);
-    g.fillRoundedRect(cx + 9, y(38), 9, y(4), 1);
+    g.fillRect(cx + 9, y(38), 9, y(4));
   }
 }
 
@@ -844,11 +856,10 @@ export function makeSoilTexture(scene: Phaser.Scene): string {
   for (let i = 0; i < 14; i += 1) {
     const x = 2 + rnd() * (size - 4);
     const y = 2 + rnd() * (size - 4);
-    const r = 0.8 + rnd() * 1.6;
-    // 一半深色颗粒、一半浅色颗粒，形成「翻过的土」的颗粒感
+    // 一半深色颗粒、一半浅色颗粒，形成「翻过的土」的颗粒感（方块点）
     const dark = rnd() > 0.45;
     g.fillStyle(dark ? 0x000000 : 0xffffff, dark ? 0.1 : 0.06);
-    g.fillCircle(x, y, r);
+    g.fillRect(x - 1, y - 1, 2, 2);
   }
 
   // 四角稍暗：让地块有轻微的体积感，边界更清楚
@@ -905,7 +916,16 @@ export function makeGrassTexture(scene: Phaser.Scene): string {
     g.fillRect(x, y, 2, 3 + rnd() * 2);
   }
 
+  // 横向短划线：像素风地面纹理，打破纯斑点感
+  for (let i = 0; i < 14; i += 1) {
+    const x = rnd() * size;
+    const y = rnd() * size;
+    g.fillStyle(0x5d8048, 0.55);
+    g.fillRect(x, y, 4, 1);
+  }
+
   g.generateTexture(KEY_GRASS, size, size);
+  scene.textures.get(KEY_GRASS).setFilter(Phaser.Textures.FilterMode.NEAREST);
   g.destroy();
   return KEY_GRASS;
 }
@@ -958,16 +978,17 @@ export function makeWeedTextures(scene: Phaser.Scene): string[] {
       g.lineTo(tipX, tipY);
       g.strokePath();
 
-      // 叶尖的草穗 / 小花
+      // 叶尖的草穗 / 小花（方块小粒）
       g.fillStyle(b.flower ? 0xc9c07a : 0x9a8a4a, 0.9);
-      g.fillEllipse(tipX, tipY - 2, 5, 3);
+      g.fillRect(tipX - 2, tipY - 3, 5, 3);
       if (b.flower) {
         g.fillStyle(0xe8dc9a, 0.85);
-        g.fillEllipse(tipX, tipY - 4, 3, 2);
+        g.fillRect(tipX - 1, tipY - 5, 3, 2);
       }
     }
 
     g.generateTexture(WEED_VARIANT_KEYS[i], TILE, TILE);
+    scene.textures.get(WEED_VARIANT_KEYS[i]).setFilter(Phaser.Textures.FilterMode.NEAREST);
     g.destroy();
   });
 
@@ -1001,7 +1022,7 @@ export function makeBranchTexture(scene: Phaser.Scene): string {
 
   // ① 阴影底：让柴堆有「落在地上」的体积，而不是浮在草皮上
   g.fillStyle(0x2b1d10, 0.34);
-  g.fillEllipse(cx, cy + 9, 25, 9);
+  g.fillRect(cx - 12, cy + 6, 25, 7);
 
   // ② 三根交叉木棍：先深棕描边加粗，再压亮木色芯子
   //    色相刻意压灰（0x8f7048 而非 0xa9784a）：带红的棕在草地上会读成「落叶」，
@@ -1026,12 +1047,13 @@ export function makeBranchTexture(scene: Phaser.Scene): string {
     g.strokePath();
   }
 
-  // ③ 节疤：让木纹不像三根塑料条
+  // ③ 节疤：让木纹不像三根塑料条（方块）
   g.fillStyle(0x5f472c, 1);
-  g.fillCircle(cx - 4, cy + 1, 1.6);
-  g.fillCircle(cx + 5, cy - 3, 1.4);
+  g.fillRect(cx - 5, cy, 3, 3);
+  g.fillRect(cx + 4, cy - 4, 3, 3);
 
   g.generateTexture(key, TILE, TILE);
+  scene.textures.get(key).setFilter(Phaser.Textures.FilterMode.NEAREST);
   g.destroy();
   return key;
 }
@@ -1044,15 +1066,18 @@ export function makeRockTexture(scene: Phaser.Scene): string {
   const cx = TILE / 2;
   const cy = TILE - 8;
 
-  g.fillStyle(0x6e6e6e);
-  g.fillEllipse(cx, cy, 20, 15);
+  // 方块堆叠石头：暗底垫底 + 主体方块 + 顶台阶 + 高光
   g.fillStyle(0x585858);
-  g.fillEllipse(cx, cy + 1, 16, 11);
+  g.fillRect(cx - 9, cy + 2, 18, 9);
+  g.fillStyle(0x6e6e6e);
+  g.fillRect(cx - 8, cy - 4, 16, 10);
+  g.fillRect(cx - 5, cy - 7, 10, 3);
   // 高光
   g.fillStyle(0x8f8f8f, 0.6);
-  g.fillEllipse(cx - 4, cy - 4, 7, 4);
+  g.fillRect(cx - 6, cy - 3, 5, 3);
 
   g.generateTexture(KEY_ROCK, TILE, TILE);
+  scene.textures.get(KEY_ROCK).setFilter(Phaser.Textures.FilterMode.NEAREST);
   g.destroy();
   return KEY_ROCK;
 }
@@ -1087,6 +1112,7 @@ export function makeToolTextures(scene: Phaser.Scene): Record<ToolKind, string> 
       else if (kind === 'axe') drawAxe(g);
       else drawRod(g);
       g.generateTexture(key, 22, 22);
+      scene.textures.get(key).setFilter(Phaser.Textures.FilterMode.NEAREST);
       g.destroy();
     }
     table[kind] = key;
@@ -1094,127 +1120,140 @@ export function makeToolTextures(scene: Phaser.Scene): Record<ToolKind, string> 
   return table;
 }
 
+/** 锄头：木柄 + 横向扁平锄板（横板是锄头区别于斧/镰的标志） */
 function drawHoe(g: Phaser.GameObjects.Graphics): void {
-  // 斜柄
+  // 斜木柄
   g.lineStyle(3, 0x8a6a45, 1);
   g.beginPath();
   g.moveTo(4, 19);
-  g.lineTo(16, 5);
+  g.lineTo(15, 7);
   g.strokePath();
-  // 刃
+  // 横向锄板：一块水平扁平金属板，底部压暗
   g.fillStyle(0x9aa0a6);
-  g.fillRoundedRect(12, 2, 9, 5, 2);
+  g.fillRect(10, 3, 11, 4);
   g.fillStyle(0x7a8086);
-  g.fillRoundedRect(12, 2, 9, 2, 1);
+  g.fillRect(10, 6, 11, 1);
+  // 板与柄的衔接
+  g.fillStyle(0x8a6a45);
+  g.fillRect(14, 6, 3, 3);
 }
 
+/** 浇水壶：鼓腹壶身 + 明显外伸的壶嘴喷头 + 拱形提手（侧嘴是最大辨识点） */
 function drawCan(g: Phaser.GameObjects.Graphics): void {
   // 壶身
   g.fillStyle(0x5a86bd);
-  g.fillRoundedRect(5, 8, 12, 11, 2);
-  // 壶嘴
+  g.fillRect(4, 10, 11, 11);
   g.fillStyle(0x466a99);
-  g.fillTriangle(15, 10, 21, 6, 15, 14);
-  // 提手
-  g.lineStyle(2, 0x466a99, 1);
-  g.beginPath();
-  g.arc(11, 8, 5, Math.PI, 0);
-  g.strokePath();
-  // 水滴装饰
+  g.fillRect(4, 10, 11, 2);
+  // 右侧壶嘴：斜向上外伸一段 + 端头喷头（比壶身长，一眼认出）
+  g.fillRect(14, 13, 5, 3);
+  g.fillRect(18, 10, 3, 5);
+  g.fillRect(19, 9, 2, 2);
+  // 拱形提手（台阶，跨在壶身上方）
+  g.fillStyle(0x466a99);
+  g.fillRect(7, 6, 6, 2);
+  g.fillRect(6, 8, 2, 2);
+  g.fillRect(13, 8, 2, 2);
+  // 水滴
   g.fillStyle(0x8ecae6, 0.9);
-  g.fillCircle(19, 12, 1.5);
+  g.fillRect(19, 18, 2, 2);
 }
 
+/** 采摘篮：上宽下窄藤篮 + 提手，篮里露出一颗红果 */
 function drawBasket(g: Phaser.GameObjects.Graphics): void {
-  // 篮身（梯形）
+  // 篮身（两层方块收成梯形）
   g.fillStyle(0xb5893f);
-  g.fillTriangle(2, 20, 20, 20, 16, 9);
-  g.fillTriangle(6, 9, 16, 9, 11, 20);
-  // 编织纹理
-  g.lineStyle(1, 0x8a6a2f, 1);
-  g.lineBetween(5, 14, 17, 14);
-  g.lineBetween(7, 17, 15, 17);
-  // 提手
-  g.lineStyle(2, 0x8a6a2f, 1);
-  g.beginPath();
-  g.arc(11, 9, 5, Math.PI, 0);
-  g.strokePath();
+  g.fillRect(3, 12, 16, 4);
+  g.fillRect(5, 16, 12, 4);
+  // 编织横纹
+  g.fillStyle(0x8a6a2f);
+  g.fillRect(3, 14, 16, 1);
+  g.fillRect(5, 18, 12, 1);
+  // 拱形提手（台阶）
+  g.fillRect(8, 8, 6, 2);
+  g.fillRect(7, 10, 2, 2);
+  g.fillRect(15, 10, 2, 2);
+  // 篮里露出的红果 + 叶
+  g.fillStyle(0xc0392b);
+  g.fillRect(7, 10, 3, 3);
+  g.fillStyle(0x4a7a3a);
+  g.fillRect(12, 10, 3, 3);
 }
 
+/** 种子袋：束口布袋 + 绳扎 + 正面一粒种子标签 */
 function drawPouch(g: Phaser.GameObjects.Graphics): void {
   // 袋身
   g.fillStyle(0xc9a54a);
-  g.fillRoundedRect(5, 8, 12, 12, 3);
-  // 扎口
+  g.fillRect(6, 9, 10, 12);
+  g.fillStyle(0xb08d3a);
+  g.fillRect(6, 18, 10, 3);
+  // 扎口（收口 + 绳）
   g.fillStyle(0x8a6a2f);
-  g.fillRoundedRect(7, 6, 8, 4, 1);
+  g.fillRect(7, 6, 8, 4);
+  g.fillRect(9, 4, 4, 2);
+  // 正面种子标签
   g.fillStyle(0xe0c878);
-  g.fillCircle(11, 14, 3);
+  g.fillRect(9, 13, 4, 5);
 }
 
-/** 镰刀：弯刃 + 短柄，割杂草与枯苗用 */
+/** 镰刀：短柄 + 饱满弯月形开口刃（阶梯金属块拼 C 形），割杂草与枯苗用 */
 function drawSickle(g: Phaser.GameObjects.Graphics): void {
-  // 柄
+  // 短木柄
   g.lineStyle(3, 0x8a6a45, 1);
   g.beginPath();
   g.moveTo(6, 19);
-  g.lineTo(11, 11);
+  g.lineTo(11, 12);
   g.strokePath();
-  // 弯刃（一段圆弧）
-  g.lineStyle(3, 0xb9bec4, 1);
-  g.beginPath();
-  g.arc(13, 11, 6, Math.PI * 0.9, Math.PI * 1.9);
-  g.strokePath();
-  // 刃口高光
-  g.lineStyle(1, 0xe6eaee, 1);
-  g.beginPath();
-  g.arc(13, 11, 7, Math.PI * 0.95, Math.PI * 1.75);
-  g.strokePath();
+  // 弯月刃：右侧从上弯到下的饱满 C 形（开口朝右下），外侧最凸
+  g.fillStyle(0xb9bec4);
+  g.fillRect(11, 4, 4, 3);
+  g.fillRect(15, 6, 3, 3);
+  g.fillRect(17, 9, 3, 3);
+  g.fillRect(17, 12, 3, 3);
+  g.fillRect(15, 15, 3, 3);
+  g.fillRect(12, 17, 4, 3);
+  // 刃口高光（外侧亮边）
+  g.fillStyle(0xe6eaee);
+  g.fillRect(19, 8, 1, 7);
 }
 
-/** 斧头（2026-10-04，砍树用）：短柄 + 厚实的斧刃，刃口开在右上 */
+/** 斧头：短柄 + 顶端一侧突出的厚斧刃（刃口开在右上），砍树用 */
 function drawAxe(g: Phaser.GameObjects.Graphics): void {
   // 柄：从左下斜向右上
   g.lineStyle(3, 0x8a6a45, 1);
   g.beginPath();
-  g.moveTo(5, 18);
-  g.lineTo(14, 6);
+  g.moveTo(5, 19);
+  g.lineTo(14, 7);
   g.strokePath();
-  // 斧刃：右上方的扇形厚金属，底边带一点高光
-  g.fillStyle(0x9aa0a6, 1);
-  g.beginPath();
-  g.moveTo(13, 5);
-  g.lineTo(20, 3);
-  g.lineTo(19, 11);
-  g.lineTo(12, 9);
-  g.closePath();
-  g.fillPath();
+  // 厚斧刃：顶端右侧突出的金属块，外侧亮边、底边压暗
+  g.fillStyle(0x9aa0a6);
+  g.fillRect(12, 3, 7, 7);
   g.fillStyle(0xd6dbe0, 0.9);
-  g.fillRect(13, 5, 6, 2);
+  g.fillRect(17, 3, 2, 7);
+  g.fillStyle(0x7a8086);
+  g.fillRect(12, 9, 7, 1);
 }
 
-/** 鱼竿：斜出的长竿 + 一根钓线 + 水面涟漪 */
+/** 鱼竿：斜出长竿 + 下垂钓线 + 浮漂 + 水面涟漪 */
 function drawRod(g: Phaser.GameObjects.Graphics): void {
   // 竿（斜向右上）
-  g.lineStyle(2.5, 0x6d4c2f, 1);
+  g.lineStyle(2, 0x6d4c2f, 1);
   g.beginPath();
   g.moveTo(3, 19);
-  g.lineTo(15, 4);
+  g.lineTo(16, 4);
   g.strokePath();
-  // 钓线
+  // 钓线下垂 + 浮漂
   g.lineStyle(1, 0xdfe8ee, 0.9);
   g.beginPath();
-  g.moveTo(15, 4);
-  g.lineTo(19, 12);
+  g.moveTo(16, 4);
+  g.lineTo(18, 12);
   g.strokePath();
-  // 鱼钩
-  g.lineStyle(1.5, 0xb9bec4, 1);
-  g.beginPath();
-  g.arc(19, 14, 2.5, Math.PI * 1.2, Math.PI * 0.4);
-  g.strokePath();
-  // 涟漪
-  g.lineStyle(1, 0x8ecae6, 0.7);
-  g.fillEllipse(17, 19, 8, 3);
+  g.fillStyle(0xc0392b);
+  g.fillRect(17, 12, 3, 3);
+  // 水面涟漪（两段短横）
+  g.fillStyle(0x8ecae6, 0.8);
+  g.fillRect(14, 19, 9, 1);
+  g.fillRect(16, 21, 5, 1);
 }
 
 // ---------------------------------------------------------------------------
@@ -1350,27 +1389,32 @@ export function makeHouseVariant(
   g.fillRect(16, 46, 80, 46);
   g.fillStyle(0xb5a37e);
   g.fillRect(16, 46, 80, 5);
-  // 屋顶
+  // 台阶式山墙屋顶（逐层收窄的横条，不用三角）
   g.fillStyle(roofDark);
-  g.fillTriangle(8, 50, 104, 50, 56, 12);
+  g.fillRect(6, 47, 100, 6); // 挑檐
   g.fillStyle(roof);
-  g.fillTriangle(14, 47, 98, 47, 56, 18);
+  g.fillRect(14, 41, 84, 6);
   g.fillStyle(roofDark);
-  g.fillRoundedRect(6, 47, 100, 5, 2);
-  // 门
+  g.fillRect(22, 35, 68, 6);
+  g.fillStyle(roof);
+  g.fillRect(30, 29, 52, 6);
+  g.fillStyle(roofDark);
+  g.fillRect(40, 23, 32, 6); // 屋脊
+  // 门（位置不动，去圆角）
   g.fillStyle(0x5b3d26);
-  g.fillRoundedRect(48, 62, 18, 30, 2);
+  g.fillRect(48, 62, 18, 30);
   g.fillStyle(0x7d5738);
-  g.fillRoundedRect(50, 64, 14, 26, 2);
+  g.fillRect(50, 64, 14, 26);
   g.fillStyle(0xd8b871);
-  g.fillCircle(59, 78, 1.6);
-  // 一扇窗
+  g.fillRect(58, 77, 3, 3); // 门把
+  // 一扇窗（去圆角）
   g.fillStyle(0x5b3d26);
-  g.fillRoundedRect(24, 54, 18, 16, 2);
+  g.fillRect(24, 54, 18, 16);
   g.fillStyle(0xf0d78a);
-  g.fillRoundedRect(26, 56, 14, 12, 1);
+  g.fillRect(26, 56, 14, 12);
 
   g.generateTexture(key, HOUSE_W, HOUSE_H);
+  scene.textures.get(key).setFilter(Phaser.Textures.FilterMode.NEAREST);
   g.destroy();
   return key;
 }
@@ -1393,54 +1437,57 @@ export function makePickupTextures(scene: Phaser.Scene): Record<string, string> 
     const g = offscreen(scene);
     draw(g);
     g.generateTexture(key, 20, 20);
+    scene.textures.get(key).setFilter(Phaser.Textures.FilterMode.NEAREST);
     g.destroy();
     return key;
   };
 
   return {
-    // 山果：一颗红果 + 一小片叶
+    // 山果：一颗方块红果 + 一小片叶
     berry: make('berry', (g) => {
       g.fillStyle(0xc0392b);
-      g.fillCircle(10, 12, 6);
+      g.fillRect(4, 6, 12, 12);
       g.fillStyle(0xe05a48);
-      g.fillCircle(8, 10, 2.4);
+      g.fillRect(6, 8, 5, 5);
       g.fillStyle(0x4a7a3a);
-      g.fillEllipse(13, 5, 8, 4);
+      g.fillRect(11, 3, 6, 3);
     }),
-    // 蘑菇：褐伞 + 白柄
+    // 蘑菇：褐伞 + 白柄（方块伞）
     mushroom: make('mushroom', (g) => {
       g.fillStyle(0xf0e6d0);
       g.fillRect(8, 11, 4, 7);
       g.fillStyle(0x8d5a3e);
-      g.fillEllipse(10, 9, 16, 10);
+      g.fillRect(2, 6, 16, 6);
+      g.fillRect(4, 4, 12, 2);
       g.fillStyle(0xd9c9a3);
-      g.fillCircle(7, 8, 1.4);
-      g.fillCircle(12, 7, 1.2);
+      g.fillRect(6, 7, 2, 2);
+      g.fillRect(12, 6, 2, 2);
     }),
-    // 鸡蛋：白椭圆 + 一点高光
+    // 鸡蛋：方块 + 一点高光
     egg: make('egg', (g) => {
       g.fillStyle(0xf5efe0);
-      g.fillEllipse(10, 11, 11, 14);
+      g.fillRect(5, 4, 10, 13);
       g.fillStyle(0xffffff);
-      g.fillEllipse(8, 9, 4, 6);
+      g.fillRect(7, 6, 3, 5);
     }),
-    // 酱菜：一坛子，坛口扎布
+    // 酱菜：一坛子，坛口扎布（去圆角）
     preserve: make('preserve', (g) => {
       g.fillStyle(0x6b5238);
-      g.fillRoundedRect(5, 7, 10, 11, 3);
+      g.fillRect(5, 7, 10, 11);
       g.fillStyle(0x8a6a45);
-      g.fillRoundedRect(6, 9, 8, 8, 2);
+      g.fillRect(6, 9, 8, 8);
       g.fillStyle(0xd9c9a3);
       g.fillRect(4, 5, 12, 3);
     }),
-    // 鲜鱼：灰身 + 尾鳍
+    // 鲜鱼：方块灰身 + 方块尾鳍
     fish: make('fish', (g) => {
       g.fillStyle(0x6f8fa3);
-      g.fillEllipse(11, 10, 14, 8);
+      g.fillRect(4, 6, 13, 8);
       g.fillStyle(0x5b7a8f);
-      g.fillTriangle(4, 10, 1, 6, 1, 14);
+      g.fillRect(1, 7, 3, 3);
+      g.fillRect(1, 11, 3, 3);
       g.fillStyle(0x22301f);
-      g.fillCircle(15, 8, 1.2);
+      g.fillRect(14, 8, 2, 2);
     }),
   };
 }

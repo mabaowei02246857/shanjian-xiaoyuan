@@ -77,6 +77,12 @@ setCanvasSize(initialSize.w * RENDER_SCALE, initialSize.h * RENDER_SCALE);
 const config: Phaser.Types.Core.GameConfig = {
   type: Phaser.AUTO,
   parent: 'game-root',
+  // 像素风（路线 A 第 1 步）：关抗锯齿让形状边缘成硬台阶，坐标取整避免半像素抖动。
+  // Phaser 的 pixelArt 只等价于 antialias:false + roundPixels:true，**不改纹理过滤**，
+  // 因此文字不会因此毛边；美术贴图的 NEAREST 硬边在美术块状改造时逐张贴图设置。
+  pixelArt: true,
+  antialias: false,
+  roundPixels: true,
   width: Math.round(initialSize.w * RENDER_SCALE),
   height: Math.round(initialSize.h * RENDER_SCALE),
   backgroundColor: '#22301f',
@@ -164,6 +170,8 @@ game.events.once(Phaser.Core.Events.READY, () => {
     return viewportWidth();
   },
   viewHeight: VIEW_HEIGHT,
+  // 游戏实例引用：供调试/测试取场景与纹理（装配层暴露，不违反分层）
+  game,
   /** 相机缩放：设计坐标 → 画布后备缓冲像素。测试的坐标换算要用它 */
   get zoom() {
     return currentZoom();

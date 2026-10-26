@@ -21,3 +21,6 @@ Thumbs.db
 
 # 单文件版产物（由 npm run build:standalone 生成，可从源码重建）
 山间小院.html
+
+# 本地改造前/修复前的备份目录（工作留痕，不进版本库）
+_backup_*/

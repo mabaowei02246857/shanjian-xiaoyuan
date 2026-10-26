@@ -8,7 +8,13 @@ import {
   WORLD_HEIGHT,
   WORLD_WIDTH,
 } from '../config';
-import { onViewportChange, viewportHeight, viewportWidth } from '../layout';
+import {
+  currentZoom,
+  onViewportChange,
+  stepZoom,
+  viewportHeight,
+  viewportWidth,
+} from '../layout';
 import { advanceOneDay, facility, farm, hotbar, inventory, startupBoot, saveNow, time } from '../context';
 import { FACILITIES, type Facility } from '../data/facilities';
 import { HUD_BOTTOM_H } from './bottomBarLayout';
@@ -78,6 +84,7 @@ import {
   makeWeedTextures,
 } from './art';
 import { addText, applyRenderScale } from './renderScale';
+import { PALETTE as ENV } from '../data/palette';
 
 // ---------------------------------------------------------------------------
 // 绘制参数
@@ -133,6 +140,8 @@ const BITE_DELAY_RANGE = 1200;
 
 // 渲染深度：装饰 < 地块底色 < 土壤颗粒 < 作物 < 光标 < 邻居 < 角色
 const DEPTH_SCENERY = -1;
+// A 方案屏幕固定远景层：在草皮（DEPTH_SCENERY-1）之上、场景装饰之下
+const DEPTH_BACKDROP = -1.5;
 const DEPTH_SOIL = 0;
 const DEPTH_GRAIN = 1;
 const DEPTH_CROP = 2;
@@ -200,7 +209,11 @@ export class FarmScene extends Phaser.Scene {
   private swingUntil = 0;
   /** 此刻是否在移动（走路动画的开关） */
   private movingNow = false;
-  private cursor!: Phaser.GameObjects.Ellipse;
+  private cursor!: Phaser.GameObjects.Graphics;
+
+  /** A 方案屏幕固定远景层（天空带 + 远山），不随世界滚动、不参与碰撞 */
+  private backdrop!: Phaser.GameObjects.Container;
+  private backdropGfx!: Phaser.GameObjects.Graphics;
 
   /** 程序化生成的纹理键（运行时生成，不是打包进来的图片） */
   /** 每种作物的各阶段纹理：cropId → stage → key */
@@ -379,6 +392,7 @@ export class FarmScene extends Phaser.Scene {
     this.cropKeys = makeCropTextures(this);
     this.toolKeys = makeToolTextures(this);
 
+    this.createBackdrop();
     this.createScenery();
     this.createGround();
     this.createYardFixtures();
@@ -399,6 +413,7 @@ export class FarmScene extends Phaser.Scene {
     this.bindRightClick();
     this.bindFishing();
     this.bindInput();
+    this.bindZoomWheel();
 
     // 相机限定在**角色所在的那个区域**内、每帧手动跟随角色（见 followPlayer）。
     // 不用 Phaser 的 startFollow —— 它的 lerp 中间值会越界且单位含混
@@ -411,6 +426,7 @@ export class FarmScene extends Phaser.Scene {
       onViewportChange(() => {
         applyRenderScale(this);
         this.syncCameraRegion();
+        this.syncBackdropZoom();
       }),
     );
 
@@ -673,6 +689,33 @@ export class FarmScene extends Phaser.Scene {
   }
 
   /**
+   * 连续缩放：滚轮上滚放大、下滚缩小，每步 0.12，夹在 [1, 2]（上限 2 倍）。
+   *
+   * 缩放叠在基础 zoom 上（见 layout.stepZoom），窗口 resize 重算基础值后保留
+   * 当前倍率。放大后可视区变小，bounds 由 Phaser 自动收边，不会露出世界外。
+   * 屏幕固定的远景层（A 方案）随倍率同步抵消缩放。
+   */
+  private bindZoomWheel(): void {
+    const canvas = this.game.canvas;
+    const onWheel = (e: WheelEvent): void => {
+      // 面板/商店/对话打开时不响应，避免误触
+      if (!this.inputGateOpen) return;
+      e.preventDefault();
+      // 上滚（deltaY<0）放大，下滚缩小
+      const dir = e.deltaY < 0 ? 1 : -1;
+      stepZoom(dir, 0.12);
+      this.cameras.main.setZoom(currentZoom());
+      this.syncBackdropZoom();
+      // 立即把镜头重新对准角色（bounds 内自动收边），下一帧 followPlayer 也会跟上
+      this.followPlayer();
+    };
+    canvas.addEventListener('wheel', onWheel, { passive: false });
+    this.events.once(Phaser.Scenes.Events.SHUTDOWN, () => {
+      canvas.removeEventListener('wheel', onWheel);
+    });
+  }
+
+  /**
    * 延后一拍执行动作 —— 输入回调里不要直接改场景状态。
    *
    * Phaser 在 pointerdown 期间正在做命中测试遍历；此刻同步移动相机、
@@ -859,13 +902,15 @@ export class FarmScene extends Phaser.Scene {
     g.lineStyle(2, 0x5b3d26, 1);
     g.strokeRect(TILE * 2 + 5, bottom - TILE * 4 + 5, 46, 46);
 
+    // 水缸（方块桶身 + 高光）
     g.fillStyle(0x5b6b72);
-    g.fillEllipse(TILE * 22, bottom - TILE * 2, 64, 68);
+    g.fillRect(TILE * 22 - 32, bottom - TILE * 2 - 30, 64, 60);
     g.fillStyle(0x6f8189);
-    g.fillEllipse(TILE * 22, bottom - TILE * 2 - 12, 56, 22);
+    g.fillRect(TILE * 22 - 28, bottom - TILE * 2 - 40, 56, 12);
 
+    // 地毯（方块矩形）
     g.fillStyle(0xa45252, 0.45);
-    g.fillEllipse(WORLD_WIDTH / 2, top + REGION_HEIGHT / 2, 240, 120);
+    g.fillRect(WORLD_WIDTH / 2 - 120, top + REGION_HEIGHT / 2 - 60, 240, 120);
 
     addText(this, doorX + TILE / 2, top + TILE + 6, '出门 → 院子', {
       fontFamily: FONT_FAMILY,
@@ -976,6 +1021,25 @@ export class FarmScene extends Phaser.Scene {
       .tileSprite(WORLD_WIDTH / 2, waterTop + waterH / 2, WORLD_WIDTH, waterH, waterKey)
       .setDepth(DEPTH_SCENERY);
 
+    // 对岸青山剪影：衬在水后、只露在不可走水面内（峰尖不越岸线），零碰撞。
+    // 两层台阶山：远层淡而高、近层深而低，形成参考图的远景分层。
+    const mtn = this.add.graphics().setDepth(DEPTH_SCENERY - 0.5);
+    const ridge = (startX: number, peakY: number, base: number, w: number, color: number, alpha: number) => {
+      mtn.fillStyle(color, alpha);
+      const steps = 5;
+      for (let s = 0; s < steps; s += 1) {
+        const half = (w / 2) * (1 - s / steps);
+        const y = peakY + ((base - peakY) / steps) * s;
+        mtn.fillRect(startX + w / 2 - half, y, half * 2, (base - peakY) / steps + 1);
+      }
+    };
+    for (let x = 0; x < WORLD_WIDTH; x += 320) {
+      ridge(x + 40, waterTop - 14, waterTop + 16, 200, ENV.mountainFar, 0.5);
+    }
+    for (let x = 0; x < WORLD_WIDTH; x += 320) {
+      ridge(x + 170, waterTop - 6, waterTop + 16, 220, ENV.stoneDark, 0.55);
+    }
+
     // 岸线：一条浅色沙石描出「这里可以站」
     const g = this.add.graphics().setDepth(DEPTH_SCENERY);
     g.fillStyle(0xb5a37e, 0.7);
@@ -1039,12 +1103,12 @@ export class FarmScene extends Phaser.Scene {
       const cx = (col + 0.5) * TILE;
       const cy = (row + 0.5) * TILE;
       g.fillStyle(0xb89a5e, 0.95);
-      g.fillEllipse(cx, cy, 28, 15);
+      g.fillRect(cx - 14, cy - 7, 28, 15);
       g.lineStyle(1, 0x8a6f3e, 0.9);
-      g.strokeEllipse(cx, cy, 28, 15);
-      // 窝内一点草色，避免就是一个纯色椭圆
+      g.strokeRect(cx - 14, cy - 7, 28, 15);
+      // 窝内一点草色，避免就是一个纯色块
       g.fillStyle(0x9a7d44, 0.9);
-      g.fillEllipse(cx, cy + 2, 18, 8);
+      g.fillRect(cx - 9, cy + 2, 18, 8);
     }
 
     // 晒场：一片压实的浅色地面
@@ -1061,21 +1125,22 @@ export class FarmScene extends Phaser.Scene {
     for (const [col, row] of [[43, 15], [45, 16], [46, 18]] as const) {
       const cx = (col + 0.5) * TILE;
       const cy = (row + 0.5) * TILE;
+      // 方块酱缸：缸身 + 缸口台阶
       g.fillStyle(0x7a4a32, 1);
-      g.fillEllipse(cx, cy, 22, 17);
+      g.fillRect(cx - 11, cy - 8, 22, 17);
       g.fillStyle(0x5a3222, 1);
-      g.fillEllipse(cx, cy - 3, 13, 7);
+      g.fillRect(cx - 7, cy - 11, 13, 7);
       g.fillStyle(0x3a1e12, 1);
-      g.fillEllipse(cx, cy - 3, 9, 4);
+      g.fillRect(cx - 4, cy - 11, 9, 4);
     }
-    // 晒匾：一块扁圆竹匾摊在边上，丰富晒场层次
+    // 晒匾：一块扁方块竹匾摊在边上，丰富晒场层次
     for (const [col, row] of [[42, 18], [44, 15]] as const) {
       const cx = (col + 0.5) * TILE;
       const cy = (row + 0.5) * TILE;
       g.fillStyle(0xc9a86a, 0.95);
-      g.fillEllipse(cx, cy, 24, 8);
+      g.fillRect(cx - 12, cy - 4, 24, 8);
       g.lineStyle(1, 0x9a7d44, 0.9);
-      g.strokeEllipse(cx, cy, 24, 8);
+      g.strokeRect(cx - 12, cy - 4, 24, 8);
     }
 
     // ---- 村东：树林（2026-10-04 合并林间 + 树林，捡菌与伐木同一处）----
@@ -1158,8 +1223,11 @@ export class FarmScene extends Phaser.Scene {
     for (const [gx, color] of stalls) {
       const x = (gx + 0.5) * TILE;
       const y = (MARKET_RECT.y1 + 0.5) * TILE;
+      // 台阶式顶棚（逐层收窄横条，不用三角）
       g.fillStyle(color, 0.95);
-      g.fillTriangle(x - 20, y + 4, x + 20, y + 4, x, y - 16);
+      g.fillRect(x - 20, y - 2, 40, 6);
+      g.fillRect(x - 14, y - 8, 28, 6);
+      g.fillRect(x - 8, y - 14, 16, 6);
       g.fillStyle(0x6b5a3a, 1);
       g.fillRect(x - 1, y + 4, 3, 12);
     }
@@ -2318,9 +2386,49 @@ export class FarmScene extends Phaser.Scene {
     this.debrisSprites.set(`${col},${row}`, group);
   }
 
+  /**
+   * A 方案屏幕固定远景层：天空带 + 两层台阶远山，setScrollFactor(0,0) 钉在屏幕，
+   * 不随世界滚动、无 hitbox、不参与碰撞。只占顶部窄带（农田从 y=96 起）。
+   */
+  private createBackdrop(): void {
+    this.backdrop = this.add.container(0, 0).setScrollFactor(0, 0);
+    this.backdrop.setDepth(DEPTH_BACKDROP);
+    this.backdropGfx = this.add.graphics();
+    this.backdrop.add(this.backdropGfx);
+    this.syncBackdropZoom();
+  }
+
+  /** 抵消相机缩放并重绘远景：倍率变化、窗口 resize 都会走这里 */
+  private syncBackdropZoom(): void {
+    if (!this.backdrop) return;
+    this.backdrop.setScale(1 / currentZoom());
+    const g = this.backdropGfx;
+    g.clear();
+    const w = viewportWidth();
+
+    // 顶部天空横带（极淡，仅做色带过渡）
+    g.fillStyle(0xffffff, 0.04);
+    g.fillRect(0, 0, w, 92);
+
+    // 两层台阶远山：远层淡而高、近层深而低，山基统一沉在 y=92
+    const ridge = (baseY: number, peakY: number, mountainW: number, color: number, alpha: number): void => {
+      g.fillStyle(color, alpha);
+      for (let x = 0; x < w + mountainW; x += mountainW) {
+        const steps = 6;
+        for (let s = 0; s < steps; s += 1) {
+          const half = (mountainW / 2) * (1 - s / steps);
+          const y = peakY + ((baseY - peakY) / steps) * s;
+          g.fillRect(x + mountainW / 2 - half, y, half * 2, (baseY - peakY) / steps + 1);
+        }
+      }
+    };
+    ridge(92, 66, 180, ENV.mountainFar, 0.32);
+    ridge(92, 80, 220, ENV.stoneDark, 0.38);
+  }
+
   private createCursor(): void {
-    // 脚底下的选中标记：柔和的半透明椭圆阴影，不再用黄色方框
-    this.cursor = this.add.ellipse(0, 0, TILE - 8, TILE - 16, 0x1a2a12, 0.28);
+    // 选中标记：白色虚线点圈扁椭圆（参考图的虚线光圈），用 Graphics 逐点画
+    this.cursor = this.add.graphics();
     this.cursor.setDepth(DEPTH_CURSOR);
   }
 
@@ -3239,15 +3347,26 @@ export class FarmScene extends Phaser.Scene {
     // 光标只在「玩家站在农田格上」时显示该格 —— 此前「田埂上显示面前格」的
     // 设计让人和框看起来各在一处（试玩反馈）。非农田区域光标直接隐藏。
     const cell = this.farmCellUnderPlayer();
+    this.cursor.clear();
     if (!cell) {
       this.cursor.setVisible(false);
       return;
     }
     this.cursor.setVisible(true);
     this.cursor.setPosition(this.cellX(cell.col), this.cellY(cell.row));
-    // 未选到种子时阴影变浅，提示「没有种子」
+    // 未选到种子时点圈变淡，提示「没有种子」
     const noSeed = hotbar.selectedSeedItemId === null;
-    (this.cursor as Phaser.GameObjects.Ellipse).setFillStyle(0x1a2a12, noSeed ? 0.12 : 0.28);
+    const alpha = noSeed ? 0.3 : 0.78;
+    // 白色虚线扁椭圆：沿椭圆参数方程隔点布 2×2 方块，形成像素风虚线光圈
+    const a = (TILE - 8) / 2;
+    const b = (TILE - 16) / 2;
+    const dots = 20;
+    this.cursor.fillStyle(0xffffff, alpha);
+    for (let i = 0; i < dots; i += 1) {
+      if (i % 2 === 1) continue;
+      const t = (i / dots) * Math.PI * 2;
+      this.cursor.fillRect(Math.cos(t) * a - 1, Math.sin(t) * b - 1, 2, 2);
+    }
   }
 
   // -------------------------------------------------------------------------
