@@ -1288,6 +1288,11 @@ export class FarmScene extends Phaser.Scene {
     for (let x = DOCK_RECT.x1 * TILE; x <= (DOCK_RECT.x2 + 1) * TILE; x += 24) {
       g.lineBetween(x, dockY, x, dockY + 18);
     }
+    // 码头厚度：顶边受光、底边入水阴影，避免一块生硬的棕色长条
+    g.fillStyle(0xa58a5e, 0.9);
+    g.fillRect(DOCK_RECT.x1 * TILE, dockY, (DOCK_RECT.x2 - DOCK_RECT.x1 + 1) * TILE, 2);
+    g.fillStyle(0x24383a, 0.35);
+    g.fillRect(DOCK_RECT.x1 * TILE, dockY + 16, (DOCK_RECT.x2 - DOCK_RECT.x1 + 1) * TILE, 2);
     // 渡口不另立「回村里」路牌：河边已经有一块（createRiver），
     // 这里再立一块就是两块牌子、只有一个能用，是重复。渡口的交互点是
     // createFacilities 里那块「渡口 · 下网 今日 N/N」的设施牌
