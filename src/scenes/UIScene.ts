@@ -27,6 +27,7 @@ import { NPCS } from '../data/npcs';
 import { SEASONS, TOTAL_DAYS } from '../data/seasons';
 import { TOOLS, type ToolId } from '../data/tools';
 import { judgeFestival } from '../systems/festivalSystem';
+import { currentGuide, firstActionReward, type Milestone } from '../systems/onboardingGuide';
 import { FARM_COLS, FARM_ROWS } from '../systems/farmSystem';
 import { INVENTORY_SLOTS } from '../systems/inventorySystem';
 import { SPEED_OPTIONS } from '../systems/timeSystem';
@@ -120,6 +121,12 @@ export class UIScene extends Phaser.Scene {
   private dayTimeText!: Phaser.GameObjects.Text;
   /** 顶栏下的常驻目标提示（已改为收进帮助面板，见 festivalTitleText） */
   private festivalTitleText: Phaser.GameObjects.Text | null = null;
+
+  // ---- 新手引导与常驻下一步目标（onboardingGuide）----
+  /** 本会话已达成的新手里程碑（新开局 / 切时空清空，不进存档） */
+  private guideMilestones = new Set<Milestone>();
+  /** 顶栏下方常驻的「下一步」指引文字 */
+  private guideText!: Phaser.GameObjects.Text;
 
   private slotRects: Phaser.GameObjects.Rectangle[] = [];
   private slotSwatches: Phaser.GameObjects.Rectangle[] = [];
@@ -370,6 +377,7 @@ export class UIScene extends Phaser.Scene {
     this.scene.bringToTop();
 
     this.createTopBar();
+    this.createGuide();
     this.createMessage();
     this.createHudBase();
     this.createHotbar();
@@ -433,6 +441,25 @@ export class UIScene extends Phaser.Scene {
       bus.on('inventory:changed', () => this.renderGoal()),
       bus.on('money:changed', () => this.renderGoal()),
       bus.on('relation:stageChanged', () => this.renderGoal()),
+      // 新手引导：首次完成对应动作置位里程碑，并刷新常驻下一步指引
+      bus.on('door:used', (p) => {
+        if (p.kind === 'leave') this.markMilestone('leftHouse');
+      }),
+      bus.on('plot:acted', (p) => {
+        if (p.action === 'till') this.markMilestone('tilled');
+      }),
+      bus.on('crop:planted', () => this.markMilestone('planted')),
+      bus.on('crop:watered', () => this.markMilestone('watered')),
+      bus.on('crop:harvested', () => this.markMilestone('harvested')),
+      // 终局进度依赖背包与关系，任一变化都重算常驻指引
+      bus.on('inventory:changed', () => this.renderGuide()),
+      bus.on('relation:stageChanged', () => this.renderGuide()),
+      // 操作被拒：给一句橙色 warn 提示，说明这一下为什么没生效
+      bus.on('plot:actionRejected', (p) => {
+        this.showMessage(p.reason || '这里还做不了', 'warn', 2000);
+      }),
+      bus.on('slot:entered', () => this.resetGuide()),
+      bus.on('game:restarted', () => this.resetGuide()),
       bus.on('game:restarted', () => this.renderGoal()),
       bus.on('shop:opened', () => this.setBottomInteractive(false)),
       bus.on('shop:closed', () => this.setBottomInteractive(true)),
@@ -578,6 +605,47 @@ export class UIScene extends Phaser.Scene {
 
     // 文本为空时 Phaser 仍会绘制 backgroundColor，因此先隐藏，有消息时再显示
     this.messageText.setVisible(false);
+  }
+
+  // -------------------------------------------------------------------------
+  // 常驻「下一步」指引（新手引导与终局目标追踪）
+  // -------------------------------------------------------------------------
+
+  private createGuide(): void {
+    // 顶栏正下方一条居中胶囊，常驻显示「现在该做什么」；半透明，不挡住角色
+    this.guideText = this.anchor(
+      addText(this, VIEW_WIDTH / 2, HUD_BAR_HEIGHT + 8, '', {
+        fontFamily: FONT_FAMILY,
+        fontSize: '14px',
+        color: '#fff8e1',
+        backgroundColor: '#1c2a16b0',
+        padding: { x: 12, y: 6 },
+      }).setOrigin(0.5, 0),
+      'center',
+    );
+    this.renderGuide();
+  }
+
+  /** 置位一个新手里程碑；首次达成时给一句正向反馈并重算指引 */
+  private markMilestone(m: Milestone): void {
+    if (this.guideMilestones.has(m)) return;
+    this.guideMilestones.add(m);
+    const reward = firstActionReward(m);
+    if (reward) this.showMessage(reward, 'info', 2600);
+    this.renderGuide();
+  }
+
+  /** 切时空 / 重开：清空本会话里程碑并回到初始指引 */
+  private resetGuide(): void {
+    this.guideMilestones.clear();
+    this.renderGuide();
+  }
+
+  /** 由里程碑与终局判定重算常驻指引文案 */
+  private renderGuide(): void {
+    const festival = judgeFestival(inventory, relation, flags.waterwheel, NPCS.map((n) => n.id));
+    const step = currentGuide(this.guideMilestones, festival);
+    this.guideText.setText(step.text);
   }
 
   // -------------------------------------------------------------------------

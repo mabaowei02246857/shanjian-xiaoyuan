@@ -33,7 +33,8 @@ export type SynthSfx =
   | 'water'
   | 'harvest'
   | 'coin'
-  | 'click';
+  | 'click'
+  | 'denied';
 
 /** 事件名 → 音效键与音量 */
 export interface SfxMapping {

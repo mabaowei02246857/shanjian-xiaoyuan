@@ -842,15 +842,32 @@ export class FarmScene extends Phaser.Scene {
     g.fillRect(0, top + TILE, TILE, REGION_HEIGHT - 2 * TILE); // 西墙
     g.fillRect(right - TILE, top + TILE, TILE, REGION_HEIGHT - 2 * TILE); // 东墙
 
-    // 木地板：底色 + 拼缝（拼缝取 TILE 的整数倍，格子感与农田一致）
+    // 木地板：底色 + 逐行深浅交替的木板 + 错缝拼缝。
+    // 之前只有稀疏两条缝，中央整片均匀棕，显得空；现在每行木板略有色差，
+    // 纵向缝按行错开，远看是「一块块木板」而不是一整块平棕。
+    const roomLeft = TILE;
+    const roomRight = right - TILE;
+    const roomTop = top + TILE;
+    const roomBottom = bottom - TILE;
     g.fillStyle(0x8a6a45);
-    g.fillRect(TILE, top + TILE, WORLD_WIDTH - 2 * TILE, REGION_HEIGHT - 2 * TILE);
-    g.lineStyle(1, 0x74593a, 1);
-    for (let x = TILE * 4; x < right - TILE; x += TILE * 4) {
-      g.lineBetween(x, top + TILE, x, bottom - TILE);
+    g.fillRect(roomLeft, roomTop, roomRight - roomLeft, roomBottom - roomTop);
+    // 隔行木板压深一层，形成横向板条节奏
+    g.fillStyle(0x81623e, 0.55);
+    for (let row = 1; row < (REGION_HEIGHT - 2 * TILE) / TILE; row += 2) {
+      g.fillRect(roomLeft, roomTop + row * TILE, roomRight - roomLeft, TILE);
     }
-    for (let y = top + TILE * 2; y < bottom - TILE; y += TILE * 2) {
-      g.lineBetween(TILE, y, right - TILE, y);
+    // 拼缝：横向每 TILE 一条；纵向缝按行错开半块，避免整齐棋盘
+    g.lineStyle(1, 0x6b5233, 1);
+    for (let y = roomTop; y <= roomBottom; y += TILE) {
+      g.lineBetween(roomLeft, y, roomRight, y);
+    }
+    let rowIdx = 0;
+    for (let y = roomTop; y < roomBottom - TILE; y += TILE) {
+      const offset = rowIdx % 2 === 0 ? 0 : TILE * 2;
+      for (let x = roomLeft + offset + TILE * 4; x < roomRight - TILE; x += TILE * 4) {
+        g.lineBetween(x, y, x, y + TILE);
+      }
+      rowIdx += 1;
     }
 
     // 门口：北墙在格 (16,0) 处开缺口，铺一块亮色门槛（与 DOOR_ROOM 对应）
@@ -2723,6 +2740,7 @@ export class FarmScene extends Phaser.Scene {
     // 收获是最有成就感的瞬间，光改数值不够，得让眼睛看到「东西到手了」。
     if (result.ok && result.action === 'harvest') {
       this.floatText(col, row, '+1', '#ffd54f');
+      this.harvestBurst(col, row);
     }
 
     // 工具闪现：操作时角色旁亮出对应的农具 ——
@@ -2790,6 +2808,32 @@ export class FarmScene extends Phaser.Scene {
       ease: 'Cubic.easeOut',
       onComplete: () => label.destroy(),
     });
+  }
+
+  /**
+   * 收获庆祝：在格子处撒一小撮金色碎粒，向四周散开、上扬并淡出。
+   * 只作氛围点缀，不打断操作，可与 +1 飘字同时出现。
+   */
+  private harvestBurst(col: number, row: number): void {
+    const cx = this.cellX(col);
+    const cy = this.cellY(row) - TILE * 0.4;
+    for (let i = 0; i < 7; i += 1) {
+      const dot = this.add
+        .rectangle(cx, cy, 4, 4, 0xffd54f)
+        .setDepth(DEPTH_CURSOR + 1);
+      const dx = (Math.random() - 0.5) * 48;
+      const rise = 22 + Math.random() * 22;
+      this.tweens.add({
+        targets: dot,
+        x: cx + dx,
+        y: cy - rise,
+        alpha: 0,
+        scale: 0.4,
+        duration: 520 + Math.random() * 180,
+        ease: 'Cubic.easeOut',
+        onComplete: () => dot.destroy(),
+      });
+    }
   }
 
   /**

@@ -215,6 +215,15 @@ export class SfxScene extends Phaser.Scene {
       }),
     );
 
+    // 操作被拒（没锄就播种、给没种的浇水、对枯地乱点等）：两声低沉下行短音，
+    // 让玩家不靠看画面也知道「这一下没生效」。纯合成，无 mp3 也能响。
+    push(
+      bus.on('plot:actionRejected', () => {
+        if (!this.unlocked) return;
+        this.playSynth('denied', 0.5);
+      }),
+    );
+
     // 钓鱼四声：抛竿（响度随力度）→ 入水 → 咬钩 → 收线
     push(
       bus.on('fishing:cast', (p) => {

@@ -270,6 +270,11 @@ export class SfxSynth {
         // 界面点击：极短的一下
         this.tone(at, 0.03, { type: 'square', from: 1500, peak: 0.09 * v });
         break;
+      case 'denied':
+        // 操作被拒：两声低沉下行短音，「这里还做不了」的否定感，短促不刺耳
+        this.tone(at, 0.09, { type: 'square', from: 200, to: 150, peak: 0.08 * v });
+        this.tone(at + 0.11, 0.12, { type: 'square', from: 150, to: 110, peak: 0.08 * v });
+        break;
     }
   }
 }
