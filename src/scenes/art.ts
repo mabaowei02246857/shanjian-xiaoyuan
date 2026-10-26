@@ -1478,12 +1478,15 @@ export function makePickupTextures(scene: Phaser.Scene): Record<string, string> 
       g.fillRect(6, 7, 2, 2);
       g.fillRect(12, 6, 2, 2);
     }),
-    // 鸡蛋：上窄下宽的蛋形（像素台阶）+ 左上高光，不再是方块
+    // 鸡蛋：上窄下宽、中部饱满的椭圆蛋（像素台阶）+ 左上高光 + 底部投影，
+    // 小尺寸下也不会被看成方块
     egg: make('egg', (g) => {
+      g.fillStyle(0xd8cfb8, 0.6);
+      g.fillRect(6, 16, 8, 1);
       g.fillStyle(0xf5efe0);
       const rows: ReadonlyArray<readonly [number, number]> = [
-        [5, 4], [6, 6], [7, 8], [8, 10], [9, 10], [10, 10],
-        [11, 10], [12, 10], [13, 8], [14, 6], [15, 4],
+        [5, 6], [6, 8], [7, 10], [8, 12], [9, 12], [10, 12],
+        [11, 12], [12, 12], [13, 10], [14, 8], [15, 6],
       ];
       for (const [yy, w] of rows) {
         g.fillRect(10 - Math.floor(w / 2), yy, w, 1);
