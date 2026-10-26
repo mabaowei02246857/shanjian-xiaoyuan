@@ -403,6 +403,7 @@ export class FarmScene extends Phaser.Scene {
     this.createFacilities();
     this.createGrid();
     this.createDebris();
+    this.createYardScatter();
     this.createNpcs();
     this.createCursor();
     this.createPlayer();
@@ -2349,6 +2350,68 @@ export class FarmScene extends Phaser.Scene {
 
         this.drawDebrisAt(col, row, kind, rnd, weedKeys, rockKey, branchKey);
       }
+    }
+  }
+
+  /**
+   * 院子框外的自然点缀：草簇 / 零星小石 / 枯枝稀疏铺到整片院子，
+   * 而不是只长在中央农田矩形里。
+   *
+   * 纯视觉、无 hitbox、不可清除，不进 farmSystem 的杂物表、不参与点击；
+   * 固定种子保证每次开局长相一致。避让中央农田框、屋门垫与村口路牌。
+   */
+  private createYardScatter(): void {
+    const weedKeys = makeWeedTextures(this);
+    const rockKey = makeRockTexture(this);
+    const branchKey = makeBranchTexture(this);
+
+    let seed = 20261028;
+    const rnd = () => {
+      seed = (seed * 1664525 + 1013904223) % 4294967296;
+      return seed / 4294967296;
+    };
+
+    // 中央农田框（与 createGrid 的外框一致），框内的杂物由 createDebris 负责
+    const fx1 = ORIGIN_X - 4;
+    const fx2 = ORIGIN_X + GRID_W + 4;
+    const fy1 = GRID_ORIGIN_Y - 4;
+    const fy2 = GRID_ORIGIN_Y + farm.height * TILE + 4;
+
+    // 固定避让点：屋门垫（DOOR_YARD）、村口路牌（格 4,17）
+    const avoid: Array<[number, number, number]> = [
+      [DOOR_YARD.x * TILE, DOOR_YARD.y * TILE, TILE * 1.6],
+      [4 * TILE, 17 * TILE, TILE * 1.6],
+    ];
+
+    const inPlot = (x: number, y: number): boolean =>
+      x >= fx1 && x <= fx2 && y >= fy1 && y <= fy2;
+    const nearAvoid = (x: number, y: number): boolean =>
+      avoid.some(([ax, ay, r]) => Math.abs(x - ax) < r && Math.abs(y - ay) < r);
+
+    const target = 52;
+    let placed = 0;
+    let guard = 0;
+    while (placed < target && guard < target * 40) {
+      guard += 1;
+      const x = rnd() * WORLD_WIDTH;
+      // y 从 GRID_ORIGIN_Y 起：顶部 0..96 是天空远山带，不在地面撒草
+      const y = GRID_ORIGIN_Y + rnd() * (REGION_HEIGHT - GRID_ORIGIN_Y);
+      if (inPlot(x, y) || nearAvoid(x, y)) continue;
+
+      const roll = rnd();
+      if (roll < 0.7) {
+        const key = weedKeys[Math.floor(rnd() * weedKeys.length)];
+        this.add
+          .image(x, y, key)
+          .setScale(0.6 + rnd() * 0.3)
+          .setFlipX(rnd() < 0.5)
+          .setDepth(DEPTH_CROP + 1);
+      } else if (roll < 0.88) {
+        this.add.image(x, y, rockKey).setScale(0.55).setDepth(DEPTH_CROP + 1);
+      } else {
+        this.add.image(x, y, branchKey).setScale(0.55).setDepth(DEPTH_CROP + 1);
+      }
+      placed += 1;
     }
   }
 
