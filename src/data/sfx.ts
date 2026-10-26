@@ -73,6 +73,8 @@ export const SFX: Record<string, SfxMapping> = {
   'trade:sold': { file: 'coin', volume: 0.45, synth: 'coin' },
   'trade:bought': { file: 'coin', volume: 0.4, synth: 'coin' },
   'ui:message': { file: 'click', volume: 0.25, synth: 'click' },
+  // 改选农具：一声轻滴答，与画面金色描边、工具名提示构成多通道反馈
+  'tool:changed': { file: 'click', volume: 0.2, synth: 'click' },
 };
 
 // ---------------------------------------------------------------------------
