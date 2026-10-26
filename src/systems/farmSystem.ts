@@ -344,15 +344,16 @@ export class FarmSystem {
       return seed / 4294967296;
     };
 
-    // 加密杂物（2026-10-09 用户反馈「杂草枯木都少」）：
-    // 杂草约 61%、石头 12%、枯枝 12% —— 整片地一眼「荒着、有得清」。
+    // 杂物密度（2026-10-27 下调）：原 85% 格子堆满，框内像一个塞满的矩形、
+    // 视觉重心全压在农田里；现降到约一半 —— 石头 7%、枯枝 7%、杂草 36%，
+    // 仍「荒着、有得清」，但留出空地，与框外点缀衔接而不是被框围住。
     for (let row = 0; row < this.rows - 1; row += 1) {
       for (let col = 0; col < this.cols; col += 1) {
         if (row < 3 && col < 3) continue; // 入口 3×3 保持干净
         const r = rnd();
-        if (r < 0.12) this.debris.set(`${col},${row}`, 'rock');
-        else if (r < 0.24) this.debris.set(`${col},${row}`, 'branch');
-        else if (r < 0.85) this.debris.set(`${col},${row}`, 'weed');
+        if (r < 0.07) this.debris.set(`${col},${row}`, 'rock');
+        else if (r < 0.14) this.debris.set(`${col},${row}`, 'branch');
+        else if (r < 0.5) this.debris.set(`${col},${row}`, 'weed');
       }
     }
   }
