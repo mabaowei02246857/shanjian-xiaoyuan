@@ -1287,17 +1287,28 @@ export function makeWaterTexture(scene: Phaser.Scene): string {
     seed = (seed * 1664525 + 1013904223) % 4294967296;
     return seed / 4294967296;
   };
-  for (let i = 0; i < 10; i += 1) {
+  // 浅波纹：长短错落，疏密比原来更密，平铺后水面有「流动」的层次
+  for (let i = 0; i < 20; i += 1) {
     const x = rnd() * size;
     const y = rnd() * size;
-    g.lineStyle(1.5, 0x5a9ab8, 0.6);
+    g.lineStyle(1.5, 0x5a9ab8, 0.55);
     g.beginPath();
     g.moveTo(x, y);
-    g.lineTo(x + 10 + rnd() * 8, y);
+    g.lineTo(x + 6 + rnd() * 14, y);
+    g.strokePath();
+  }
+  // 深色波谷短纹：压在浅波之间，让水面有深浅起伏而不是一片平蓝
+  for (let i = 0; i < 9; i += 1) {
+    const x = rnd() * size;
+    const y = rnd() * size;
+    g.lineStyle(1.5, 0x245873, 0.4);
+    g.beginPath();
+    g.moveTo(x, y);
+    g.lineTo(x + 5 + rnd() * 8, y);
     g.strokePath();
   }
   // 点点高光
-  for (let i = 0; i < 6; i += 1) {
+  for (let i = 0; i < 9; i += 1) {
     g.fillStyle(0x9ed4ea, 0.5);
     g.fillCircle(rnd() * size, rnd() * size, 1.2);
   }
