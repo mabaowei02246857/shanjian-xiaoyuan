@@ -2423,17 +2423,17 @@ export class FarmScene extends Phaser.Scene {
     const nearAvoid = (x: number, y: number): boolean =>
       avoid.some(([ax, ay, r]) => Math.abs(x - ax) < r && Math.abs(y - ay) < r);
 
-    // 网格化均匀铺满：把地面切成 96px 单元，每单元按概率落 1 个。
+    // 网格化均匀铺满：把地面切成 80px 单元，每单元按概率落 1 个。
     // 纯随机会成簇、大片空地仍空；网格保证框外整片院子都有石/草/枯枝，
     // 而不是视觉上「杂物全挤在中央农田矩形里」。单元内再随机抖动，不排成网。
-    const cell = 96;
+    const cell = 80;
     const y0 = GRID_ORIGIN_Y;
     const y1 = REGION_HEIGHT;
     const cols = Math.ceil(WORLD_WIDTH / cell);
     const rows = Math.ceil((y1 - y0) / cell);
     for (let r = 0; r < rows; r += 1) {
       for (let c = 0; c < cols; c += 1) {
-        if (rnd() > 0.62) continue;
+        if (rnd() > 0.85) continue;
         const x = c * cell + rnd() * cell;
         const y = y0 + r * cell + rnd() * cell;
         if (inPlot(x, y) || nearAvoid(x, y)) continue;
@@ -2443,13 +2443,13 @@ export class FarmScene extends Phaser.Scene {
           const key = weedKeys[Math.floor(rnd() * weedKeys.length)];
           this.add
             .image(x, y, key)
-            .setScale(0.6 + rnd() * 0.3)
+            .setScale(0.85 + rnd() * 0.35)
             .setFlipX(rnd() < 0.5)
             .setDepth(DEPTH_CROP + 1);
         } else if (roll < 0.82) {
-          this.add.image(x, y, rockKey).setScale(0.55).setDepth(DEPTH_CROP + 1);
+          this.add.image(x, y, rockKey).setScale(0.72).setDepth(DEPTH_CROP + 1);
         } else {
-          this.add.image(x, y, branchKey).setScale(0.55).setDepth(DEPTH_CROP + 1);
+          this.add.image(x, y, branchKey).setScale(0.72).setDepth(DEPTH_CROP + 1);
         }
       }
     }
