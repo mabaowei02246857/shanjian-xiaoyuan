@@ -77,7 +77,6 @@ import {
   makePickupTextures,
   makeRockTexture,
   makeSceneryTextures,
-  makeSignTexture,
   makeSoilTexture,
   makeToolTextures,
   makeWaterTexture,
@@ -968,8 +967,8 @@ export class FarmScene extends Phaser.Scene {
       .setDepth(DEPTH_SCENERY + 1);
     this.makeDoorHotspot(DOOR_YARD.x, DOOR_YARD.y);
 
-    // 村口路牌：院子西南角（与 DOORS 的传送点对应）
-    this.makeSign(4, 17, '村口 · 去村里');
+    // 村口通道：院子西南角，小路通向院底（与 DOORS 的传送点对应）
+    this.makeSign(4, 17, '村口 · 去村里', 'down');
   }
 
   /**
@@ -1034,9 +1033,9 @@ export class FarmScene extends Phaser.Scene {
       g.fillRect((spot.houseX + 0.5) * TILE - 13, VILLAGE_HOUSE_BASE_Y + 2, 26, 14);
     }
 
-    // 村口（北）与河路（南）的路牌 —— 位置与 DOORS 里的传送格一致
-    this.makeSign(14, 44, '回院子');
-    this.makeSign(26, 56, '去河边');
+    // 回院子（向北）与去河边（向南）的通道 —— 位置与 DOORS 里的传送格一致
+    this.makeSign(14, 44, '回院子', 'up');
+    this.makeSign(26, 56, '去河边', 'down');
   }
 
   /**
@@ -1094,8 +1093,8 @@ export class FarmScene extends Phaser.Scene {
       g.fillRect(x, y, 2, 2);
     }
 
-    // 回村路牌（与 DOORS 的传送格一致）
-    this.makeSign(4, 64, '回村里');
+    // 回村通道：小路通向河顶（与 DOORS 的传送格一致）
+    this.makeSign(4, 64, '回村里', 'up');
 
     // 水车：修好后立在水面上缓缓转动 —— 花出去的 500 文的实物
     if (flags.waterwheel) this.placeWaterwheel();
@@ -3347,41 +3346,59 @@ export class FarmScene extends Phaser.Scene {
   }
 
   /**
-   * 路牌（需求 16/17）：比原来更大更亮 + 常驻文字标签 + 呼吸光圈，
-   * 并挂上右键热区用于切换地图 —— 路牌是「另一张地图的入口」，
-   * 它在画面上必须比装饰物更显眼。
+   * 自然通道（取代立牌）：一块踏石起点 + 一条踩平的土路通向区域边界，
+   * 玩家顺着路走/点起点即可切到相邻区域。不再竖一块写地名的木牌。
+   *
+   * dir: 'up' 路通向本区域顶（回上一区），'down' 通向本区域底（去下一区）。
    */
-  private makeSign(gx: number, gy: number, label: string): void {
+  private makeSign(gx: number, gy: number, label: string, dir: 'up' | 'down' = 'down'): void {
     this.signLabels.push(label);
-    const key = makeSignTexture(this);
     const cx = (gx + 0.5) * TILE;
     const cy = (gy + 0.5) * TILE;
 
-    // 地面光圈：草丛里也能一眼看到（呼吸动画持续吸引注意）
-    const halo = this.add.circle(cx, cy + 10, 20, 0xffd54f, 0.18).setDepth(DEPTH_SCENERY - 0.5);
+    // 本区域顶/底像素：土路从起点一直铺到边界，「顺着走就到了」
+    const rid = regionAtPlayer(cy);
+    const rTop = regionTop(rid);
+    const rBottom = rTop + REGION_HEIGHT;
+    const yA = dir === 'up' ? rTop : cy;
+    const yB = dir === 'up' ? cy : rBottom;
+
+    // 踩平土路：浅棕路带 + 中央更浅的踏痕，铺在草地层之下
+    const g = this.add.graphics().setDepth(DEPTH_SCENERY - 0.5);
+    g.fillStyle(0xb89c6c, 0.3);
+    g.fillRect(cx - TILE * 1.1, yA, TILE * 2.2, yB - yA);
+    g.fillStyle(0xc9ad7e, 0.3);
+    g.fillRect(cx - TILE * 0.5, yA, TILE, yB - yA);
+    // 两侧零星碎石，让路不像刷出来的色块
+    const stoneSeed = gx * 31 + gy * 7;
+    for (let i = 0; i < 6; i += 1) {
+      const t = ((stoneSeed * (i + 3)) % 100) / 100;
+      const sy = yA + t * (yB - yA);
+      const side = i % 2 === 0 ? -1 : 1;
+      g.fillStyle(0x9a8262, 0.5);
+      g.fillRect(cx + side * TILE * 1.15 + (i % 3) * 3, sy, 4, 3);
+    }
+
+    // 起点：两块低矮踏石（代替木牌），一圈很淡的呼吸光圈提示可点
+    g.fillStyle(0x9a8262, 0.9);
+    g.fillRect(cx - TILE * 0.7, cy + 6, 14, 8);
+    g.fillRect(cx + TILE * 0.7 - 14, cy + 6, 14, 8);
+    const halo = this.add.circle(cx, cy + 10, 15, 0xffd54f, 0.12).setDepth(DEPTH_SCENERY - 0.4);
     this.tweens.add({
       targets: halo,
-      scale: 1.25,
-      alpha: 0.07,
+      scale: 1.2,
+      alpha: 0.05,
       duration: 1200,
       yoyo: true,
       repeat: -1,
       ease: 'Sine.easeInOut',
     });
 
-    this.add.image(cx, cy + 14, key).setOrigin(0.5, 1).setScale(1.4).setDepth(DEPTH_SCENERY + 0.5);
-    // 标签**只写地点**，不写操作方式。
-    //
-    // 这里原本每块牌子后面都缀着「（右键 / F）」，四块牌子就是四遍同样的话；
-    // 加上门垫的「家（右键 / F）」、屋里的「出门 → 院子」，说明文字把画面填满了。
-    // 「怎么用路牌」是**看一次就够**的信息，现在统一收在操作说明里（按 H）——
-    // 而牌子本身是块牌子，玩家自然会想点它。
-    addText(this, cx, cy - 54, label, {
+    // 地点小字贴在踏石旁地面，不再是悬浮黑底牌
+    addText(this, cx, cy - 14, label, {
       fontFamily: FONT_FAMILY,
-      fontSize: '11px',
-      color: '#ffe9a8',
-      backgroundColor: '#00000077',
-      padding: { x: 4, y: 2 },
+      fontSize: '10px',
+      color: '#e8d9b0',
     }).setOrigin(0.5, 0).setDepth(DEPTH_SCENERY + 1);
 
     this.makeHotspotAt(gx, gy);
