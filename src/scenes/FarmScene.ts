@@ -39,6 +39,7 @@ import {
   COOP_RECT,
   DOCK_RECT,
   MARKET_RECT,
+  ORCHARD_RECT,
   ORIGIN_X as FARM_ORIGIN_X,
   REGION_HEIGHT,
   VILLAGE_HOUSE_BASE_Y,
@@ -2422,6 +2423,17 @@ export class FarmScene extends Phaser.Scene {
       x >= fx1 && x <= fx2 && y >= fy1 && y <= fy2;
     const nearAvoid = (x: number, y: number): boolean =>
       avoid.some(([ax, ay, r]) => Math.abs(x - ax) < r && Math.abs(y - ay) < r);
+    // 避让已有固定物：果园果树、鸡舍/鸡窝/蛋、晒场酱缸与晒匾 ——
+    // 随机但要符合常理，草石枝不能长到树、鸡蛋上或落进酱缸
+    const facilityRects = [ORCHARD_RECT, COOP_RECT, WORKSHOP_RECT];
+    const inFacility = (x: number, y: number): boolean =>
+      facilityRects.some(
+        (rc) =>
+          x >= rc.x1 * TILE &&
+          x < (rc.x2 + 1) * TILE &&
+          y >= rc.y1 * TILE &&
+          y < (rc.y2 + 1) * TILE,
+      );
 
     // 网格化均匀铺满：把地面切成 80px 单元，每单元按概率落 1 个。
     // 纯随机会成簇、大片空地仍空；网格保证框外整片院子都有石/草/枯枝，
@@ -2436,7 +2448,7 @@ export class FarmScene extends Phaser.Scene {
         if (rnd() > 0.85) continue;
         const x = c * cell + rnd() * cell;
         const y = y0 + r * cell + rnd() * cell;
-        if (inPlot(x, y) || nearAvoid(x, y)) continue;
+        if (inPlot(x, y) || nearAvoid(x, y) || inFacility(x, y)) continue;
 
         const roll = rnd();
         if (roll < 0.6) {
