@@ -930,6 +930,47 @@ export class FarmScene extends Phaser.Scene {
     g.fillStyle(0xa45252, 0.45);
     g.fillRect(WORLD_WIDTH / 2 - 120, top + REGION_HEIGHT / 2 - 60, 240, 120);
 
+    // ---- 沿墙补充家具：把超宽房间分区，消除中央大片空地感；全部贴墙、不挡门与主通道 ----
+    // 东墙衣柜（双门立柜）
+    g.fillStyle(0x6f5442);
+    g.fillRect(roomRight - 96, top + 180, 88, 180);
+    g.fillStyle(0x8a6a45);
+    g.fillRect(roomRight - 90, top + 186, 36, 168);
+    g.fillRect(roomRight - 50, top + 186, 36, 168);
+    g.fillStyle(0x3d2f18);
+    g.fillRect(roomRight - 70, top + 266, 3, 10); // 左门钮
+    g.fillRect(roomRight - 46, top + 266, 3, 10); // 右门钮
+
+    // 北墙长条案（门与书架之间的空档），案上两只小陶罐
+    g.fillStyle(0x6f5442);
+    g.fillRect(1050, top + 44, 220, 36);
+    g.fillStyle(0x8a6a45);
+    g.fillRect(1056, top + 50, 208, 24);
+    g.fillStyle(0x9a7d5a);
+    g.fillCircle(1090, top + 40, 9);
+    g.fillCircle(1140, top + 42, 7);
+
+    // 南墙矮柜
+    g.fillStyle(0x6f5442);
+    g.fillRect(1050, bottom - 76, 200, 52);
+    g.fillStyle(0x8a6a45);
+    g.fillRect(1056, bottom - 70, 188, 40);
+    g.lineStyle(1, 0x5b3d26, 1);
+    g.strokeRect(1056, bottom - 70, 90, 40);
+    g.strokeRect(1154, bottom - 70, 90, 40);
+
+    // 两盆绿植柔化墙角（东柜旁、北案右端）
+    const plant = (px: number, py: number): void => {
+      g.fillStyle(0x7a5a38); // 花盆
+      g.fillRect(px - 9, py, 18, 14);
+      g.fillStyle(0x4e7a3e); // 叶
+      g.fillCircle(px, py - 6, 9);
+      g.fillCircle(px - 7, py - 2, 6);
+      g.fillCircle(px + 7, py - 2, 6);
+    };
+    plant(roomRight - 140, bottom - 40);
+    plant(1310, top + 40);
+
     addText(this, doorX + TILE / 2, top + TILE + 6, '出门 → 院子', {
       fontFamily: FONT_FAMILY,
       fontSize: '12px',
