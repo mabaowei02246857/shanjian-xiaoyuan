@@ -2128,7 +2128,7 @@ export class FarmScene extends Phaser.Scene {
   private createNpcs(): void {
     this.npcKeys = makeNpcTextures(this);
 
-    for (const spot of NPC_SPOTS) {
+    NPC_SPOTS.forEach((spot, i) => {
       // 角色本体画在**自家门洞里**（见 worldMap 里 NPC_SPOTS 的注释）；
       // 交互判定仍用 spot.x / spot.y 那一格，玩家走到门前即可交谈。
       // 门洞的相对位置取自 makeHouseVariant：门在贴图 x 48..66、y 62..92，
@@ -2141,10 +2141,22 @@ export class FarmScene extends Phaser.Scene {
 
       // 深度沿用 DEPTH_NPC：屋子在 DEPTH_SCENERY(-1)，本来就压不过 NPC，
       // 改成「比屋子高一点」反而会掉到地块/光标下面去
-      this.add
+      const npcImg = this.add
         .image(x, y, this.npcKeys[spot.npcId])
         .setOrigin(0.5, 0.9)
         .setDepth(DEPTH_NPC);
+
+      // 原地呼吸：极轻微的纵向起伏 + 错开相位，避免三个人钉成木桩；
+      // 只缩放不挪位，交谈距离判定完全不变
+      this.tweens.add({
+        targets: npcImg,
+        scaleY: 1.04,
+        duration: 1500 + i * 350,
+        yoyo: true,
+        repeat: -1,
+        ease: 'Sine.easeInOut',
+        delay: i * 500,
+      });
 
       // 世界格 hit 区：NPC 不在农田网格里，必须自带可点区域
       const hit = this.add.rectangle(x, y, TILE - 2, TILE - 2, 0xffffff, 0.001);
@@ -2159,7 +2171,7 @@ export class FarmScene extends Phaser.Scene {
       });
 
       this.npcAt.set(`${spot.x},${spot.y}`, spot.npcId);
-    }
+    });
   }
 
   /**
