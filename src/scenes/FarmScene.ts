@@ -2434,6 +2434,14 @@ export class FarmScene extends Phaser.Scene {
           y >= rc.y1 * TILE &&
           y < (rc.y2 + 1) * TILE,
       );
+    // 左侧装饰树：getBounds 含向上展开的树冠，石/草/枝不落进树冠里
+    const treeBox = this.sceneryTree?.getBounds();
+    const inSceneryTree = (x: number, y: number): boolean =>
+      !!treeBox &&
+      x >= treeBox.left &&
+      x <= treeBox.right &&
+      y >= treeBox.top &&
+      y <= treeBox.bottom;
 
     // 网格化均匀铺满：把地面切成 80px 单元，每单元按概率落 1 个。
     // 纯随机会成簇、大片空地仍空；网格保证框外整片院子都有石/草/枯枝，
@@ -2448,7 +2456,8 @@ export class FarmScene extends Phaser.Scene {
         if (rnd() > 0.85) continue;
         const x = c * cell + rnd() * cell;
         const y = y0 + r * cell + rnd() * cell;
-        if (inPlot(x, y) || nearAvoid(x, y) || inFacility(x, y)) continue;
+        if (inPlot(x, y) || nearAvoid(x, y) || inFacility(x, y) || inSceneryTree(x, y))
+          continue;
 
         const roll = rnd();
         if (roll < 0.6) {
