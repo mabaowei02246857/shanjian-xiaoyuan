@@ -1458,14 +1458,22 @@ export function makePickupTextures(scene: Phaser.Scene): Record<string, string> 
   };
 
   return {
-    // 山果：一颗方块红果 + 一小片叶
+    // 山果：圆形红果（像素台阶）+ 左上高光 + 短梗与小叶，不再是方块
     berry: make('berry', (g) => {
       g.fillStyle(0xc0392b);
-      g.fillRect(4, 6, 12, 12);
+      const rows: ReadonlyArray<readonly [number, number]> = [
+        [6, 8], [7, 10], [8, 12], [9, 12], [10, 12], [11, 12],
+        [12, 12], [13, 12], [14, 10], [15, 8], [16, 6],
+      ];
+      for (const [yy, w] of rows) {
+        g.fillRect(10 - Math.floor(w / 2), yy, w, 1);
+      }
       g.fillStyle(0xe05a48);
-      g.fillRect(6, 8, 5, 5);
-      g.fillStyle(0x4a7a3a);
-      g.fillRect(11, 3, 6, 3);
+      g.fillRect(6, 8, 3, 3);
+      g.fillStyle(0x6b4a2a); // 短梗
+      g.fillRect(10, 4, 1, 2);
+      g.fillStyle(0x4a7a3a); // 小叶
+      g.fillRect(11, 4, 5, 3);
     }),
     // 蘑菇：褐伞 + 白柄（方块伞）
     mushroom: make('mushroom', (g) => {
