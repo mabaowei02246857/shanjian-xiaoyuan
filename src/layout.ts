@@ -39,7 +39,8 @@ let canvasZoom = 2;
 /** 用户缩放因子，范围 [1, 2]：1 全景，2 最大放大。连续浮点，滚轮平滑步进。 */
 const ZOOM_MIN = 1;
 const ZOOM_MAX = 2;
-let userZoom = 1;
+// 初始即 2 倍（用户要求进入后默认放大到最大档）；滚轮仍可在 [1,2] 内调节
+let userZoom = ZOOM_MAX;
 
 const clampZoom = (v: number): number =>
   Math.min(ZOOM_MAX, Math.max(ZOOM_MIN, v));

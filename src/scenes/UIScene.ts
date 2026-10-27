@@ -1706,6 +1706,8 @@ export class UIScene extends Phaser.Scene {
 
     // M 键隐藏/显示小地图（H 已被「说明」占用）
     this.minimapBox = box;
+    // 初始不显示小地图（用户要求），按 M 可随时唤出
+    box.setVisible(false);
     this.input.keyboard?.on('keydown-M', () => {
       box.setVisible(!box.visible);
     });
