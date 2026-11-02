@@ -398,7 +398,8 @@ export class FarmScene extends Phaser.Scene {
     this.createRoom();
     this.createVillage();
     this.createRiver();
-    this.createBoundaryMasks();
+    // 相机已按区封死、不外探（见 syncCameraRegion），不再需要边界遮罩；
+    // 旧遮罩会反向盖住相邻区地板/庭院并在本区顶部留绿带。
     this.createEastAreas();
     this.createFacilities();
     this.createGrid();
@@ -757,31 +758,6 @@ export class FarmScene extends Phaser.Scene {
       .setDepth(DEPTH_SCENERY - 1);
     // 草地随节气轻微染黄（tint 乘法，夏绿→秋黄），与节气色温同向
     grass.setTint(TREE_TINTS[time.currentSeasonIndex]);
-  }
-
-  /**
-   * 边界遮罩：相机下沿外探 `HUD_BOTTOM_H` 给脚下让位，会把本区底边界以外的
-   * 相邻区顶部（屋内北墙/门垫/出门提示、村顶、河岸）漏进当前屏。这里在每区
-   * 底边界向下铺一条与本区底色一致的不透明带，盖住外探可见的那一段；带落在
-   * 区外，不遮挡区内任何内容。
-   */
-  private createBoundaryMasks(): void {
-    // 深度必须高于被遮对象：门垫/「出门→院子」文字是 DEPTH_SCENERY+1=0，
-    // 果树/杂物点是 +2/+3，旧遮罩压在 -1 会被它们盖回去（院底仍漏字）。
-    // 这里取 DEPTH_SCENERY+6，压住漏入的墙、门垫、文字、树木，又不挡光标(5)/角色(10)。
-    const g = this.add.graphics().setDepth(DEPTH_SCENERY + 6);
-    // 外探量随缩放变：2 倍放大时可视世界高 320、bounds 高 688，最多外探 368px，
-    // 故遮罩带取 400 留足缓冲，覆盖各 zoom 下的向下外探。
-    const MASK_H = 400;
-    // yard → room：草色盖住屋内北墙、门垫与「出门→院子」
-    g.fillStyle(0x4a6b38, 1);
-    g.fillRect(0, regionTop('yard') + REGION_HEIGHT, WORLD_WIDTH, MASK_H);
-    // room → village：木地板色向下延续，盖住村顶
-    g.fillStyle(0x8a6a45, 1);
-    g.fillRect(0, regionTop('room') + REGION_HEIGHT, WORLD_WIDTH, MASK_H);
-    // village → river：草色盖住河草岸
-    g.fillStyle(0x4a6b38, 1);
-    g.fillRect(0, regionTop('village') + REGION_HEIGHT, WORLD_WIDTH, MASK_H);
   }
 
   /**
@@ -3457,18 +3433,23 @@ export class FarmScene extends Phaser.Scene {
    * 表现为「人已经到村里了，画面却还停在院子」。
    */
   /**
-   * 把相机锁在当前区域；下沿外探 `HUD_BOTTOM_H` 给脚下让位（2026-10-08）。
+   * 把相机锁在当前区域内，bounds 高度=区高、不外探（2026-11-02 由外探+遮罩改为封死）。
    *
-   * 「一屏一区」区域高 640 = 视口高，不扩 bounds 时相机纵向滚不动，底部 HUD
-   * 会永久遮住区域最下一条内容；外探这一段后，玩家下行相机跟着下，被遮的变成
-   * 区外。区外的相邻内容由各区域自己的「边界遮罩条」盖住，不会漏进当前屏。
+   * 旧方案让下沿外探 `HUD_BOTTOM_H` 给脚下让位、再用不透明遮罩条盖住漏入的
+   * 相邻区；遮罩深铺进相邻区并抬高层级后会反向盖住隔壁地板/庭院（即「整屏纯绿
+   * 只剩小人」），且静态遮罩无法同时满足「上一区外探盖住本区」与「本区贴顶看到自己」。
+   * 封死后相机根本到不了区外，也就不需要遮罩。底部工具栏是 UIScene 独立叠加层，
+   * 按视口高度贴底，不依赖相机外探让位。
    */
   private syncCameraRegion(): void {
+    // 按区封死：bounds 高度=区高，相机不外探到相邻区。配合删除边界遮罩，
+    // 既消除「纯绿盖住全屋」，也消除「本区顶部露出上一区绿带 / 院底漏出门字」。
+    // 底部工具栏是 UIScene 独立叠加层，按视口贴底，不依赖相机外探让位。
     this.cameras.main.setBounds(
       0,
       regionTop(this.regionId),
       WORLD_WIDTH,
-      REGION_HEIGHT + HUD_BOTTOM_H,
+      REGION_HEIGHT,
     );
     this.snapCamera();
   }
