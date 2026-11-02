@@ -411,7 +411,6 @@ export class FarmScene extends Phaser.Scene {
     this.createNightOverlay();
     // 抛竿的临时图形层（力度条、落点预览）：只建一次，每帧 clear 后重画
     this.castGfx = this.add.graphics().setDepth(DEPTH_CURSOR + 2);
-    this.bindRightClick();
     this.bindFishing();
     this.bindInput();
     this.bindZoomWheel();
@@ -563,14 +562,12 @@ export class FarmScene extends Phaser.Scene {
     const up = this.cursors.up.isDown || this.keyW.isDown;
     const down = this.cursors.down.isDown || this.keyS.isDown;
 
-    // 出屋（需求 10）：方式不变 —— 走到屋内门口即回院子，只是带一段过渡停顿。
-    // 进屋改为右键点门垫后，两种意图分开，路过门口不会被误传送
-    if (this.tx === DOOR_ROOM.x && this.ty === DOOR_ROOM.y) {
-      const door = DOORS.find((d) => d.at.x === DOOR_ROOM.x && d.at.y === DOOR_ROOM.y);
-      if (door) {
-        this.useDoor(door);
-        return;
-      }
+    // 沿路走到通道格（门垫 / 踏石 / 渡口）即自动切换场景（2026-11-02 起取代右键点门、F 键）。
+    // 落点与对面通道格不重合（worldMap.test.ts 守着），落位后不会立刻回弹。
+    const hereDoor = DOORS.find((d) => d.at.x === this.tx && d.at.y === this.ty);
+    if (hereDoor) {
+      this.useDoor(hereDoor);
+      return;
     }
 
     const vx = (right ? 1 : 0) - (left ? 1 : 0);
@@ -631,62 +628,6 @@ export class FarmScene extends Phaser.Scene {
       }
     }
     return null;
-  }
-
-  /**
-   * 右键切地图：**用原生 DOM 事件**，不经过 Phaser 的 InputPlugin。
-   *
-   * 为什么绕开 Phaser：连续几轮反馈都是「右键之后彻底卡死、任何按键没反应，
-   * 只能刷新」，而键盘（F 键）走同一套动作却完全正常。热区、延后执行、
-   * pointerup、看门狗都试过了仍复现不了也修不好 —— 于是换实现：
-   * 直接在 canvas 上监听 mouseup，自己做「屏幕坐标 → 世界格」的换算。
-   * 换算只用两个已验证的量：canvas 的 CSS 尺寸（设计坐标铺满）与
-   * camera.worldView（渲染时钳制过的可视矩形）。
-   *
-   * 左键的地块交互仍走 Phaser（那一路径从未出问题），两者互不干扰。
-   */
-  private bindRightClick(): void {
-    const canvas = this.game.canvas;
-
-    const onUp = (e: MouseEvent): void => {
-      if (e.button !== 2) return;
-      e.preventDefault();
-
-      const rect = canvas.getBoundingClientRect();
-      if (rect.width === 0 || rect.height === 0) return;
-      // 屏幕 → 世界格：直接用 worldView 的实际宽高（已含相机与用户缩放）。
-      // 不能乘 viewportWidth()/Height() —— 那是基础设计尺寸，不含 userZoom；
-      // 默认 2 倍放大时会把点击位移再放大 2 倍，门垫/踏石被映射到远处的格，
-      // 匹配不上门，表现为「点了没反应、进不去」（2026-11-02 回归）。
-      const view = this.cameras.main.worldView;
-      const dx = ((e.clientX - rect.left) / rect.width) * view.width;
-      const dy = ((e.clientY - rect.top) / rect.height) * view.height;
-      const gx = Math.floor((view.x + dx) / TILE);
-      const gy = Math.floor((view.y + dy) / TILE);
-
-      const door = DOORS.find((d) => d.at.x === gx && d.at.y === gy);
-      if (!door) {
-        bus.emit('ui:message', { text: '右键要点在门或路牌上（或站上去按 F）', kind: 'info' });
-        return;
-      }
-      if (Math.abs(gx - this.tx) > 3 || Math.abs(gy - this.ty) > 3) {
-        bus.emit('ui:message', {
-          text: '离得太远了 —— 走到路牌旁边再点（或站上去按 F）',
-          kind: 'warn',
-        });
-        return;
-      }
-
-      this.deferAction(() => {
-        if (this.transitioning) return;
-        this.useDoor(door);
-      });
-    };
-
-    canvas.addEventListener('mouseup', onUp);
-    this.events.once(Phaser.Scenes.Events.SHUTDOWN, () => {
-      canvas.removeEventListener('mouseup', onUp);
-    });
   }
 
   /**
@@ -825,8 +766,13 @@ export class FarmScene extends Phaser.Scene {
    * 区外，不遮挡区内任何内容。
    */
   private createBoundaryMasks(): void {
-    const g = this.add.graphics().setDepth(DEPTH_SCENERY);
-    const MASK_H = 80; // 外探 48px，留足缓冲覆盖各 zoom
+    // 深度必须高于被遮对象：门垫/「出门→院子」文字是 DEPTH_SCENERY+1=0，
+    // 果树/杂物点是 +2/+3，旧遮罩压在 -1 会被它们盖回去（院底仍漏字）。
+    // 这里取 DEPTH_SCENERY+6，压住漏入的墙、门垫、文字、树木，又不挡光标(5)/角色(10)。
+    const g = this.add.graphics().setDepth(DEPTH_SCENERY + 6);
+    // 外探量随缩放变：2 倍放大时可视世界高 320、bounds 高 688，最多外探 368px，
+    // 故遮罩带取 400 留足缓冲，覆盖各 zoom 下的向下外探。
+    const MASK_H = 400;
     // yard → room：草色盖住屋内北墙、门垫与「出门→院子」
     g.fillStyle(0x4a6b38, 1);
     g.fillRect(0, regionTop('yard') + REGION_HEIGHT, WORLD_WIDTH, MASK_H);
@@ -2658,6 +2604,9 @@ export class FarmScene extends Phaser.Scene {
     this.farmerParts = makeFarmerParts(this);
     this.player = this.add.container(this.px, this.py);
     this.player.setDepth(DEPTH_PLAYER);
+    // 比例（2026-11-02 反馈「人相对树/屋偏大」）：绕脚底锚点整体等比缩小，
+    // 脚底位置、碰撞格、相机跟随都不变，只是视觉上收小一圈
+    this.player.setScale(0.85);
     this.buildParts('down');
   }
 
@@ -2763,17 +2712,6 @@ export class FarmScene extends Phaser.Scene {
     this.keyA = kb.addKey(Phaser.Input.Keyboard.KeyCodes.A);
     this.keyS = kb.addKey(Phaser.Input.Keyboard.KeyCodes.S);
     this.keyD = kb.addKey(Phaser.Input.Keyboard.KeyCodes.D);
-
-    // F：站在门/路牌上（或紧邻）切地图 —— 键盘玩家的完整替代路径，
-    // 不依赖鼠标右键（触控板与部分设备上右键事件并不可靠）
-    kb.on('keydown-F', () => {
-      if (!this.inputGateOpen) return;
-      const near = DOORS.find(
-        (d) => Math.abs(d.at.x - this.tx) <= 1 && Math.abs(d.at.y - this.ty) <= 1,
-      );
-      if (near) this.useDoor(near);
-      else bus.emit('ui:message', { text: '附近没有可走的门或路牌', kind: 'info' });
-    });
 
     // R：强制复位卡住的过渡（自救入口）。
     // 万一出现「全黑/动不了」，玩家不必刷新页面也能脱身
