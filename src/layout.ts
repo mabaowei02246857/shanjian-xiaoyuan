@@ -63,6 +63,17 @@ export function currentZoom(): number {
   return canvasZoom * userZoom;
 }
 
+/**
+ * 基础相机缩放（画布高 / VIEW_HEIGHT），**不含**用户缩放因子 userZoom。
+ *
+ * 世界场景（FarmScene）要用 currentZoom()，让玩家滚轮放大看地；
+ * 固定界面（顶栏、工具栏、菜单等 UIScene）必须用本值 —— 界面贴在屏幕上，
+ * 不该随用户的世界缩放一起放大，否则放大档下顶栏和底栏会被推出可视区。
+ */
+export function baseCanvasZoom(): number {
+  return canvasZoom;
+}
+
 /** 当前用户缩放因子（1 全景 ~ 2 最大） */
 export function getZoom(): number {
   return userZoom;

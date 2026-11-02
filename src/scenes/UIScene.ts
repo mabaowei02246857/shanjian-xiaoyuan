@@ -13,7 +13,7 @@ import {
   WORLD_HEIGHT,
   WORLD_WIDTH,
 } from '../config';
-import { onViewportChange, viewportHeight, viewportWidth } from '../layout';
+import { baseCanvasZoom, onViewportChange, viewportCenterX, viewportHeight, viewportWidth } from '../layout';
 import { DOORS, NPC_SPOTS, ORIGIN_X, REGIONS, REGION_BANDS, regionAtPlayer } from '../data/worldMap';
 import { HELP_SECTIONS } from '../data/help';
 import { playerPos } from '../session';
@@ -354,6 +354,20 @@ export class UIScene extends Phaser.Scene {
     return obj;
   }
 
+  /**
+   * 固定界面相机只用基础缩放（baseCanvasZoom），不乘用户缩放因子 userZoom。
+   *
+   * applyRenderScale 用的是 currentZoom()（基础 × userZoom），那是给世界场景
+   * 放大看地用的；顶栏、工具栏、菜单贴在屏幕上，若跟着 userZoom 一起放大，
+   * 默认最大档下可视高度只剩一半，顶栏和底栏会被推出屏幕。这里在
+   * applyRenderScale 之后把相机压回基础缩放并重新居中。
+   */
+  private fixFixedCamera(): void {
+    const cam = this.cameras.main;
+    cam.setZoom(baseCanvasZoom());
+    cam.centerOn(viewportCenterX(), viewportHeight() / 2);
+  }
+
   /** 按当前视口宽度重排界面 */
   private relayout(): void {
     const delta = viewportWidth() - VIEW_WIDTH;
@@ -375,6 +389,7 @@ export class UIScene extends Phaser.Scene {
 
   create(): void {
     applyRenderScale(this);
+    this.fixFixedCamera();
     this.scene.bringToTop();
 
     this.createTopBar();
@@ -409,6 +424,7 @@ export class UIScene extends Phaser.Scene {
     this.unsubscribers.push(
       onViewportChange(() => {
         applyRenderScale(this);
+        this.fixFixedCamera();
         this.relayout();
       }),
     );
