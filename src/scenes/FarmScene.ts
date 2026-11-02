@@ -12,7 +12,6 @@ import {
   currentZoom,
   onViewportChange,
   stepZoom,
-  viewportHeight,
   viewportWidth,
 } from '../layout';
 import { advanceOneDay, facility, farm, hotbar, inventory, startupBoot, saveNow, time } from '../context';
@@ -655,13 +654,13 @@ export class FarmScene extends Phaser.Scene {
 
       const rect = canvas.getBoundingClientRect();
       if (rect.width === 0 || rect.height === 0) return;
-      // 屏幕 → 设计坐标（设计空间铺满整个 canvas）。
-      // 可视宽度随窗口走，必须问 layout 要 —— 写死 960 的话，
-      // 在 16:9 的屏幕上点击会按 3:2 折算，越靠右偏得越多
-      const dx = ((e.clientX - rect.left) / rect.width) * viewportWidth();
-      const dy = ((e.clientY - rect.top) / rect.height) * viewportHeight();
-      // 设计坐标 → 世界坐标 → 格
+      // 屏幕 → 世界格：直接用 worldView 的实际宽高（已含相机与用户缩放）。
+      // 不能乘 viewportWidth()/Height() —— 那是基础设计尺寸，不含 userZoom；
+      // 默认 2 倍放大时会把点击位移再放大 2 倍，门垫/踏石被映射到远处的格，
+      // 匹配不上门，表现为「点了没反应、进不去」（2026-11-02 回归）。
       const view = this.cameras.main.worldView;
+      const dx = ((e.clientX - rect.left) / rect.width) * view.width;
+      const dy = ((e.clientY - rect.top) / rect.height) * view.height;
       const gx = Math.floor((view.x + dx) / TILE);
       const gy = Math.floor((view.y + dy) / TILE);
 
@@ -1884,9 +1883,11 @@ export class FarmScene extends Phaser.Scene {
     const toWorld = (e: MouseEvent): { x: number; y: number } | null => {
       const rect = canvas.getBoundingClientRect();
       if (rect.width === 0 || rect.height === 0) return null;
-      const dx = ((e.clientX - rect.left) / rect.width) * viewportWidth();
-      const dy = ((e.clientY - rect.top) / rect.height) * viewportHeight();
+      // 与右键切区同理：用 worldView 实际宽高（含 userZoom），
+      // 2 倍放大下不能用基础设计尺寸，否则抛竿落点偏移
       const view = this.cameras.main.worldView;
+      const dx = ((e.clientX - rect.left) / rect.width) * view.width;
+      const dy = ((e.clientY - rect.top) / rect.height) * view.height;
       return { x: view.x + dx, y: view.y + dy };
     };
 
