@@ -66,14 +66,15 @@ import { addText, applyRenderScale } from './renderScale';
  * 直接写 this.add.text 会让文字在放大的画布上发虚 —— 这正是「画质低」的成因之一。
  */
 
-const BAR_BG = 0x111a12;
-const SLOT_BG = 0x1d2a1c;
-const SLOT_BG_EMPTY = 0x162016;
-const SLOT_STROKE = 0x3c523a;
+// 星露谷式暖棕木 UI：深棕底、浅木槽、橙棕框、亮金选中
+const BAR_BG = 0x2e1e10;
+const SLOT_BG = 0x6b4426;
+const SLOT_BG_EMPTY = 0x4a2f18;
+const SLOT_STROKE = 0xc99a63;
 const SLOT_STROKE_SELECTED = 0xffd54f;
 const SWATCH_SEED = 0x2e7d32;
 const SWATCH_PRODUCE = 0xf9a825;
-const COLOR_PANEL_UI = 0x1a2417;
+const COLOR_PANEL_UI = 0x3a2716;
 
 /**
  * 界面层深度：菜单是**入口**，从它打开的面板是**内容**。
@@ -271,24 +272,24 @@ export class UIScene extends Phaser.Scene {
     y: number,
     onClose: () => void,
   ): void {
-    const bg = this.add.rectangle(x, y, 26, 26, 0x1d2a1c, 0.95).setOrigin(0.5, 0.5);
+    const bg = this.add.rectangle(x, y, 26, 26, SLOT_BG, 0.95).setOrigin(0.5, 0.5);
     bg.setStrokeStyle(1, SLOT_STROKE, 1);
     const x1 = this.add.text(x, y, '×', {
       fontFamily: FONT_FAMILY,
       fontSize: '18px',
-      color: '#cfe3cd',
+      color: '#f0e2c8',
     }).setOrigin(0.5, 0.5);
     const hit = this.add.rectangle(x, y, 30, 30, 0xffffff, 0.001).setOrigin(0.5, 0.5);
     hit.setInteractive({ useHandCursor: true });
     hit.on('pointerdown', () => onClose());
     // 悬停变亮：这是「这个真的能点」的最便宜的可供性提示
     hit.on('pointerover', () => {
-      bg.setFillStyle(0x3d5233, 1);
+      bg.setFillStyle(0x8a5a36, 1);
       x1.setColor('#ffd54f');
     });
     hit.on('pointerout', () => {
-      bg.setFillStyle(0x1d2a1c, 0.95);
-      x1.setColor('#cfe3cd');
+      bg.setFillStyle(SLOT_BG, 0.95);
+      x1.setColor('#f0e2c8');
     });
     panel.add(bg);
     panel.add(x1);
@@ -939,8 +940,8 @@ export class UIScene extends Phaser.Scene {
     const panel = this.anchor(this.add.container(0, 0).setVisible(false), 'center');
     panel.setDepth(PANEL_DEPTH);
 
-    const bg = this.add.rectangle(px, py, pw, ph, 0x101a0e, 0.96).setOrigin(0, 0);
-    bg.setStrokeStyle(1, 0x8fae88, 0.85);
+    const bg = this.add.rectangle(px, py, pw, ph, 0x3a2716, 0.96).setOrigin(0, 0);
+    bg.setStrokeStyle(1, 0xc99a63, 0.85);
     panel.add(bg);
 
     panel.add(
@@ -1015,8 +1016,8 @@ export class UIScene extends Phaser.Scene {
     const px = MENU_PANEL_X;
     const py = MENU_PANEL_Y;
 
-    const bg = this.add.rectangle(px, py, MENU_PANEL_W, MENU_PANEL_H, 0x101a0e, 0.96).setOrigin(0, 0);
-    bg.setStrokeStyle(1, 0x8fae88, 0.85);
+    const bg = this.add.rectangle(px, py, MENU_PANEL_W, MENU_PANEL_H, 0x3a2716, 0.96).setOrigin(0, 0);
+    bg.setStrokeStyle(1, 0xc99a63, 0.85);
     panel.add(bg);
 
     panel.add(
@@ -1144,14 +1145,14 @@ export class UIScene extends Phaser.Scene {
 
     const h = itemH * SPEED_OPTIONS.length + 8;
     const w = MENU_PANEL_W - 32;
-    const bg = this.add.rectangle(cx, cy, w, h, 0x16210f, 0.98).setOrigin(0.5, 0.5);
+    const bg = this.add.rectangle(cx, cy, w, h, 0x3a2716, 0.98).setOrigin(0.5, 0.5);
     bg.setStrokeStyle(1, SLOT_STROKE_SELECTED, 0.95);
     box.add(bg);
 
     SPEED_OPTIONS.forEach((opt, i) => {
       const y = cy - h / 2 + 4 + itemH * (i + 0.5);
       const on = opt === time.speed;
-      const r = this.add.rectangle(cx, y, w - 8, itemH - 4, on ? 0x2e3d24 : 0x1d2a1c, 0.98);
+      const r = this.add.rectangle(cx, y, w - 8, itemH - 4, on ? 0x8a5a36 : 0x4a2f18, 0.98);
       r.setStrokeStyle(1, on ? SLOT_STROKE_SELECTED : SLOT_STROKE, on ? 1 : 0.6);
       r.setInteractive({ useHandCursor: true });
       r.on('pointerdown', () => {
@@ -1208,8 +1209,8 @@ export class UIScene extends Phaser.Scene {
     this.slotPanel = this.anchor(this.add.container(0, 0).setVisible(false), 'center');
     this.slotPanel.setDepth(PANEL_DEPTH + 10);
 
-    const bg = this.add.rectangle(px, py, w, h, 0x101a0e, 0.97).setOrigin(0, 0);
-    bg.setStrokeStyle(1, 0x8fae88, 0.85);
+    const bg = this.add.rectangle(px, py, w, h, 0x3a2716, 0.97).setOrigin(0, 0);
+    bg.setStrokeStyle(1, 0xc99a63, 0.85);
     this.slotPanel.add(bg);
 
     this.slotPanel.add(
@@ -1647,9 +1648,9 @@ export class UIScene extends Phaser.Scene {
     box.add(g);
 
     // 底板与边框
-    g.fillStyle(0x101a0e, 0.72);
+    g.fillStyle(0x3a2716, 0.72);
     g.fillRect(-3, -3, w + 6, h + 6);
-    g.lineStyle(1, 0x8fae88, 0.7);
+    g.lineStyle(1, 0xc99a63, 0.7);
     g.strokeRect(-0.5, -0.5, w + 1, h + 1);
 
     // 四个区域的色带。**用 REGION_BANDS 而不是手写数字** ——

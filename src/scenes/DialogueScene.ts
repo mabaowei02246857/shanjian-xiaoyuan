@@ -6,6 +6,7 @@ import { buyBait, buybackFromNpc, flags, relation, repairWaterwheel, time } from
 import { lineOf } from '../data/lines';
 import { BAIT_BUY_QTY, NPC_SERVICES, BUYBACK_MULTIPLIER, todayBuybackCrop } from '../data/services';
 import { requireNpc } from '../data/npcs';
+import { makeNpcTextures } from './art';
 import { addText, applyModalScale } from './renderScale';
 
 /**
@@ -23,9 +24,13 @@ import { addText, applyModalScale } from './renderScale';
  */
 
 const PANEL = { x: 110, y: 352, w: 740, h: 216 };
-const COLOR_PANEL = 0x1a2417;
-const COLOR_ROW = 0x22301f;
-const COLOR_STROKE = 0x4a6347;
+// 星露谷式暖棕木：深棕底、中棕行、浅木描边、深木外框
+const COLOR_PANEL = 0x3a2716;
+const COLOR_ROW = 0x4a2f18;
+const COLOR_STROKE = 0xc99a63;
+const COLOR_FRAME = 0x6b4426;
+// 右侧方形头像框尺寸与位置（相对面板左上角）
+const AVATAR = { dx: PANEL.w - 128, dy: 22, size: 104 };
 
 /**
  * 一次交谈累积的互动量。
@@ -57,10 +62,14 @@ export class DialogueScene extends Phaser.Scene {
     mask.setInteractive();
     mask.on('pointerdown', () => this.close());
 
-    const panel = this.add
-      .rectangle(PANEL.x, PANEL.y, PANEL.w, PANEL.h, COLOR_PANEL, 0.98)
+    // 双层木框：外深棕粗边 + 内深棕面板（星露谷对话框的木质感）
+    this.add
+      .rectangle(PANEL.x - 6, PANEL.y - 6, PANEL.w + 12, PANEL.h + 12, COLOR_FRAME, 1)
       .setOrigin(0, 0);
-    panel.setStrokeStyle(1, COLOR_STROKE, 0.9);
+    this.add
+      .rectangle(PANEL.x, PANEL.y, PANEL.w, PANEL.h, COLOR_PANEL, 0.98)
+      .setOrigin(0, 0)
+      .setStrokeStyle(2, COLOR_STROKE, 0.9);
 
     // 记录一次互动。返回值直接给出前后阶段与是否升阶 ——
     // 界面不必自己保存上一次的阶段再做比对
@@ -68,6 +77,8 @@ export class DialogueScene extends Phaser.Scene {
     const result = relation.gain(this.npcId, TALK_GAIN);
     const npc = requireNpc(this.npcId);
 
+    makeNpcTextures(this);
+    this.createAvatar();
     this.createHeader(npc.name, npc.role, result.stageName);
     this.createBody(lineOf(this.npcId, result.to));
     this.createFooter();
@@ -100,29 +111,63 @@ export class DialogueScene extends Phaser.Scene {
     });
   }
 
-  /** 名字 + 定位 + 阶段。阶段是玩家唯一能看到的关系刻度 */
+  /** 右侧方形木框头像：裁切 NPC 上半身（头+肩），名字落在头像左上的小木牌卷轴 */
+  private createAvatar(): void {
+    const ax = PANEL.x + AVATAR.dx;
+    const ay = PANEL.y + AVATAR.dy;
+    const s = AVATAR.size;
+
+    // 木框外深棕、内浅木底
+    this.add.rectangle(ax, ay, s, s, COLOR_FRAME, 1).setOrigin(0, 0);
+    this.add
+      .rectangle(ax + 5, ay + 5, s - 10, s - 10, 0xe8d0a8, 1)
+      .setOrigin(0, 0)
+      .setStrokeStyle(1, COLOR_STROKE, 0.8);
+
+    const key = `sjy-npc-${this.npcId}`;
+    if (this.textures.exists(key)) {
+      const src = this.textures.get(key).getSourceImage();
+      const cropH = Math.round(src.height * 0.62);
+      const img = this.add
+        .image(ax + s / 2, ay + s / 2 + 4, key)
+        .setCrop(0, 0, src.width, cropH)
+        .setOrigin(0.5, 0.5);
+      const scale = (s - 16) / src.width;
+      img.setScale(scale, scale);
+    }
+  }
+
+  /** 职业 + 阶段（左上）；名字落在头像上方的木牌卷轴上。阶段是玩家唯一能看到的关系刻度 */
   private createHeader(name: string, role: string, stageName: string): void {
-    addText(this, PANEL.x + 24, PANEL.y + 18, name, {
+    // 名字卷轴：头像正上方的浅木小牌，深棕字居中（星露谷式名牌）
+    const ax = PANEL.x + AVATAR.dx;
+    const ay = PANEL.y + AVATAR.dy;
+    this.add
+      .rectangle(ax, ay - 26, AVATAR.size, 22, 0xe8d0a8, 1)
+      .setOrigin(0, 0)
+      .setStrokeStyle(1, COLOR_FRAME, 1);
+    addText(this, ax + AVATAR.size / 2, ay - 15, name, {
       fontFamily: FONT_FAMILY,
-      fontSize: '20px',
-      color: '#e8f5e9',
+      fontSize: '17px',
+      color: '#3a2716',
+    }).setOrigin(0.5, 0.5);
+
+    addText(this, PANEL.x + 24, PANEL.y + 18, role, {
+      fontFamily: FONT_FAMILY,
+      fontSize: '13px',
+      color: '#f0e2c8',
     });
 
-    addText(this, PANEL.x + 84, PANEL.y + 24, role, {
-      fontFamily: FONT_FAMILY,
-      fontSize: '12px',
-      color: '#9ccc9c',
-    });
-
-    // 阶段标签靠右，用金色区分于一般信息
-    addText(this, PANEL.x + PANEL.w - 24, PANEL.y + 22, stageName, {
+    // 阶段标签在职业下方，用金色区分于一般信息
+    addText(this, PANEL.x + 24, PANEL.y + 40, stageName, {
       fontFamily: FONT_FAMILY,
       fontSize: '14px',
       color: '#ffd54f',
-    }).setOrigin(1, 0);
+    });
 
+    // 分隔线收窄到头像左侧，不压到头像
     this.add
-      .rectangle(PANEL.x + 24, PANEL.y + 54, PANEL.w - 48, 1, COLOR_STROKE, 0.5)
+      .rectangle(PANEL.x + 24, PANEL.y + 62, AVATAR.dx - 56, 1, COLOR_STROKE, 0.5)
       .setOrigin(0, 0.5);
   }
 
@@ -132,13 +177,13 @@ export class DialogueScene extends Phaser.Scene {
     const y = PANEL.y + 76;
 
     // 左侧竖线：给台词一个「引述」的视觉边界
-    this.add.rectangle(x - 12, y + 6, 3, 66, COLOR_STROKE, 0.8).setOrigin(0, 0);
+    this.add.rectangle(x - 12, y + 6, 3, 72, COLOR_STROKE, 0.8).setOrigin(0, 0);
 
     addText(this, x, y, line, {
       fontFamily: FONT_FAMILY,
       fontSize: '16px',
-      color: '#e8f5e9',
-      wordWrap: { width: PANEL.w - 96 },
+      color: '#f0e2c8',
+      wordWrap: { width: AVATAR.dx - 72 },
       lineSpacing: 8,
     });
   }
@@ -184,7 +229,7 @@ export class DialogueScene extends Phaser.Scene {
       addText(this, x + w / 2, y, label, {
         fontFamily: FONT_FAMILY,
         fontSize: '12px',
-        color: done ? '#a5d6a7' : '#dfeedd',
+        color: done ? '#c8e6a0' : '#f0e2c8',
       }).setOrigin(0.5, 0.5);
     });
 
@@ -231,7 +276,7 @@ export class DialogueScene extends Phaser.Scene {
     addText(this, cx, cy, '聊到这儿（Esc）', {
       fontFamily: FONT_FAMILY,
       fontSize: '13px',
-      color: '#dfeedd',
+      color: '#f0e2c8',
     }).setOrigin(0.5, 0.5);
   }
 

@@ -934,13 +934,17 @@ export class FarmScene extends Phaser.Scene {
   private createYardFixtures(): void {
     const g = this.add.graphics().setDepth(DEPTH_SCENERY);
 
-    // 门垫：自家屋门前（DOOR_YARD 那一格）
+    // 门垫：自家屋门前（DOOR_YARD 那一格），暖棕木垫 + 浅石边，避免亮黄贴纸感
     const padX = DOOR_YARD.x * TILE;
     const padY = DOOR_YARD.y * TILE;
-    g.fillStyle(0x7a5a38, 0.9);
+    g.fillStyle(0x8a6a45, 0.9);
     g.fillRect(padX, padY, TILE, TILE);
-    g.fillStyle(0xc9a54a, 0.85);
-    g.fillRect(padX + 5, padY + 5, TILE - 10, TILE - 10);
+    g.fillStyle(0xb58a5e, 0.9);
+    g.fillRect(padX + 4, padY + 4, TILE - 8, TILE - 8);
+    // 垫面纵向木纹
+    g.fillStyle(0x9a744c, 0.7);
+    g.fillRect(padX + 12, padY + 4, 2, TILE - 8);
+    g.fillRect(padX + 22, padY + 4, 2, TILE - 8);
     addText(this, padX + TILE + 10, padY - 6, '家', {
       fontFamily: FONT_FAMILY,
       fontSize: '12px',
@@ -952,6 +956,34 @@ export class FarmScene extends Phaser.Scene {
 
     // 村口通道：院子西南角，小路通向院底（与 DOORS 的传送点对应）
     this.makeSign(4, 17, '村口 · 去村里', 'down');
+
+    // ---- 屋旁灌木与门前石板（星露谷式生活化点缀，纯装饰无碰撞）----
+    const houseCx = ORIGIN_X + GRID_W / 2;
+    const houseBaseY = GRID_ORIGIN_Y + 22;
+
+    // 两丛圆灌木：暗底铺大形、中层叠压、亮顶受光，方块堆出圆簇
+    const bush = (cx: number, cy: number, s: number): void => {
+      g.fillStyle(0x2e6b2a);
+      g.fillRect(cx - 14 * s, cy - 10 * s, 28 * s, 12 * s);
+      g.fillRect(cx - 9 * s, cy - 16 * s, 18 * s, 8 * s);
+      g.fillStyle(0x4f9a38);
+      g.fillRect(cx - 11 * s, cy - 12 * s, 22 * s, 9 * s);
+      g.fillStyle(0x86c956, 0.9);
+      g.fillRect(cx - 6 * s, cy - 16 * s, 9 * s, 4 * s);
+    };
+    bush(houseCx - 62, houseBaseY + 6, 1);
+    bush(houseCx + 62, houseBaseY + 6, 0.9);
+
+    // 门前石板小径：从门垫往下错位铺三块浅灰石板
+    const stoneY = padY + TILE;
+    for (let i = 0; i < 3; i += 1) {
+      const sy = stoneY + i * TILE;
+      const off = i % 2 === 0 ? -6 : 4;
+      g.fillStyle(0x9a9084, 0.85);
+      g.fillRect(houseCx - 12 + off, sy + 8, 24, 16);
+      g.fillStyle(0x7e766c, 0.6);
+      g.fillRect(houseCx - 12 + off, sy + 8, 24, 3);
+    }
   }
 
   /**
@@ -2583,6 +2615,14 @@ export class FarmScene extends Phaser.Scene {
     // 比例（2026-11-02 反馈「人相对树/屋偏大」）：绕脚底锚点整体等比缩小，
     // 脚底位置、碰撞格、相机跟随都不变，只是视觉上收小一圈
     this.player.setScale(0.85);
+
+    // 脚下柔和投影：贴地半透明椭圆，随容器移动/缩放，落在所有部件之下
+    const shadow = this.add.graphics();
+    shadow.fillStyle(0x1f3318, 0.3);
+    shadow.fillEllipse(0, 3, 24, 6);
+    shadow.setDepth(0);
+    this.player.add(shadow);
+
     this.buildParts('down');
   }
 

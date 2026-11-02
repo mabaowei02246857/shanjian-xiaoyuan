@@ -616,62 +616,87 @@ export function makeSceneryTextures(scene: Phaser.Scene): { tree: string; house:
 }
 
 function drawTree(g: Phaser.GameObjects.Graphics): void {
-  // 树干（木色板两阶：暗边 + 中色）
+  // 树根柔和投影：贴地的半透明深绿椭圆，让树落地而不是悬浮（星露谷感）
+  g.fillStyle(0x1f3318, 0.32);
+  g.fillEllipse(36, 91, 48, 9);
+
+  // 树干（木色板两阶：暗边 + 中色 + 右侧亮边）
   g.fillStyle(ENV.woodDark);
-  g.fillRect(33, 60, 7, 34);
+  g.fillRect(33, 58, 7, 34);
   g.fillStyle(ENV.wood);
-  g.fillRect(33, 60, 2, 34);
+  g.fillRect(33, 58, 3, 34);
+  g.fillStyle(ENV.woodLight);
+  g.fillRect(38, 58, 2, 34);
 
   // 树冠：方块堆叠的饱满云团，暗/中/亮三阶，边缘呈像素台阶（不用圆弧）。
-  // 底层最深铺大形，中层叠压，亮部只点顶部受光小块。
+  // 底层最深铺大形轮廓，中层叠压出体积，亮部在顶部与左侧受光面点簇。
   g.fillStyle(ENV.canopyDark);
-  g.fillRect(8, 40, 56, 18); // 主体横块
-  g.fillRect(14, 30, 44, 12); // 上层收窄
-  g.fillRect(6, 46, 6, 8); // 左凸
-  g.fillRect(60, 46, 6, 8); // 右凸
+  g.fillRect(7, 38, 58, 22); // 主体横块
+  g.fillRect(13, 28, 46, 14); // 上层收窄
+  g.fillRect(5, 44, 7, 10); // 左凸
+  g.fillRect(60, 44, 7, 10); // 右凸
+  g.fillRect(20, 22, 32, 8); // 顶峰
 
   g.fillStyle(ENV.canopy);
-  g.fillRect(12, 36, 48, 14);
-  g.fillRect(18, 26, 36, 12);
+  g.fillRect(11, 34, 50, 18);
+  g.fillRect(17, 26, 38, 12);
+  g.fillRect(13, 46, 8, 8);
+  g.fillRect(51, 46, 8, 8);
 
   g.fillStyle(ENV.canopyLight);
-  g.fillRect(24, 20, 18, 8); // 顶部受光
-  g.fillRect(38, 28, 12, 7);
+  g.fillRect(22, 24, 18, 7); // 顶部受光
+  g.fillRect(39, 27, 12, 6);
+  g.fillRect(15, 36, 8, 5); // 左侧亮簇
+  g.fillRect(48, 37, 7, 5);
 }
 
 function drawHouse(g: Phaser.GameObjects.Graphics): void {
-  // 墙
-  g.fillStyle(0xd9c9a3);
+  // 木板墙：暖木底 + 水平板条深缝（星露谷木屋质感）
+  g.fillStyle(0xc99a63);
   g.fillRect(16, 46, 80, 46);
-  g.fillStyle(0xc3b189);
-  g.fillRect(16, 46, 80, 5);
+  // 水平板缝（每 8px 一条暗线）
+  g.fillStyle(0xa87a48, 0.8);
+  for (let y = 54; y < 92; y += 8) g.fillRect(16, y, 80, 1);
+  // 墙顶受光板
+  g.fillStyle(0xd8b078);
+  g.fillRect(16, 46, 80, 4);
 
-  // 台阶式山墙屋顶（逐层收窄横条，不用三角）
-  g.fillStyle(0x7a4a33);
+  // 红瓦台阶式屋顶（逐层收窄横条，不用三角），明暗两色交替出瓦垄
+  g.fillStyle(0x96452e);
   g.fillRect(6, 47, 100, 6); // 挑檐
-  g.fillStyle(0x8d5a3e);
+  g.fillStyle(0xb0563a);
   g.fillRect(14, 41, 84, 6);
-  g.fillStyle(0x7a4a33);
+  g.fillStyle(0x96452e);
   g.fillRect(22, 35, 68, 6);
-  g.fillStyle(0x8d5a3e);
+  g.fillStyle(0xb0563a);
   g.fillRect(30, 29, 52, 6);
-  g.fillStyle(0x5d3726);
+  g.fillStyle(0x7a3524);
   g.fillRect(40, 23, 32, 6); // 屋脊
 
-  // 烟囱（方块）
-  g.fillStyle(0x8a6a55);
+  // 烟囱（砖红方块）
+  g.fillStyle(0xa8563e);
   g.fillRect(78, 20, 12, 20);
-  g.fillStyle(0x6f5442);
+  g.fillStyle(0x86422e);
   g.fillRect(78, 20, 12, 4);
+  g.fillRect(78, 28, 12, 2);
 
-  // 门（位置不动，去圆角）
+  // 门（深木框 + 暖门板）
   g.fillStyle(0x5b3d26);
   g.fillRect(48, 62, 18, 30);
-  g.fillStyle(0x7d5738);
+  g.fillStyle(0x8a5a36);
   g.fillRect(50, 64, 14, 26);
+  // 门板竖缝
+  g.fillStyle(0x6f4528);
+  g.fillRect(56, 64, 2, 26);
   // 门把
   g.fillStyle(0xd8b871);
   g.fillRect(58, 77, 3, 3);
+
+  // 门前两级台阶（浅木），让门「落地」
+  g.fillStyle(0xa87a48);
+  g.fillRect(46, 92, 22, 3);
+  g.fillStyle(0xc09358);
+  g.fillRect(44, 95, 26, 3);
 
   // 两扇窗：暖黄，去圆角，保留窗棂
   for (const wx of [26, 74]) {
@@ -900,31 +925,40 @@ export function makeGrassTexture(scene: Phaser.Scene): string {
   const g = offscreen(scene);
   const size = 64;
 
-  // 底色：柔和的中绿，比作物绿浅、比土壤黄冷，形成「草地」的观感
-  g.fillStyle(0x4a6b38);
+  // 底色：鲜亮中绿（星露谷草地），比作物绿浅、比土壤冷，一眼是草地
+  g.fillStyle(0x579a38);
   g.fillRect(0, 0, size, size);
 
-  // 草叶斑点：深浅两种绿的小短线，模拟草的质感
+  // 草叶斑点：暗簇短线 + 亮草尖竖点 + 横向短高光，三层叠出短草簇质感
   let seed = 20260921;
   const rnd = () => {
     seed = (seed * 1664525 + 1013904223) % 4294967296;
     return seed / 4294967296;
   };
 
-  for (let i = 0; i < 40; i += 1) {
+  // 暗簇：贴地的深绿短叶，成小丛
+  for (let i = 0; i < 34; i += 1) {
     const x = rnd() * size;
     const y = rnd() * size;
-    const light = rnd() > 0.5;
-    g.fillStyle(light ? 0x5d8048 : 0x3e5c2f, 0.7);
-    // 小草叶：一条 2px 高的短线，方向随机一点
+    g.fillStyle(0x3f7d2e, 0.75);
     g.fillRect(x, y, 2, 3 + rnd() * 2);
+    g.fillRect(x + 2, y + 1, 2, 2);
   }
 
-  // 横向短划线：像素风地面纹理，打破纯斑点感
-  for (let i = 0; i < 14; i += 1) {
+  // 亮草尖：受光的浅绿竖点，零散拔高
+  for (let i = 0; i < 26; i += 1) {
     const x = rnd() * size;
     const y = rnd() * size;
-    g.fillStyle(0x5d8048, 0.55);
+    g.fillStyle(0x93d267, 0.8);
+    g.fillRect(x, y, 1, 3);
+    g.fillRect(x, y - 1, 3, 1);
+  }
+
+  // 横向短高光：像素风地面纹理，打破纯斑点感
+  for (let i = 0; i < 12; i += 1) {
+    const x = rnd() * size;
+    const y = rnd() * size;
+    g.fillStyle(0x7cc45a, 0.5);
     g.fillRect(x, y, 4, 1);
   }
 
@@ -1399,11 +1433,13 @@ export function makeHouseVariant(
   if (scene.textures.exists(key)) return key;
 
   const g = offscreen(scene);
-  // 墙
+  // 木板墙：暖木底 + 水平板缝
   g.fillStyle(wall);
   g.fillRect(16, 46, 80, 46);
-  g.fillStyle(0xb5a37e);
-  g.fillRect(16, 46, 80, 5);
+  g.fillStyle(0x8a6a45, 0.6);
+  for (let y = 54; y < 92; y += 8) g.fillRect(16, y, 80, 1);
+  g.fillStyle(0xd8b078, 0.7);
+  g.fillRect(16, 46, 80, 4);
   // 台阶式山墙屋顶（逐层收窄的横条，不用三角）
   g.fillStyle(roofDark);
   g.fillRect(6, 47, 100, 6); // 挑檐
@@ -1422,6 +1458,11 @@ export function makeHouseVariant(
   g.fillRect(50, 64, 14, 26);
   g.fillStyle(0xd8b871);
   g.fillRect(58, 77, 3, 3); // 门把
+  // 门前两级浅木台阶
+  g.fillStyle(0xa87a48);
+  g.fillRect(46, 92, 22, 3);
+  g.fillStyle(0xc09358);
+  g.fillRect(44, 95, 26, 3);
   // 一扇窗（去圆角）
   g.fillStyle(0x5b3d26);
   g.fillRect(24, 54, 18, 16);
