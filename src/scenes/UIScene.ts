@@ -562,7 +562,7 @@ export class UIScene extends Phaser.Scene {
       addText(this, VIEW_WIDTH - 96, 16, '', {
         fontFamily: FONT_FAMILY,
         fontSize: '12px',
-        color: '#cfe3c6',
+        color: '#f0e2c8',
       }).setOrigin(1, 0),
       'right',
     );
@@ -726,7 +726,7 @@ export class UIScene extends Phaser.Scene {
         addText(this, cx, SLOT_CENTER_Y() + 2 * k, '', {
           fontFamily: FONT_FAMILY,
           fontSize: `${labelSize}px`,
-          color: '#dfeedd',
+          color: '#f0e2c8',
           align: 'center',
         }).setOrigin(0.5, 0.5),
         () => slotCenterX(i),
@@ -843,7 +843,7 @@ export class UIScene extends Phaser.Scene {
     panel.add(addText(this, px + 12, py + 6, '制造 · 用杂物里捡到的材料', {
       fontFamily: FONT_FAMILY,
       fontSize: '11px',
-      color: '#9ccc9c',
+      color: '#e8d0a8',
     }));
     this.closeButtonOwner = 'craft';
     this.addCloseX(panel, px + pw - 14, py + 12, () => this.toggleCraftPanel(false));
@@ -858,13 +858,13 @@ export class UIScene extends Phaser.Scene {
       panel.add(addText(this, px + 12, ry + 17, recipe.desc, {
         fontFamily: FONT_FAMILY,
         fontSize: '10px',
-        color: '#8fae88',
+        color: '#c99a63',
       }));
 
       const cost = addText(this, px + 12, ry + 32, '', {
         fontFamily: FONT_FAMILY,
         fontSize: '11px',
-        color: '#cfe3cd',
+        color: '#f0e2c8',
       });
       panel.add(cost);
 
@@ -880,7 +880,7 @@ export class UIScene extends Phaser.Scene {
       const buttonLabel = addText(this, bx, by, '制造', {
         fontFamily: FONT_FAMILY,
         fontSize: '12px',
-        color: '#dfeedd',
+        color: '#f0e2c8',
       }).setOrigin(0.5, 0.5);
       panel.add(buttonLabel);
 
@@ -980,7 +980,7 @@ export class UIScene extends Phaser.Scene {
           addText(this, px + 132, y, row.what, {
             fontFamily: FONT_FAMILY,
             fontSize: '11px',
-            color: '#dfeedd',
+            color: '#f0e2c8',
           }),
         );
         y += lineH;
@@ -1037,7 +1037,7 @@ export class UIScene extends Phaser.Scene {
       const t = addText(this, px + 16, infoY + i * 14, '', {
         fontFamily: FONT_FAMILY,
         fontSize: '11px',
-        color: '#cfe3cd',
+        color: '#f0e2c8',
       });
       panel.add(t);
       this.menuInfoTexts.push(t);
@@ -1103,7 +1103,7 @@ export class UIScene extends Phaser.Scene {
       const label = addText(this, cx, cy, row.label, {
         fontFamily: FONT_FAMILY,
         fontSize: '12px',
-        color: '#dfeedd',
+        color: '#f0e2c8',
       }).setOrigin(0.5, 0.5);
       panel.add(label);
       if (row.label.startsWith('流速')) this.menuSpeedLabel = label;
@@ -1169,7 +1169,7 @@ export class UIScene extends Phaser.Scene {
         addText(this, cx, y, `${opt} 分钟 / 游戏日${on ? '  ✓' : ''}`, {
           fontFamily: FONT_FAMILY,
           fontSize: '12px',
-          color: on ? '#ffe9a8' : '#cfe3cd',
+          color: on ? '#ffe9a8' : '#f0e2c8',
         }).setOrigin(0.5, 0.5),
       );
     });
@@ -1243,7 +1243,7 @@ export class UIScene extends Phaser.Scene {
       addText(this, px + w / 2, py + h - 30, '＋ 创建新时空', {
         fontFamily: FONT_FAMILY,
         fontSize: '12px',
-        color: '#dfeedd',
+        color: '#f0e2c8',
       }).setOrigin(0.5, 0.5),
     );
 
@@ -1519,7 +1519,7 @@ export class UIScene extends Phaser.Scene {
       const usable = check.ok && !done;
       row.button.setFillStyle(usable ? SLOT_BG : SLOT_BG_EMPTY, usable ? 1 : 0.6);
       row.buttonLabel.setText(done ? '已完成' : '制造');
-      row.buttonLabel.setColor(usable ? '#dfeedd' : '#6f7f6c');
+      row.buttonLabel.setColor(usable ? '#f0e2c8' : '#8a7a63');
     }
   }
 
@@ -1560,7 +1560,7 @@ export class UIScene extends Phaser.Scene {
     panel.add(addText(this, px + 12, py + 5, '音量', {
       fontFamily: FONT_FAMILY,
       fontSize: '11px',
-      color: '#9ccc9c',
+      color: '#e8d0a8',
     }));
     this.closeButtonOwner = 'volume';
     this.addCloseX(panel, px + pw - 14, py + 12, () => this.toggleVolumePanel(false));
@@ -1570,7 +1570,7 @@ export class UIScene extends Phaser.Scene {
       panel.add(addText(this, px + 14, y - 7, CHANNEL_LABELS[ch], {
         fontFamily: FONT_FAMILY,
         fontSize: '12px',
-        color: '#dfeedd',
+        color: '#f0e2c8',
       }));
 
       const mkBtn = (bx: number, label: string, delta: number) => {
@@ -1589,7 +1589,7 @@ export class UIScene extends Phaser.Scene {
         panel.add(addText(this, bx, y, label, {
           fontFamily: FONT_FAMILY,
           fontSize: '13px',
-          color: '#dfeedd',
+          color: '#f0e2c8',
         }).setOrigin(0.5, 0.5));
       };
 
@@ -1693,7 +1693,7 @@ export class UIScene extends Phaser.Scene {
     this.regionText = addText(this, w, -16, '', {
       fontFamily: FONT_FAMILY,
       fontSize: '10px',
-      color: '#cfe3c6',
+      color: '#f0e2c8',
     }).setOrigin(1, 0);
     box.add(this.regionText);
 
@@ -1800,7 +1800,7 @@ export class UIScene extends Phaser.Scene {
       addText(this, centerX(), SLOT_CENTER_Y(), label, {
         fontFamily: FONT_FAMILY,
         fontSize: '13px',
-        color: '#dfeedd',
+        color: '#f0e2c8',
       }).setOrigin(0.5, 0.5),
       centerX,
     );
