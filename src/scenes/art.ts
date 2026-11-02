@@ -1008,19 +1008,19 @@ export function makeWeedTextures(scene: Phaser.Scene): string[] {
       const tipX = baseX + b.lean;
       const tipY = gy - b.h;
 
-      // 草茎（两段折线，看起来是弯的而不是根根直棍）
-      g.lineStyle(2, 0x7a8a3a, 0.92);
+      // 草茎（两段折线，看起来是弯的而不是根根直棍）—— 转鲜绿，不发黄枯
+      g.lineStyle(2, 0x579a38, 0.95);
       g.beginPath();
       g.moveTo(baseX, gy);
       g.lineTo(baseX + b.lean * 0.4, gy - b.h * 0.55);
       g.lineTo(tipX, tipY);
       g.strokePath();
 
-      // 叶尖的草穗 / 小花（方块小粒）
-      g.fillStyle(b.flower ? 0xc9c07a : 0x9a8a4a, 0.9);
+      // 叶尖：开花的是淡黄小野花，不开花的是亮绿草尖（不再是枯黄穗）
+      g.fillStyle(b.flower ? 0xe8dc9a : 0x86c956, 0.9);
       g.fillRect(tipX - 2, tipY - 3, 5, 3);
       if (b.flower) {
-        g.fillStyle(0xe8dc9a, 0.85);
+        g.fillStyle(0xfff3c4, 0.9);
         g.fillRect(tipX - 1, tipY - 5, 3, 2);
       }
     }

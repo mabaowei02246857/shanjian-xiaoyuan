@@ -2488,14 +2488,14 @@ export class FarmScene extends Phaser.Scene {
           continue;
 
         const roll = rnd();
-        if (roll < 0.6) {
+        if (roll < 0.46) {
           const key = weedKeys[Math.floor(rnd() * weedKeys.length)];
           this.add
             .image(x, y, key)
             .setScale(0.85 + rnd() * 0.35)
             .setFlipX(rnd() < 0.5)
             .setDepth(DEPTH_CROP + 1);
-        } else if (roll < 0.82) {
+        } else if (roll < 0.78) {
           this.add.image(x, y, rockKey).setScale(0.72).setDepth(DEPTH_CROP + 1);
         } else {
           this.add.image(x, y, branchKey).setScale(0.72).setDepth(DEPTH_CROP + 1);
