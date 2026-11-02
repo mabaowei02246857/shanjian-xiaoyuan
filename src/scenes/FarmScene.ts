@@ -399,6 +399,7 @@ export class FarmScene extends Phaser.Scene {
     this.createRoom();
     this.createVillage();
     this.createRiver();
+    this.createBoundaryMasks();
     this.createEastAreas();
     this.createFacilities();
     this.createGrid();
@@ -816,6 +817,26 @@ export class FarmScene extends Phaser.Scene {
       .setDepth(DEPTH_SCENERY - 1);
     // 草地随节气轻微染黄（tint 乘法，夏绿→秋黄），与节气色温同向
     grass.setTint(TREE_TINTS[time.currentSeasonIndex]);
+  }
+
+  /**
+   * 边界遮罩：相机下沿外探 `HUD_BOTTOM_H` 给脚下让位，会把本区底边界以外的
+   * 相邻区顶部（屋内北墙/门垫/出门提示、村顶、河岸）漏进当前屏。这里在每区
+   * 底边界向下铺一条与本区底色一致的不透明带，盖住外探可见的那一段；带落在
+   * 区外，不遮挡区内任何内容。
+   */
+  private createBoundaryMasks(): void {
+    const g = this.add.graphics().setDepth(DEPTH_SCENERY);
+    const MASK_H = 80; // 外探 48px，留足缓冲覆盖各 zoom
+    // yard → room：草色盖住屋内北墙、门垫与「出门→院子」
+    g.fillStyle(0x4a6b38, 1);
+    g.fillRect(0, regionTop('yard') + REGION_HEIGHT, WORLD_WIDTH, MASK_H);
+    // room → village：木地板色向下延续，盖住村顶
+    g.fillStyle(0x8a6a45, 1);
+    g.fillRect(0, regionTop('room') + REGION_HEIGHT, WORLD_WIDTH, MASK_H);
+    // village → river：草色盖住河草岸
+    g.fillStyle(0x4a6b38, 1);
+    g.fillRect(0, regionTop('village') + REGION_HEIGHT, WORLD_WIDTH, MASK_H);
   }
 
   /**
@@ -3497,19 +3518,18 @@ export class FarmScene extends Phaser.Scene {
    * 表现为「人已经到村里了，画面却还停在院子」。
    */
   /**
-   * 把相机严格锁在当前区域内（纵向不越界）。
+   * 把相机锁在当前区域；下沿外探 `HUD_BOTTOM_H` 给脚下让位（2026-10-08）。
    *
-   * 早期把 bounds 下沿外探 `HUD_BOTTOM_H`，想给脚下让出空间；但区外不是空白，
-   * 而是相邻区的墙、地板、门垫 —— 外探会把隔壁区域漏进当前屏
-   * （站在院子却在底部看见屋内门垫和「出门→院子」）。因此纵向封死在本区高度，
-   * 相邻区绝不入画；角色走到区底仍在可视内，脚边被底部 HUD 轻挡可接受。
+   * 「一屏一区」区域高 640 = 视口高，不扩 bounds 时相机纵向滚不动，底部 HUD
+   * 会永久遮住区域最下一条内容；外探这一段后，玩家下行相机跟着下，被遮的变成
+   * 区外。区外的相邻内容由各区域自己的「边界遮罩条」盖住，不会漏进当前屏。
    */
   private syncCameraRegion(): void {
     this.cameras.main.setBounds(
       0,
       regionTop(this.regionId),
       WORLD_WIDTH,
-      REGION_HEIGHT,
+      REGION_HEIGHT + HUD_BOTTOM_H,
     );
     this.snapCamera();
   }
