@@ -142,6 +142,8 @@ const BITE_DELAY_RANGE = 1200;
 const DEPTH_SCENERY = -1;
 // A 方案屏幕固定远景层：在草皮（DEPTH_SCENERY-1）之上、场景装饰之下
 const DEPTH_BACKDROP = -1.5;
+// 草地暖色叠加层：压在草皮之上、远景远山之下，入秋后透出金黄而不遮作物/土壤
+const DEPTH_GROUND_OVERLAY = -1.75;
 const DEPTH_SOIL = 0;
 const DEPTH_GRAIN = 1;
 const DEPTH_CROP = 2;
@@ -170,6 +172,24 @@ const TREE_TINTS = [
   0xe8a83e, // 秋分
 ];
 
+/**
+ * 草地基底的暖色叠加层（颜色 + 透明度）。
+ *
+ * 草皮纹理底色是中绿，tint 为乘法叠加：绿通道被压不下去，秋分仍偏橄榄绿，
+ * 出不来金黄田野。因此在草皮之上另叠一层半透明暖金矩形，夏初透明度为 0，
+ * 入秋后逐档加浓，秋分达到可见的金黄。叠加层在土壤/作物深度之下，不会盖住地块与庄稼。
+ */
+const GROUND_OVERLAY: ReadonlyArray<{ color: number; alpha: number }> = [
+  { color: 0xffffff, alpha: 0 },    // 芒种
+  { color: 0xffffff, alpha: 0 },    // 夏至
+  { color: 0xffffff, alpha: 0 },    // 小暑
+  { color: 0xd8c97a, alpha: 0.05 }, // 大暑：微微转暖
+  { color: 0xcab457, alpha: 0.12 }, // 立秋：黄绿
+  { color: 0xd9a63f, alpha: 0.20 }, // 处暑：金绿
+  { color: 0xe0a13a, alpha: 0.28 }, // 白露：暖金
+  { color: 0xe8982c, alpha: 0.36 }, // 秋分：金黄
+];
+
 /** 换季颜色过渡时长（ms）。太短感觉不到「换季」，太长则玩家点下一天时被动画拖住 */
 const SEASON_TRANSITION_MS = 900;
 
@@ -195,6 +215,8 @@ export class FarmScene extends Phaser.Scene {
   private weedSprites: Phaser.GameObjects.Image[] = [];
   /** 草地基底平铺图：换季时需要重新套季节 tint（原先只在开局染一次，跨季不变色） */
   private groundGrass?: Phaser.GameObjects.TileSprite;
+  /** 草地基底暖色叠加层：入秋后透出金黄（见 GROUND_OVERLAY），深度在土壤/作物之下 */
+  private groundOverlay?: Phaser.GameObjects.Rectangle;
 
   /**
    * 角色根节点（2026-10-04 起是 Container，不再是单张 Image）。
@@ -811,6 +833,14 @@ export class FarmScene extends Phaser.Scene {
     this.groundGrass = grass;
     // 草地随节气轻微染黄（tint 乘法，夏绿→秋黄），与节气色温同向
     grass.setTint(TREE_TINTS[time.currentSeasonIndex]);
+
+    // 暖色叠加层：压在草皮之上、土壤/作物之下，入秋后透出金黄（见 GROUND_OVERLAY）
+    const overlay = this.add
+      .rectangle(WORLD_WIDTH / 2, WORLD_HEIGHT / 2, WORLD_WIDTH, WORLD_HEIGHT, 0xffffff, 0)
+      .setOrigin(0.5, 0.5)
+      .setDepth(DEPTH_GROUND_OVERLAY);
+    this.groundOverlay = overlay;
+    this.applyGroundOverlay();
   }
 
   /**
@@ -2195,6 +2225,7 @@ export class FarmScene extends Phaser.Scene {
     this.applyTreeTint();
     this.applyWeedTint();
     this.applyGroundTint();
+    this.applyGroundOverlay();
   }
 
   /** 树的染色跟着节气走（见 TREE_TINTS 的说明） */
@@ -2213,6 +2244,25 @@ export class FarmScene extends Phaser.Scene {
   /** 草地基底跟着节气重染（开局与换季都调），避免跨季后基底停留在旧节气色 */
   private applyGroundTint(): void {
     this.groundGrass?.setTint(TREE_TINTS[time.currentSeasonIndex]);
+  }
+
+  /** 草地基底暖色叠加层归位到当前节气（开局/读档直接切，不做过渡） */
+  private applyGroundOverlay(): void {
+    const o = GROUND_OVERLAY[time.currentSeasonIndex];
+    this.groundOverlay?.setFillStyle(o.color, o.alpha);
+  }
+
+  /** 换季过渡中按 mix 插值叠加层的颜色与透明度，与 sky/土壤色走同一 tween 节奏 */
+  private refreshGroundOverlayMix(): void {
+    const overlay = this.groundOverlay;
+    if (!overlay) return;
+    const from = GROUND_OVERLAY[this.colorFrom];
+    const to = GROUND_OVERLAY[this.colorTo];
+    const t = this.colorMix;
+    const settled = t >= 1 || this.colorFrom === this.colorTo;
+    const color = settled ? to.color : this.lerpColor(from.color, to.color, t);
+    const alpha = settled ? to.alpha : from.alpha + (to.alpha - from.alpha) * t;
+    overlay.setFillStyle(color, alpha);
   }
 
   /**
@@ -2454,6 +2504,7 @@ export class FarmScene extends Phaser.Scene {
     this.applyTreeTint();
     this.applyWeedTint();
     this.applyGroundTint();
+    this.applyGroundOverlay();
     this.refreshAllPlots();
     this.syncPickedWithFacility();
     this.renderFacilityState();
@@ -3175,6 +3226,7 @@ export class FarmScene extends Phaser.Scene {
       onUpdate: () => {
         this.colorMix = driver.t;
         this.cameras.main.setBackgroundColor(this.mixedColors().sky);
+        this.refreshGroundOverlayMix();
         this.refreshAllPlots();
       },
     });
