@@ -973,19 +973,19 @@ export function makeGrassTexture(scene: Phaser.Scene): string {
   };
 
   // 暗簇：贴地的深绿短叶，成小丛
-  for (let i = 0; i < 34; i += 1) {
+  for (let i = 0; i < 38; i += 1) {
     const x = rnd() * size;
     const y = rnd() * size;
-    g.fillStyle(0x3f7d2e, 0.75);
+    g.fillStyle(0x356b26, 0.85);
     g.fillRect(x, y, 2, 3 + rnd() * 2);
     g.fillRect(x + 2, y + 1, 2, 2);
   }
 
   // 亮草尖：受光的浅绿竖点，零散拔高
-  for (let i = 0; i < 26; i += 1) {
+  for (let i = 0; i < 30; i += 1) {
     const x = rnd() * size;
     const y = rnd() * size;
-    g.fillStyle(0x93d267, 0.8);
+    g.fillStyle(0x9ede6f, 0.85);
     g.fillRect(x, y, 1, 3);
     g.fillRect(x, y - 1, 3, 1);
   }

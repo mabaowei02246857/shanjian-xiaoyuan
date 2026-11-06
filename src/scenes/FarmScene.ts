@@ -193,6 +193,8 @@ export class FarmScene extends Phaser.Scene {
   private debrisSprites = new Map<string, Phaser.GameObjects.Image[]>();
   /** 杂草株精灵扁平表：换季时跟草地基底套同一层季节 tint（石块/枯枝不进） */
   private weedSprites: Phaser.GameObjects.Image[] = [];
+  /** 草地基底平铺图：换季时需要重新套季节 tint（原先只在开局染一次，跨季不变色） */
+  private groundGrass?: Phaser.GameObjects.TileSprite;
 
   /**
    * 角色根节点（2026-10-04 起是 Container，不再是单张 Image）。
@@ -806,6 +808,7 @@ export class FarmScene extends Phaser.Scene {
     const grass = this.add
       .tileSprite(WORLD_WIDTH / 2, WORLD_HEIGHT / 2, WORLD_WIDTH, WORLD_HEIGHT, grassKey)
       .setDepth(DEPTH_SCENERY - 1);
+    this.groundGrass = grass;
     // 草地随节气轻微染黄（tint 乘法，夏绿→秋黄），与节气色温同向
     grass.setTint(TREE_TINTS[time.currentSeasonIndex]);
   }
@@ -2191,6 +2194,7 @@ export class FarmScene extends Phaser.Scene {
 
     this.applyTreeTint();
     this.applyWeedTint();
+    this.applyGroundTint();
   }
 
   /** 树的染色跟着节气走（见 TREE_TINTS 的说明） */
@@ -2204,6 +2208,11 @@ export class FarmScene extends Phaser.Scene {
     for (const weed of this.weedSprites) {
       if (weed && weed.active) weed.setTint(tint);
     }
+  }
+
+  /** 草地基底跟着节气重染（开局与换季都调），避免跨季后基底停留在旧节气色 */
+  private applyGroundTint(): void {
+    this.groundGrass?.setTint(TREE_TINTS[time.currentSeasonIndex]);
   }
 
   /**
@@ -2444,6 +2453,7 @@ export class FarmScene extends Phaser.Scene {
     this.cameras.main.setBackgroundColor(SEASONS[time.currentSeasonIndex].colors.sky);
     this.applyTreeTint();
     this.applyWeedTint();
+    this.applyGroundTint();
     this.refreshAllPlots();
     this.syncPickedWithFacility();
     this.renderFacilityState();
@@ -3152,6 +3162,7 @@ export class FarmScene extends Phaser.Scene {
     // 而它色相变化本就比大面积的背景慢，直接切换看不出来
     this.applyTreeTint();
     this.applyWeedTint();
+    this.applyGroundTint();
 
     // tween 一个哑对象而不是场景实例：Phaser 对任意数字属性都能插值，
     // 但让 tween 直接改写 this 上的字段属于隐式耦合，哑对象一眼能看懂归属
