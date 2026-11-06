@@ -241,18 +241,18 @@ const KEY_PART = (facing: string, part: string): string => `sjy-part-${facing}-$
 function drawPartLeg(g: Phaser.GameObjects.Graphics, side: 'left' | 'right'): void {
   const x = side === 'left' ? 9 : 17;
   g.fillStyle(PALETTE.pants);
-  g.fillRect(x, 30, 7, 9);
+  g.fillRect(x, 31, 7, 10);
   g.fillStyle(PALETTE.boot);
-  g.fillRect(x - 1, 37, 7, 5);
+  g.fillRect(x - 1, 41, 7, 3);
 }
 
 /** 画一条手臂（袖 + 方块手） */
 function drawPartArm(g: Phaser.GameObjects.Graphics, side: 'left' | 'right'): void {
   const x = side === 'left' ? 4 : 22;
   g.fillStyle(PALETTE.shirtDark);
-  g.fillRect(x, 22, 6, 11);
+  g.fillRect(x, 21, 6, 12);
   g.fillStyle(PALETTE.skin);
-  g.fillRect(x + 2, 32, 4, 4);
+  g.fillRect(x + 2, 33, 4, 4);
 }
 
 /**
@@ -291,22 +291,22 @@ export function makeFarmerParts(scene: Phaser.Scene): FarmerParts {
         upper: mk('upper', 16, 34, 16, 34, 3, (g) => {
           drawHat(g, 16, 0);
           if (back) {
-            // 后脑勺：方块头发
+            // 后脑勺：方块头发（略收窄，避免头身同宽）
             g.fillStyle(PALETTE.hair);
-            g.fillRect(8, 8, 16, 14);
+            g.fillRect(9, 8, 14, 13);
           } else {
-            // 方脸 + 两个方块眼睛
+            // 方脸 + 两个方块眼睛（头略收窄、上移，躯干拉长，改善头身比）
             g.fillStyle(PALETTE.skin);
-            g.fillRect(8, 8, 16, 14);
+            g.fillRect(9, 8, 14, 13);
             g.fillStyle(PALETTE.outline);
             g.fillRect(12, 13, 2, 2);
             g.fillRect(18, 13, 2, 2);
           }
           g.fillStyle(PALETTE.shirt);
-          g.fillRect(8, 21, 16, 13);
+          g.fillRect(8, 20, 16, 15);
           if (!back) {
             g.fillStyle(PALETTE.shirtDark);
-            g.fillRect(15, 23, 2, 10);
+            g.fillRect(15, 22, 2, 11);
           }
         }),
         // 远侧手臂先画（会被躯干压住），后侧腿同理
@@ -320,27 +320,27 @@ export function makeFarmerParts(scene: Phaser.Scene): FarmerParts {
     return {
       upper: mk('upper', 16, 34, 16, 34, 3, (g) => {
         drawHat(g, 17, 1);
-        // 方侧脸 + 一只方块眼
+        // 方侧脸 + 一只方块眼（头略收短，躯干拉长）
         g.fillStyle(PALETTE.skin);
-        g.fillRect(10, 8, 14, 14);
+        g.fillRect(10, 8, 14, 13);
         g.fillStyle(PALETTE.outline);
         g.fillRect(20, 13, 2, 2);
         g.fillStyle(PALETTE.shirt);
-        g.fillRect(10, 21, 13, 13);
+        g.fillRect(10, 20, 13, 15);
       }),
       armL: mk('armL', 12, 23, 12, 23, 0, (g) => {
         // 侧身时只有一条手臂明显，另一条藏在身体里
         g.fillStyle(PALETTE.shirtDark);
-        g.fillRect(8, 22, 5, 10);
+        g.fillRect(8, 21, 5, 12);
       }),
       legL: mk('legL', 14, 32, 14, 32, 1, (g) => drawPartLeg(g, 'left')),
       legR: mk('legR', 18, 32, 18, 32, 2, (g) => drawPartLeg(g, 'right')),
       armR: mk('armR', 20, 23, 20, 23, 4, (g) => {
         // 前臂：略微前伸，是侧面视角的手臂 + 方块手
         g.fillStyle(PALETTE.shirtDark);
-        g.fillRect(19, 23, 6, 10);
+        g.fillRect(19, 22, 6, 12);
         g.fillStyle(PALETTE.skin);
-        g.fillRect(21, 32, 4, 4);
+        g.fillRect(21, 33, 4, 4);
       }),
     };
   };
@@ -616,54 +616,82 @@ export function makeSceneryTextures(scene: Phaser.Scene): { tree: string; house:
 }
 
 function drawTree(g: Phaser.GameObjects.Graphics): void {
-  // 树根柔和投影：贴地的半透明深绿椭圆，让树落地而不是悬浮（星露谷感）
-  g.fillStyle(0x1f3318, 0.32);
-  g.fillEllipse(36, 91, 48, 9);
+  // 落地投影：两层椭圆，外淡内实，让树冠与主干「压」在草地上而不是悬浮（星露谷感）
+  g.fillStyle(0x1f3318, 0.20);
+  g.fillEllipse(36, 92, 54, 10);
+  g.fillStyle(0x1f3318, 0.30);
+  g.fillEllipse(36, 91, 38, 7);
 
-  // 树干（木色板两阶：暗边 + 中色 + 右侧亮边）
+  // 主干：三木色阶 + 两条木纹竖线，根脚略外扩包住地面
   g.fillStyle(ENV.woodDark);
-  g.fillRect(33, 58, 7, 34);
+  g.fillRect(32, 56, 9, 36);
+  g.fillRect(30, 88, 13, 4); // 根脚外扩
   g.fillStyle(ENV.wood);
-  g.fillRect(33, 58, 3, 34);
+  g.fillRect(32, 56, 4, 36);
   g.fillStyle(ENV.woodLight);
-  g.fillRect(38, 58, 2, 34);
+  g.fillRect(38, 56, 3, 36);
+  g.fillStyle(0x5a3a1c, 0.9); // 木纹
+  g.fillRect(35, 58, 1, 30);
+  g.fillRect(39, 60, 1, 26);
+  // 左上小分叉，托住左侧叶团，树干不再是一根光棍
+  g.fillStyle(ENV.woodDark);
+  g.fillRect(28, 50, 6, 5);
 
-  // 树冠：方块堆叠的饱满云团，暗/中/亮三阶，边缘呈像素台阶（不用圆弧）。
-  // 底层最深铺大形轮廓，中层叠压出体积，亮部在顶部与左侧受光面点簇。
+  // 树冠最深轮廓：多个错落叶团打底，边缘错出台阶（仍是像素，不用圆弧）
   g.fillStyle(ENV.canopyDark);
-  g.fillRect(7, 38, 58, 22); // 主体横块
-  g.fillRect(13, 28, 46, 14); // 上层收窄
-  g.fillRect(5, 44, 7, 10); // 左凸
-  g.fillRect(60, 44, 7, 10); // 右凸
-  g.fillRect(20, 22, 32, 8); // 顶峰
+  g.fillRect(6, 40, 60, 20);
+  g.fillRect(12, 30, 48, 14);
+  g.fillRect(19, 23, 34, 9);
+  g.fillRect(4, 46, 8, 10);
+  g.fillRect(60, 46, 8, 10);
+  g.fillRect(11, 50, 10, 8);
+  g.fillRect(53, 50, 10, 8);
 
+  // 中绿主体叠压出体积
   g.fillStyle(ENV.canopy);
-  g.fillRect(11, 34, 50, 18);
-  g.fillRect(17, 26, 38, 12);
-  g.fillRect(13, 46, 8, 8);
-  g.fillRect(51, 46, 8, 8);
+  g.fillRect(10, 36, 52, 18);
+  g.fillRect(16, 28, 40, 12);
+  g.fillRect(22, 25, 28, 7);
+  g.fillRect(9, 44, 9, 9);
+  g.fillRect(54, 44, 9, 9);
 
+  // 受光：顶部与左前亮簇，碎成几小团而不是一整块亮
   g.fillStyle(ENV.canopyLight);
-  g.fillRect(22, 24, 18, 7); // 顶部受光
-  g.fillRect(39, 27, 12, 6);
-  g.fillRect(15, 36, 8, 5); // 左侧亮簇
-  g.fillRect(48, 37, 7, 5);
+  g.fillRect(23, 25, 16, 6);
+  g.fillRect(40, 28, 11, 5);
+  g.fillRect(15, 34, 8, 5);
+  g.fillRect(50, 36, 7, 5);
+
+  // 右下与叶隙暗部，压出团块深浅
+  g.fillStyle(ENV.canopyDark, 0.85);
+  g.fillRect(46, 46, 12, 8);
+  g.fillRect(20, 48, 10, 6);
 }
 
 function drawHouse(g: Phaser.GameObjects.Graphics): void {
-  // 木板墙：暖木底 + 水平板条深缝（星露谷木屋质感）
+  // 木板墙：暖木底 + 水平板缝 + 竖向板条，左受光、右墙角压暗，做出墙的体积
   g.fillStyle(0xc99a63);
   g.fillRect(16, 46, 80, 46);
+  // 左受光板
+  g.fillStyle(0xd8b078);
+  g.fillRect(16, 46, 80, 4);
+  g.fillStyle(0xd2a268, 0.6);
+  g.fillRect(16, 46, 6, 46);
+  // 右墙角暗边
+  g.fillStyle(0xa87a48, 0.7);
+  g.fillRect(90, 46, 6, 46);
   // 水平板缝（每 8px 一条暗线）
   g.fillStyle(0xa87a48, 0.8);
   for (let y = 54; y < 92; y += 8) g.fillRect(16, y, 80, 1);
-  // 墙顶受光板
-  g.fillStyle(0xd8b078);
-  g.fillRect(16, 46, 80, 4);
+  // 竖向板条（隔 13px 一条，弱化在水平缝之上）
+  g.fillStyle(0xb8895a, 0.55);
+  for (let x = 29; x < 92; x += 13) g.fillRect(x, 46, 1, 46);
 
-  // 红瓦台阶式屋顶（逐层收窄横条，不用三角），明暗两色交替出瓦垄
+  // 红瓦台阶式屋顶（逐层收窄横条，不用三角），明暗交替出瓦垄，檐口下压一道阴影
   g.fillStyle(0x96452e);
   g.fillRect(6, 47, 100, 6); // 挑檐
+  g.fillStyle(0x6e2f20, 0.85);
+  g.fillRect(6, 51, 100, 2); // 檐口投影
   g.fillStyle(0xb0563a);
   g.fillRect(14, 41, 84, 6);
   g.fillStyle(0x96452e);
@@ -672,25 +700,31 @@ function drawHouse(g: Phaser.GameObjects.Graphics): void {
   g.fillRect(30, 29, 52, 6);
   g.fillStyle(0x7a3524);
   g.fillRect(40, 23, 32, 6); // 屋脊
+  // 瓦垄：每条瓦带上点几处暗缝，像一片片瓦而不是纯色横条
+  g.fillStyle(0x7a3524, 0.7);
+  for (const [rx, rw] of [[14, 84], [22, 68], [30, 52]] as const) {
+    for (let x = rx + 6; x < rx + rw - 4; x += 14) g.fillRect(x, 41, 1, 6);
+  }
 
-  // 烟囱（砖红方块）
+  // 烟囱（砖红方块 + 两道砖缝）
   g.fillStyle(0xa8563e);
   g.fillRect(78, 20, 12, 20);
   g.fillStyle(0x86422e);
   g.fillRect(78, 20, 12, 4);
   g.fillRect(78, 28, 12, 2);
+  g.fillRect(78, 34, 12, 2);
 
-  // 门（深木框 + 暖门板）
+  // 门（深木框 + 暖门板 + 竖缝 + 门环 + 门槛）
   g.fillStyle(0x5b3d26);
   g.fillRect(48, 62, 18, 30);
   g.fillStyle(0x8a5a36);
   g.fillRect(50, 64, 14, 26);
-  // 门板竖缝
   g.fillStyle(0x6f4528);
-  g.fillRect(56, 64, 2, 26);
-  // 门把
+  g.fillRect(56, 64, 2, 26); // 门板竖缝
   g.fillStyle(0xd8b871);
-  g.fillRect(58, 77, 3, 3);
+  g.fillRect(58, 77, 3, 3); // 门把
+  g.fillStyle(0x6e4a2c);
+  g.fillRect(47, 90, 20, 3); // 门槛
 
   // 门前两级台阶（浅木），让门「落地」
   g.fillStyle(0xa87a48);
@@ -698,19 +732,21 @@ function drawHouse(g: Phaser.GameObjects.Graphics): void {
   g.fillStyle(0xc09358);
   g.fillRect(44, 95, 26, 3);
 
-  // 两扇窗：暖黄，去圆角，保留窗棂
+  // 两扇窗：深框 + 暖玻璃（左上高光）+ 窗棂
   for (const wx of [26, 74]) {
     g.fillStyle(0x5b3d26);
     g.fillRect(wx - 2, 54, 18, 16);
     g.fillStyle(0xf0d78a);
     g.fillRect(wx, 56, 14, 12);
+    g.fillStyle(0xfff0c0, 0.9);
+    g.fillRect(wx + 1, 57, 5, 3); // 玻璃左上受光
     // 窗棂
     g.fillStyle(0x8a6a45);
     g.fillRect(wx + 6, 56, 2, 12);
     g.fillRect(wx, 61, 14, 2);
   }
 
-  // 墙脚接触阴影：房屋压在草地上的一小片暗部，让屋子「落地」而不是悬浮
+  // 墙脚接触阴影：加宽的一片暗部，让屋子「落地」而不是悬浮
   g.fillStyle(0x2f3a24, 0.35);
   g.fillRect(12, 92, 88, 4);
 }
@@ -1008,8 +1044,12 @@ export function makeWeedTextures(scene: Phaser.Scene): string[] {
       const tipX = baseX + b.lean;
       const tipY = gy - b.h;
 
-      // 草茎（两段折线，看起来是弯的而不是根根直棍）—— 转鲜绿，不发黄枯
-      g.lineStyle(2, 0x579a38, 0.95);
+      // 根部落地投影：把杂草从绿底里托出来，轮廓不再糊成一片
+      g.fillStyle(0x2b1d10, 0.28);
+      g.fillEllipse(baseX, gy + 1, 11, 3);
+
+      // 草茎（两段折线，看起来是弯的而不是根根直棍）—— 压深一档，与基底中绿拉开明度
+      g.lineStyle(2, 0x3f7d2e, 0.95);
       g.beginPath();
       g.moveTo(baseX, gy);
       g.lineTo(baseX + b.lean * 0.4, gy - b.h * 0.55);
@@ -1104,15 +1144,16 @@ export function makeRockTexture(scene: Phaser.Scene): string {
   const cx = TILE / 2;
   const cy = TILE - 8;
 
-  // 方块堆叠石头：暗底垫底 + 主体方块 + 顶台阶 + 高光
-  g.fillStyle(0x585858);
-  g.fillRect(cx - 9, cy + 2, 18, 9);
+  // 圆润石块：阴影垫 + 主体圆角石 + 顶侧高光，避免“灰色方块”感
+  g.fillStyle(0x4a4a4a, 0.5);
+  g.fillEllipse(cx, cy + 3, 20, 7);
   g.fillStyle(0x6e6e6e);
-  g.fillRect(cx - 8, cy - 4, 16, 10);
-  g.fillRect(cx - 5, cy - 7, 10, 3);
+  g.fillRoundedRect(cx - 9, cy - 5, 18, 11, 4);
+  g.fillStyle(0x7d7d7d);
+  g.fillRoundedRect(cx - 6, cy - 7, 11, 6, 3);
   // 高光
-  g.fillStyle(0x8f8f8f, 0.6);
-  g.fillRect(cx - 6, cy - 3, 5, 3);
+  g.fillStyle(0x9a9a9a, 0.7);
+  g.fillRoundedRect(cx - 5, cy - 5, 5, 3, 2);
 
   g.generateTexture(KEY_ROCK, TILE, TILE);
   scene.textures.get(KEY_ROCK).setFilter(Phaser.Textures.FilterMode.NEAREST);

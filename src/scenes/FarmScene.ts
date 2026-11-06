@@ -18,6 +18,7 @@ import { advanceOneDay, facility, farm, hotbar, inventory, startupBoot, saveNow,
 import { FACILITIES, type Facility } from '../data/facilities';
 import { HUD_BOTTOM_H } from './bottomBarLayout';
 import { CROP_BY_ID } from '../data/crops';
+import { NPCS } from '../data/npcs';
 import { BAIT_ID, FISH_ID, ITEM_BY_ID } from '../data/items';
 import { FISHING_TOOL, TOOLS_BY_ID, type ToolId } from '../data/tools';
 import {
@@ -108,8 +109,8 @@ const ORIGIN_X = FARM_ORIGIN_X;
  */
 const MOVE_SPEED = 170;
 
-/** 切换地图的过渡总时长（淡出 + 淡入）。需求 10 的「小小停顿」 */
-const TRANSITION_MS = 380;
+/** 切换地图黑场总时长（淡入 + 黑场停顿 + 淡入），星露谷式从容节奏 */
+const TRANSITION_MS = 560;
 
 /** 走多远算「一步」（世界像素）。TILE=32 时约一格一步，脚步声跟着路程响 */
 const STEP_DISTANCE = 30;
@@ -147,7 +148,9 @@ const DEPTH_CROP = 2;
 const DEPTH_CURSOR = 5;
 const DEPTH_NPC = 8;
 /** 林子里可砍的树的显示缩放（2026-10-08 所见即所得）。1.15 会挡住角色，0.92 刚好 */
-const TREE_SCALE = 0.92;
+// 林地可砍树：比原 0.92 放大以符合真实比例，但不过度——1.15+ 树冠会盖住
+// 两格、玩家站树后看不见自己，故取 1.18 兼顾放大与可见性。
+const TREE_SCALE = 1.18;
 
 const DEPTH_PLAYER = 10;
 
@@ -164,7 +167,7 @@ const TREE_TINTS = [
   0xf2e08e, // 立秋
   0xf0d478, // 处暑
   0xeecb70, // 白露
-  0xefc257, // 秋分
+  0xe8a83e, // 秋分
 ];
 
 /** 换季颜色过渡时长（ms）。太短感觉不到「换季」，太长则玩家点下一天时被动画拖住 */
@@ -188,6 +191,8 @@ export class FarmScene extends Phaser.Scene {
   /** 杂物精灵（杂草/石块），key = "col,row" */
   /** 每格杂物对应的精灵（一格可能叠了多株草，所以是数组） */
   private debrisSprites = new Map<string, Phaser.GameObjects.Image[]>();
+  /** 杂草株精灵扁平表：换季时跟草地基底套同一层季节 tint（石块/枯枝不进） */
+  private weedSprites: Phaser.GameObjects.Image[] = [];
 
   /**
    * 角色根节点（2026-10-04 起是 Container，不再是单张 Image）。
@@ -223,6 +228,14 @@ export class FarmScene extends Phaser.Scene {
   private readonly npcAt = new Map<string, string>();
   /** 左侧那棵树：换季时会染黄，所以需要留引用 */
   private sceneryTree!: Phaser.GameObjects.Image;
+
+  /**
+   * 走到树冠「后方」时变半透明的静态树（果园果树 + 左侧主树）。
+   * 星露谷式遮挡：玩家绕到树背后（画面上方、被树冠罩住）时树叶变淡，
+   * 让人从叶隙里露出来；走回树前恢复全实。只收静态装饰树，
+   * 林里可砍树由 renderFacilityState 统一复位 alpha，不纳入。
+   */
+  private occluders: Array<{ img: Phaser.GameObjects.Image; hidden: boolean }> = [];
 
   /** 六处设施木牌上的文字（今日剩余次数随使用与换日变化） */
   private facilityLabels: Array<{ id: string; text: Phaser.GameObjects.Text }> = [];
@@ -347,6 +360,11 @@ export class FarmScene extends Phaser.Scene {
   private colorTo = 0;
   /** 过渡进度，1 表示已完成（初始就是这个值：开局不做过渡，直接落到当前节气色） */
   private colorMix = 1;
+  /** 上一帧见过的季节/天，用于判断是否真的跨季节/跨日（首帧不弹过场） */
+  private prevSeason = -1;
+  private prevDay = -1;
+  /** 上次弹“已保存”toast 的游戏内时间戳，用于节流 */
+  private lastSaveToastAt = -99999;
 
   constructor() {
     super('FarmScene');
@@ -464,6 +482,18 @@ export class FarmScene extends Phaser.Scene {
       bus.on('time:changed', (p) => {
         // 进入新的一天：允许今晚再次触发强制回家
         this.nightRestSent = false;
+        // 过场字幕：首次创建时不弹（已有开局提示），之后按“是否跨季节”分级弹
+        if (this.prevSeason >= 0) {
+          if (p.seasonIndex !== this.prevSeason) {
+            const season = SEASONS[p.seasonIndex];
+            this.playOverlayBanner(season.name, season.proverb, true);
+          } else if (p.day !== this.prevDay) {
+            this.playOverlayBanner(`第 ${p.day} 天`, SEASONS[p.seasonIndex].name, false);
+            bus.emit('ui:message', { text: this.dailyTip(), kind: 'info' });
+          }
+        }
+        this.prevSeason = p.seasonIndex;
+        this.prevDay = p.day;
         if (p.seasonIndex !== this.colorTo) {
           this.transitionSeasonColors(p.seasonIndex);
         } else {
@@ -492,6 +522,24 @@ export class FarmScene extends Phaser.Scene {
       // 从 A 时空切到 B 时空时，内存里的世界还是 A 的画，不重绘就是「进度对不上画面」。
       bus.on('game:restarted', () => this.redrawWorld()),
       bus.on('slot:entered', () => this.redrawWorld()),
+      // 关系升阶：阶段制不显示点数，升阶时用一条消息让玩家“感觉到”关系变近了
+      bus.on('relation:stageChanged', (p) => {
+        if (p.to > p.from) {
+          const npcName = NPCS.find((n) => n.id === p.npcId)?.name ?? '邻居';
+          bus.emit('ui:message', {
+            text: `${npcName}对你更亲近了（${p.stageName}）`,
+            kind: 'success',
+          });
+        }
+      }),
+      // 自动存档提示：每次写盘都弹会刷屏，5 秒内只提示一次
+      bus.on('save:written', () => {
+        const now = this.time.now;
+        if (now - this.lastSaveToastAt > 5000) {
+          this.lastSaveToastAt = now;
+          bus.emit('ui:message', { text: '已保存', kind: 'info' });
+        }
+      }),
     );
 
     this.events.once(Phaser.Scenes.Events.SHUTDOWN, () => {
@@ -515,6 +563,8 @@ export class FarmScene extends Phaser.Scene {
     this.curtain.setPosition(this.player.x, this.player.y);
     // 黑夜遮罩同步：按当天进度调浓度，入夜自动送回屋内
     this.applyNightShade();
+    // 树遮挡透明：绕到树冠后方时树叶变淡（不依赖输入门控，站定也生效）
+    this.updateTreeOcclusion();
 
     /**
      * 人物动画放在**每帧最开头**（2026-10-04）。
@@ -945,13 +995,6 @@ export class FarmScene extends Phaser.Scene {
     g.fillStyle(0x9a744c, 0.7);
     g.fillRect(padX + 12, padY + 4, 2, TILE - 8);
     g.fillRect(padX + 22, padY + 4, 2, TILE - 8);
-    addText(this, padX + TILE + 10, padY - 6, '家', {
-      fontFamily: FONT_FAMILY,
-      fontSize: '12px',
-      color: '#5b3d26',
-    })
-      .setOrigin(0, 0)
-      .setDepth(DEPTH_SCENERY + 1);
     this.makeDoorHotspot(DOOR_YARD.x, DOOR_YARD.y);
 
     // 村口通道：院子西南角，小路通向院底（与 DOORS 的传送点对应）
@@ -1149,7 +1192,12 @@ export class FarmScene extends Phaser.Scene {
     for (const [tc, tr] of orchardTrees) {
       const x = (tc + 0.5) * TILE;
       const y = (tr + 1) * TILE;
-      this.add.image(x, y, keys.tree).setOrigin(0.5, 1).setScale(0.85).setDepth(DEPTH_SCENERY);
+      const img = this.add
+        .image(x, y, keys.tree)
+        .setOrigin(0.5, 1)
+        .setScale(1.28)
+        .setDepth(DEPTH_SCENERY);
+      this.occluders.push({ img, hidden: false });
     }
 
     // ---- 院子东：鸡舍与晒场 ----
@@ -1158,7 +1206,7 @@ export class FarmScene extends Phaser.Scene {
     this.add
       .image(coopX, coopY, makeHouseVariant(this, 'coop', 0xb08a5a, 0x8a6a42, 0xe8ddc4))
       .setOrigin(0.5, 1)
-      .setScale(0.62)
+      .setScale(0.93)
       .setDepth(DEPTH_SCENERY);
 
     // 鸡窝（2026-10-09）：蛋下在草编的椭圆窝里，与鸡舍 5 个产蛋点位对齐
@@ -1246,18 +1294,29 @@ export class FarmScene extends Phaser.Scene {
       g.lineBetween(gx, gy, gx, gy - 6);
       g.lineBetween(gx + 1, gy, gx + 3, gy - 5);
     }
-    // 枯树干：短棕桩
+    // 枯树干：短树桩（落地影 + 明暗桩身 + 木纹 + 年轮顶面，不再是一块纯色方柱）
     const stumpSpots: Array<[number, number]> = [
       [26, 45], [44, 51], [56, 44], [69, 52], [82, 47],
     ];
-    g.fillStyle(0x6b4a2e, 0.95);
     for (const [sc, sr] of stumpSpots) {
       const sx = (sc + 0.5) * TILE;
       const sy = (sr + 0.6) * TILE;
-      g.fillRect(sx - 3, sy - 8, 6, 10);
+      // 落地阴影：把桩从草地上「托」起来
+      g.fillStyle(0x2b1d10, 0.30);
+      g.fillRect(sx - 5, sy + 2, 10, 2);
+      // 桩身：左受光中棕 + 右暗边
       g.fillStyle(0x8a6240, 0.95);
-      g.fillRect(sx - 3, sy - 8, 6, 2);
+      g.fillRect(sx - 3, sy - 8, 4, 10);
       g.fillStyle(0x6b4a2e, 0.95);
+      g.fillRect(sx + 1, sy - 8, 2, 10);
+      // 木纹竖线
+      g.fillStyle(0x54381f, 0.9);
+      g.fillRect(sx - 1, sy - 7, 1, 8);
+      // 顶面年轮切面：浅棕平切 + 一道心纹
+      g.fillStyle(0xb98d5e, 0.95);
+      g.fillRect(sx - 3, sy - 8, 6, 2);
+      g.fillStyle(0x8a6240, 0.9);
+      g.fillRect(sx - 1, sy - 8, 2, 1);
     }
 
     // 林间**不立路牌**（2026-10-02）：它的用法就该和割草一样 ——
@@ -2118,22 +2177,33 @@ export class FarmScene extends Phaser.Scene {
     this.sceneryTree = this.add
       .image(58, bottom, keys.tree)
       .setOrigin(0.5, 1)
+      .setScale(1.5)
       .setDepth(DEPTH_SCENERY);
+    this.occluders.push({ img: this.sceneryTree, hidden: false });
     // 我的家：农田正上方居中（用户要求），略缩小以嵌进标题与农田之间的横带。
     // 锚点跟着**农田**而不是视口 —— 世界加宽后视口中心与农田中心不再重合，
     // 用视口中心的话房子会飘到农田左边去，门垫也就对不上了
     this.add
       .image(ORIGIN_X + GRID_W / 2, GRID_ORIGIN_Y + 22, keys.house)
       .setOrigin(0.5, 1)
-      .setScale(0.72)
+      .setScale(1.08)
       .setDepth(DEPTH_SCENERY);
 
     this.applyTreeTint();
+    this.applyWeedTint();
   }
 
   /** 树的染色跟着节气走（见 TREE_TINTS 的说明） */
   private applyTreeTint(): void {
     if (this.sceneryTree) this.sceneryTree.setTint(TREE_TINTS[time.currentSeasonIndex]);
+  }
+
+  /** 杂草跟草地基底套同一层季节 tint，避免秋黄地上长一丛鲜绿野草 */
+  private applyWeedTint(): void {
+    const tint = TREE_TINTS[time.currentSeasonIndex];
+    for (const weed of this.weedSprites) {
+      if (weed && weed.active) weed.setTint(tint);
+    }
   }
 
   /**
@@ -2272,6 +2342,10 @@ export class FarmScene extends Phaser.Scene {
       });
     }
     this.debrisSprites.delete(`${col},${row}`);
+    if (removed === 'weed') {
+      const gone = new Set(sprites);
+      this.weedSprites = this.weedSprites.filter((w) => !gone.has(w));
+    }
 
     // 飘字：+物资名
     const matName = material ? (ITEM_BY_ID.get(material.itemId)?.name ?? material.itemId) : '';
@@ -2369,6 +2443,7 @@ export class FarmScene extends Phaser.Scene {
     this.colorMix = 1;
     this.cameras.main.setBackgroundColor(SEASONS[time.currentSeasonIndex].colors.sky);
     this.applyTreeTint();
+    this.applyWeedTint();
     this.refreshAllPlots();
     this.syncPickedWithFacility();
     this.renderFacilityState();
@@ -2391,6 +2466,7 @@ export class FarmScene extends Phaser.Scene {
       for (const im of list) im.destroy();
     }
     this.debrisSprites.clear();
+    this.weedSprites = [];
     this.createDebris();
   }
 
@@ -2553,6 +2629,7 @@ export class FarmScene extends Phaser.Scene {
       );
     }
     this.debrisSprites.set(`${col},${row}`, group);
+    this.weedSprites.push(...group);
   }
 
   /**
@@ -2698,8 +2775,9 @@ export class FarmScene extends Phaser.Scene {
     setLeg('legL', 1);
     setLeg('legR', -1);
 
-    // 手臂：与腿反相。挥动时右臂接管，摆一个「抡下去」的弧线
-    const armSwing = walking ? -Math.sin(phase) * 0.16 : 0;
+    // 手臂：与**对侧**腿同相（左腿前摆时右臂前摆），避免同手同脚顺拐。
+    // legL=+sin、legR=-sin；故 armR=+sin 跟左腿、armL=-sin 跟右腿。
+    const armSwing = walking ? Math.sin(phase) * 0.16 : 0;
     this.partImgs.get('armL')?.setRotation(-armSwing);
     if (swinging) {
       // 挥砍：0 → −0.9 rad → 回位，用 sin 的一个完整周期表达「抡起-落下」
@@ -2875,6 +2953,7 @@ export class FarmScene extends Phaser.Scene {
       if (watered > 0) {
         bus.emit('ui:message', { text: `大号水壶一次浇了 ${watered} 块地`, kind: 'success' });
         this.floatText(col, row, `浇了 ${watered} 块`, '#8ecae6');
+        this.waterSplash(col, row);
       }
       saveNow();
       return;
@@ -2893,6 +2972,9 @@ export class FarmScene extends Phaser.Scene {
     if (result.ok && result.action === 'harvest') {
       this.floatText(col, row, '+1', '#ffd54f');
       this.harvestBurst(col, row);
+    }
+    if (result.ok && result.action === 'water') {
+      this.waterSplash(col, row);
     }
 
     // 工具闪现：操作时角色旁亮出对应的农具 ——
@@ -2989,6 +3071,31 @@ export class FarmScene extends Phaser.Scene {
   }
 
   /**
+   * 浇水水花：在格子处溅起几滴水蓝色小珠，向两侧散开并落下淡出。
+   * 与收获金色碎粒同构，只作氛围点缀。
+   */
+  private waterSplash(col: number, row: number): void {
+    const cx = this.cellX(col);
+    const cy = this.cellY(row) - TILE * 0.3;
+    for (let i = 0; i < 6; i += 1) {
+      const drop = this.add
+        .rectangle(cx, cy, 3, 5, 0x8ecae6)
+        .setDepth(DEPTH_CURSOR + 1);
+      const dx = (Math.random() - 0.5) * 40;
+      this.tweens.add({
+        targets: drop,
+        x: cx + dx,
+        y: cy + 14 + Math.random() * 10,
+        alpha: 0,
+        scale: 0.5,
+        duration: 420 + Math.random() * 160,
+        ease: 'Cubic.easeIn',
+        onComplete: () => drop.destroy(),
+      });
+    }
+  }
+
+  /**
    * 推进一日。
    *
    * 状态变更与提示文案都在 session.advanceOneDay 里（按钮也是调它），
@@ -3044,6 +3151,7 @@ export class FarmScene extends Phaser.Scene {
     // 树的染色直接切到新节气：tint 与底色走两条插值反而会显得不同步，
     // 而它色相变化本就比大面积的背景慢，直接切换看不出来
     this.applyTreeTint();
+    this.applyWeedTint();
 
     // tween 一个哑对象而不是场景实例：Phaser 对任意数字属性都能插值，
     // 但让 tween 直接改写 this 上的字段属于隐式耦合，哑对象一眼能看懂归属
@@ -3059,6 +3167,87 @@ export class FarmScene extends Phaser.Scene {
         this.refreshAllPlots();
       },
     });
+  }
+
+  /**
+   * 屏幕中央过场字幕：跨季节弹节气名+农谚（大），跨日弹“第 N 天”（小）。
+   * fixedToCamera：跟随相机固定在屏幕中央，不随角色移动；播完自毁。
+   */
+  private playOverlayBanner(big: string, small: string, isSeason: boolean): void {
+    const cx = this.cameras.main.centerX;
+    const cy = this.cameras.main.centerY - 40;
+    const title = this.add
+      .text(cx, cy, big, {
+        fontFamily: 'serif',
+        fontSize: isSeason ? '52px' : '30px',
+        color: '#fdf6e3',
+        fontStyle: 'bold',
+        stroke: '#2b2013',
+        strokeThickness: 6,
+      })
+      .setOrigin(0.5)
+      .setScrollFactor(0)
+      .setDepth(9000)
+      .setAlpha(0);
+    const sub = this.add
+      .text(cx, cy + (isSeason ? 52 : 34), small, {
+        fontFamily: 'serif',
+        fontSize: isSeason ? '22px' : '16px',
+        color: '#e9dcb8',
+        stroke: '#2b2013',
+        strokeThickness: 4,
+      })
+      .setOrigin(0.5)
+      .setScrollFactor(0)
+      .setDepth(9000)
+      .setAlpha(0);
+    const hold = isSeason ? 1800 : 900;
+    this.tweens.add({
+      targets: [title, sub],
+      alpha: 1,
+      duration: 500,
+      ease: 'Sine.easeOut',
+      onComplete: () => {
+        this.tweens.add({
+          targets: [title, sub],
+          alpha: 0,
+          delay: hold,
+          duration: 800,
+          ease: 'Sine.easeIn',
+          onComplete: () => {
+            title.destroy();
+            sub.destroy();
+          },
+        });
+      },
+    });
+  }
+
+  /**
+   * 每日一句小提示：按农场当前状态挑一条最该提醒的事，避免无意义的鸡汤。
+   * 优先级：该收获 > 该浇水 > 临近换季 > 中性问候。
+   */
+  private dailyTip(): string {
+    let hasMature = false;
+    let hasDryTilled = false;
+    for (let row = 0; row < farm.height; row += 1) {
+      for (let col = 0; col < farm.width; col += 1) {
+        const plot = farm.plotAt(col, row);
+        if (!plot.tilled) continue;
+        if (plot.cropId && plot.plantedDay !== null) {
+          const crop = CROP_BY_ID.get(plot.cropId);
+          if (crop && getStage(crop, plot.plantedDay, plot.wateredDays, time.currentDay) === 'mature') {
+            hasMature = true;
+          }
+        }
+        if (!plot.wateredDays.includes(time.currentDay)) hasDryTilled = true;
+      }
+    }
+    if (hasMature) return '有作物成熟了，快去收获吧';
+    if (hasDryTilled) return '记得给作物浇水，它们在等你';
+    const dayInSeason = ((time.currentDay - 1) % 5) + 1;
+    if (dayInSeason >= 5) return '明天就换季了，留意适播节气';
+    return '今天也是打理小院的好天气';
   }
 
   private refreshPlot(col: number, row: number): void {
@@ -3114,6 +3303,27 @@ export class FarmScene extends Phaser.Scene {
     sprite.setTexture(this.cropKeys[plot.cropId][stage]);
     sprite.setPosition(this.cellX(col), this.cellY(row));
     sprite.setAlpha(stage === 'wilted' ? 0.8 : 1);
+
+    // 成熟呼吸：成熟作物轻微上下缩放脉动，提示「可以收了」；
+    // 离开成熟阶段立即停掉并复位，避免作物被永久放大。
+    if (stage === 'mature') {
+      if (!sprite.getData('breatheOn')) {
+        sprite.setData('breatheOn', true);
+        this.tweens.add({
+          targets: sprite,
+          scaleX: 1.07,
+          scaleY: 1.1,
+          yoyo: true,
+          repeat: -1,
+          duration: 850,
+          ease: 'Sine.easeInOut',
+        });
+      }
+    } else if (sprite.getData('breatheOn')) {
+      sprite.setData('breatheOn', false);
+      this.tweens.killTweensOf(sprite);
+      sprite.setScale(1, 1);
+    }
   }
 
   /**
@@ -3146,7 +3356,10 @@ export class FarmScene extends Phaser.Scene {
       kind: this.isInsideRoom(door.to.x, door.to.y) ? 'enter' : 'leave',
     });
 
-    const half = TRANSITION_MS / 2;
+    // 星露谷式黑场节奏：淡入纯黑 → 黑场短暂停顿（落位藏在黑里）→ 再淡入。
+    // 比原来的「对半直切」更从容，也不会让玩家看到画面瞬间跳走。
+    const FADE_MS = Math.round(TRANSITION_MS * 0.4);
+    const HOLD_MS = TRANSITION_MS - FADE_MS * 2;
     const finish = () => {
       this.transitioning = false;
       this.curtainWatchdog?.remove();
@@ -3156,8 +3369,8 @@ export class FarmScene extends Phaser.Scene {
     this.tweens.add({
       targets: this.curtain,
       alpha: 1,
-      duration: half,
-      ease: 'Linear',
+      duration: FADE_MS,
+      ease: 'Sine.In',
       onComplete: () => {
         // 全黑之后才落位：这样玩家看不到「画面瞬间跳到别处」
         this.setTile(door.to.x, door.to.y, door.face);
@@ -3165,12 +3378,15 @@ export class FarmScene extends Phaser.Scene {
         // 不像操作反馈要留够读的时间（界面精简诉求）
         bus.emit('ui:message', { text: door.msg, kind: 'info', ttlMs: 1400 });
         saveNow();
-        this.tweens.add({
-          targets: this.curtain,
-          alpha: 0,
-          duration: half,
-          ease: 'Linear',
-          onComplete: finish,
+        // 黑场稍作停顿再揭开，模拟星露谷的过场呼吸感
+        this.time.delayedCall(HOLD_MS, () => {
+          this.tweens.add({
+            targets: this.curtain,
+            alpha: 0,
+            duration: FADE_MS,
+            ease: 'Sine.Out',
+            onComplete: finish,
+          });
         });
       },
     });
@@ -3316,6 +3532,33 @@ export class FarmScene extends Phaser.Scene {
    * 过渡黑幕。尺寸刻意做得远大于视口、并且每帧跟着角色跑 ——
    * 这样无论相机怎么滚动、坐标怎么换算，屏幕一定被盖满（不必推敲 zoom 的偏移）。
    */
+  /**
+   * 星露谷式树冠遮挡：玩家绕到树背后（脚底落在树冠竖直带内、水平贴近树干）时，
+   * 把树叶降到 0.45 透明度让人从叶隙露出；走回树前恢复全实。
+   * 只在「遮挡状态变化」时起一次短 tween，避免每帧重复补间。
+   */
+  private updateTreeOcclusion(): void {
+    const px = this.player.x;
+    const py = this.player.y;
+    for (const o of this.occluders) {
+      const img = o.img;
+      const h = img.displayHeight;
+      const w = img.displayWidth;
+      const behind =
+        py <= img.y - h * 0.3 &&
+        py >= img.y - h * 0.82 &&
+        Math.abs(px - img.x) <= w * 0.5;
+      if (behind === o.hidden) continue;
+      o.hidden = behind;
+      this.tweens.add({
+        targets: img,
+        alpha: behind ? 0.45 : 1,
+        duration: 220,
+        ease: 'Sine.Out',
+      });
+    }
+  }
+
   private createCurtain(): void {
     // 取一个一定盖得住任何窗口的尺寸（视口上限按 4096 设计像素估），
     // 每帧由 syncCurtain 把它挪到相机中心 —— 硬编码小尺寸在宽屏上会露边

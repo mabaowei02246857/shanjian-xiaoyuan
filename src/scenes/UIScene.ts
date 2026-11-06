@@ -613,8 +613,8 @@ export class UIScene extends Phaser.Scene {
       addText(this, VIEW_WIDTH / 2, MESSAGE_Y, '', {
         fontFamily: FONT_FAMILY,
         fontSize: '15px',
-        color: '#ffffff',
-        backgroundColor: '#0d140bcc',
+        color: '#fff6e0',
+        backgroundColor: '#3d2b1acc',
         padding: { x: 14, y: 7 },
       }).setOrigin(0.5, 0),
       'center',
@@ -635,7 +635,7 @@ export class UIScene extends Phaser.Scene {
         fontFamily: FONT_FAMILY,
         fontSize: '14px',
         color: '#fff8e1',
-        backgroundColor: '#1c2a16b0',
+        backgroundColor: '#3d2b1ab0',
         padding: { x: 12, y: 6 },
       }).setOrigin(0.5, 0),
       'center',
@@ -655,12 +655,26 @@ export class UIScene extends Phaser.Scene {
   /** 切时空 / 重开：清空本会话里程碑并回到初始指引 */
   private resetGuide(): void {
     this.guideMilestones.clear();
+    // 读到已有进度的存档（第 2 天起）：新手机早已完成，直接跳到终局指引，
+    // 否则老存档一进来还在教“切到锄头、选种子”，挡视野又出戏。
+    if (time.currentDay > 1) {
+      for (const m of ['leftHouse', 'tilled', 'planted', 'watered', 'harvested'] as Milestone[]) {
+        this.guideMilestones.add(m);
+      }
+    }
     this.renderGuide();
   }
 
   /** 由里程碑与终局判定重算常驻指引文案 */
   private renderGuide(): void {
     const festival = judgeFestival(inventory, relation, flags.waterwheel, NPCS.map((n) => n.id));
+    // 读档时序兜底：resetGuide 跑在 setDay 之前时 currentDay 还是 1，
+    // 等到日期加载进来（第 2 天起）再补置位新手段，避免老存档从头教学
+    if (time.currentDay > 1 && this.guideMilestones.size === 0) {
+      for (const m of ['leftHouse', 'tilled', 'planted', 'watered', 'harvested'] as Milestone[]) {
+        this.guideMilestones.add(m);
+      }
+    }
     const step = currentGuide(this.guideMilestones, festival);
     this.guideText.setText(step.text);
   }

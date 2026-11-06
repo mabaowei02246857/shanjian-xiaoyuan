@@ -51,6 +51,8 @@ export class ShopScene extends Phaser.Scene {
   create(): void {
     // 画布后备缓冲是设计尺寸的 RENDER_SCALE 倍，先把相机缩放回设计空间
     applyModalScale(this);
+    // 星露谷式面板浮现：短淡入，避免直接硬弹出
+    this.cameras.main.fadeIn(160, 0, 0, 0);
 
     // 遮罩：把底层画面压暗，同时吞掉落在面板之外的点击
     // 遮罩做宽：相机被 applyModalScale 整体右移过，只盖 0..960 会在宽屏上露出左边一条

@@ -26,6 +26,8 @@ export class FestivalScene extends Phaser.Scene {
 
   create(): void {
     applyModalScale(this);
+    // 星露谷式面板浮现：短淡入，避免直接硬弹出
+    this.cameras.main.fadeIn(160, 0, 0, 0);
 
     // 遮罩吞掉点击，结算时游戏应处于「读结局」状态
     // 遮罩做宽：相机被 applyModalScale 整体右移过，只盖 0..960 会在宽屏上露出左边一条

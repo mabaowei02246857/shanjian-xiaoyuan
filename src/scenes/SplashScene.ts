@@ -166,35 +166,35 @@ export class SplashScene extends Phaser.Scene {
 
   /** 中央木牌标题：淡入并轻轻上浮。 */
   private animateTitle(cx: number): void {
-    const boardW = Math.min(400, this.W * 0.62);
-    const boardH = 100;
+    const boardW = Math.min(560, this.W * 0.72);
+    const boardH = 148;
     const boardY = this.H * 0.46;
 
     const board = this.add.container(cx, boardY).setDepth(20).setAlpha(0);
     const g = this.add.graphics();
     // 外深棕框 + 内木底 + 板缝
     g.fillStyle(PALETTE.woodDark, 1);
-    g.fillRoundedRect(-boardW / 2 - 9, -boardH / 2 - 9, boardW + 18, boardH + 18, 12);
+    g.fillRoundedRect(-boardW / 2 - 11, -boardH / 2 - 11, boardW + 22, boardH + 22, 14);
     g.fillStyle(0xc99a63, 1);
-    g.fillRoundedRect(-boardW / 2, -boardH / 2, boardW, boardH, 10);
+    g.fillRoundedRect(-boardW / 2, -boardH / 2, boardW, boardH, 12);
     g.fillStyle(0xa87a4a, 1);
-    g.fillRect(-boardW / 2, -boardH / 6, boardW, 3);
-    g.fillRect(-boardW / 2, boardH / 6, boardW, 3);
+    g.fillRect(-boardW / 2, -boardH / 5, boardW, 3);
+    g.fillRect(-boardW / 2, boardH / 5, boardW, 3);
     board.add(g);
 
     const title = addText(this, 0, 0, '山间小院', {
       fontFamily: FONT_FAMILY,
-      fontSize: '40px',
+      fontSize: '68px',
       fontStyle: 'bold',
       color: '#3a2716',
       resolution: RENDER_SCALE,
-    }).setOrigin(0.5).setPosition(0, -14);
+    }).setOrigin(0.5).setPosition(0, -26);
     const sub = addText(this, 0, 0, '一方田舍 · 四季耕作', {
       fontFamily: FONT_FAMILY,
-      fontSize: '16px',
+      fontSize: '24px',
       color: '#4a3220',
       resolution: RENDER_SCALE,
-    }).setOrigin(0.5).setPosition(0, 28);
+    }).setOrigin(0.5).setPosition(0, 36);
     board.add([title, sub]);
 
     this.tweens.add({
@@ -211,10 +211,10 @@ export class SplashScene extends Phaser.Scene {
   private drawHint(cx: number): void {
     const hint = addText(this, cx, this.H * 0.955, '点击任意处开始', {
       fontFamily: FONT_FAMILY,
-      fontSize: '16px',
+      fontSize: '22px',
       color: '#f0e2c8',
       stroke: '#3a2716',
-      strokeThickness: 4,
+      strokeThickness: 5,
       resolution: RENDER_SCALE,
     }).setOrigin(0.5).setDepth(22).setAlpha(0.8);
     this.tweens.add({
@@ -232,7 +232,7 @@ export class SplashScene extends Phaser.Scene {
     if (this.leaving) return;
     this.leaving = true;
     this.input.removeAllListeners();
-    this.cameras.main.fadeOut(500, 0x3a2716, 1);
+    this.cameras.main.fadeOut(600, 0x000000, 1);
     this.cameras.main.once('camerafadeoutcomplete', () => {
       this.scene.start('FarmScene');
     });

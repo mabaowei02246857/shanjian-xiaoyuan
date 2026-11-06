@@ -1,7 +1,7 @@
 import type Phaser from 'phaser';
 
 import { RENDER_SCALE } from '../config';
-import { currentZoom, legacyOffsetX, viewportCenterX, viewportHeight } from '../layout';
+import { currentZoom, baseCanvasZoom, legacyOffsetX, viewportCenterX, viewportHeight } from '../layout';
 
 /**
  * 渲染分辨率与视口相关的场景侧辅助。
@@ -43,7 +43,12 @@ export function applyRenderScale(scene: Phaser.Scene): void {
  * 960 宽写就，用这个函数就不必逐个改 —— 也不会漏。
  */
 export function applyModalScale(scene: Phaser.Scene): void {
-  applyRenderScale(scene);
+  // 弹窗（商店/对话框/丰收宴/指标）属于固定 UI，必须用 baseCanvasZoom()，
+  // 不能用 currentZoom()（含用户滚轮缩放因子）——否则玩家滚轮放大世界时，
+  // 弹出的面板也跟着一起放大缩小，和 UIScene 顶栏/底栏的固定尺寸不一致。
+  const camera = scene.cameras.main;
+  camera.setZoom(baseCanvasZoom());
+  camera.centerOn(viewportCenterX(), viewportHeight() / 2);
 
   /**
    * ⚠️ 只能在 centerOn **之后**累加，不能直接 setScroll(legacyOffsetX(), 0)。
