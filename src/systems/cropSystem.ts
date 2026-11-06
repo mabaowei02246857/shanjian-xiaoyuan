@@ -78,7 +78,7 @@ export function getProgress(
 
 /** 播种时的节气是否为该作物的适播节气（对应附录 D 的 seasonFit 载荷） */
 export function isSeasonFit(crop: CropConfig, season: SeasonId): boolean {
-  return crop.sowSeason === season;
+  return crop.sowSeason === season || (crop.lateSeasons?.includes(season) ?? false);
 }
 
 /** 收获产量。当前为简化模型，品质与多产留待后续版本。 */

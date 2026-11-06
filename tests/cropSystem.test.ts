@@ -220,4 +220,14 @@ describe('isSeasonFit', () => {
     expect(isSeasonFit(cucumber, 'xiazhi')).toBe(true);
     expect(isSeasonFit(cucumber, 'mangzhong')).toBe(false);
   });
+
+  it('晚熟的白菜/萝卜在白露补种仍按适播满速，秋分不再适宜；其余作物不受影响', () => {
+    const cabbage = crop('C12');
+    const radish = crop('C11');
+    expect(isSeasonFit(cabbage, 'bailu')).toBe(true);
+    expect(isSeasonFit(radish, 'bailu')).toBe(true);
+    expect(isSeasonFit(cabbage, 'qiufen')).toBe(false);
+    expect(isSeasonFit(radish, 'qiufen')).toBe(false);
+    expect(isSeasonFit(crop('C01'), 'bailu')).toBe(false);
+  });
 });

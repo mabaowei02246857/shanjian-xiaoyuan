@@ -168,8 +168,11 @@ export class ShopScene extends Phaser.Scene {
     this.dynamic.removeAll(true);
 
     const season = time.currentSeason;
-    // 只卖当季适播作物的种子（对应任务 3.3：节气切换时货架内容变化）
-    const buyable = CROPS.filter((c) => c.sowSeason === season.id);
+    // 卖当季适播种子；晚熟作物（萝卜/白菜）在晚售节气白露仍照卖，供补种终局材料。
+    // 秋分不再挂卖：剩余天数不足以走完生长周期（见 crops.ts 的 lateSeasons 说明）。
+    const buyable = CROPS.filter(
+      (c) => c.sowSeason === season.id || (c.lateSeasons?.includes(season.id) ?? false),
+    );
     // 卖列 = 收成 + 制造物资。物资来自清理杂物（2026-10-01 起不再直接给钱），
     // 想换钱就拿到这儿卖 —— 与收成走同一条「卖 1 / 全卖」路径
     const sellable = [...inventory.produces(), ...inventory.materials()];

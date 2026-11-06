@@ -7,6 +7,12 @@ export interface CropConfig {
   name: string;
   /** 适播节气 */
   sowSeason: SeasonId;
+  /**
+   * 晚售节气：这些节气里商店仍照卖该作物种子，且种下按适播满速生长。
+   * 用于处暑晚熟的萝卜/白菜在白露补种，避免终局必需材料断种；
+   * 不改 growDays，只是把可下种与可购买的窗口往后顺延一档。秋分不再挂卖（剩余天数不足以成熟）。
+   */
+  lateSeasons?: readonly SeasonId[];
   /** 成熟所需的「有效生长日」数（即被浇过水的天数） */
   growDays: number;
   /** 基础售价（文） */
@@ -41,8 +47,8 @@ export const CROPS: readonly CropConfig[] = [
   { id: 'C08', name: '丝瓜', sowSeason: 'dashu', growDays: 8, basePrice: 20, note: '需搭架，作为工具升级触发点', fruitColor: 0x8aa84a, shape: 'vine' },
   { id: 'C09', name: '花生', sowSeason: 'liqiu', growDays: 11, basePrice: 30, note: '地下结果，收获时提供视觉惊喜', fruitColor: 0xc9b06a, shape: 'root' },
   { id: 'C10', name: '甘薯', sowSeason: 'liqiu', growDays: 13, basePrice: 40, note: '单季最高价，同时风险最高', fruitColor: 0xb5654a, shape: 'root' },
-  { id: 'C11', name: '萝卜', sowSeason: 'chushu', growDays: 7, basePrice: 18, note: '耐寒，后期品质提升', fruitColor: 0xe8e2f0, shape: 'root' },
-  { id: 'C12', name: '白菜', sowSeason: 'chushu', growDays: 8, basePrice: 22, note: '丰收宴必需材料', fruitColor: 0xaed680, shape: 'root' },
+  { id: 'C11', name: '萝卜', sowSeason: 'chushu', lateSeasons: ['bailu'], growDays: 7, basePrice: 18, note: '耐寒，后期品质提升', fruitColor: 0xe8e2f0, shape: 'root' },
+  { id: 'C12', name: '白菜', sowSeason: 'chushu', lateSeasons: ['bailu'], growDays: 8, basePrice: 22, note: '丰收宴必需材料', fruitColor: 0xaed680, shape: 'root' },
 ];
 
 /** 按编号索引，避免每次查找都遍历数组 */
