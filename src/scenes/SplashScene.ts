@@ -232,7 +232,8 @@ export class SplashScene extends Phaser.Scene {
     if (this.leaving) return;
     this.leaving = true;
     this.input.removeAllListeners();
-    this.cameras.main.fadeOut(600, 0x000000, 1);
+    // 与 FarmScene 的 260ms 淡入拼成一次穿黑转场（ui/theme.ts 的 MOTION 刻度）
+    this.cameras.main.fadeOut(380, 0x000000, 1);
     this.cameras.main.once('camerafadeoutcomplete', () => {
       this.scene.start('FarmScene');
     });

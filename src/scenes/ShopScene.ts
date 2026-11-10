@@ -61,8 +61,14 @@ export class ShopScene extends Phaser.Scene {
       .setOrigin(0, 0);
     mask.setInteractive();
 
+    // 统一面板框架：偏移投影 + 面板底 + 外圈深色描边（与 UIScene 的框架语言一致）
+    this.add.rectangle(PANEL.x + 3, PANEL.y + 4, PANEL.w, PANEL.h, 0x000000, 0.35).setOrigin(0, 0);
     const panel = this.add.rectangle(PANEL.x, PANEL.y, PANEL.w, PANEL.h, COLOR_PANEL, 0.98).setOrigin(0, 0);
     panel.setStrokeStyle(1, COLOR_STROKE, 0.9);
+    this.add
+      .rectangle(PANEL.x - 3, PANEL.y - 3, PANEL.w + 6, PANEL.h + 6, 0x000000, 0)
+      .setOrigin(0, 0)
+      .setStrokeStyle(2, 0x140c06, 1);
 
     const npc = requireNpc('N02');
     addText(this, PANEL.x + 24, PANEL.y + 16, `${npc.name}的摊子`, {
@@ -270,6 +276,9 @@ export class ShopScene extends Phaser.Scene {
     rect.setStrokeStyle(1, COLOR_STROKE, 0.8);
     rect.setInteractive({ useHandCursor: true });
     rect.on('pointerdown', onClick);
+    // 悬停提亮：买/卖按钮小，若没有 hover 反馈，快速操作时很难确认指针落在哪颗按钮上
+    rect.on('pointerover', () => rect.setFillStyle(fill === COLOR_BTN_BUY ? 0x3f7a46 : 0x9a7428, 1));
+    rect.on('pointerout', () => rect.setFillStyle(fill, 0.95));
 
     const text = addText(this, x + ROW_BTN_W / 2, rowY + (ROW_H - 6) / 2, label, {
       fontFamily: FONT_FAMILY,

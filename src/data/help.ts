@@ -39,8 +39,9 @@ export const HELP_SECTIONS: readonly HelpSection[] = [
     rows: [
       { keys: 'W A S D', what: '走动（方向键也行）' },
       { keys: '1 – 6', what: '换农具：锄头 / 水壶 / 种子袋 / 篮子 / 镰刀 / 鱼竿' },
+      { keys: 'Q', what: '按顺序换下一件农具（不用背数字）' },
       { keys: '左键', what: '对地块干活；点树上的果子、地上的蛋也直接采摘' },
-      { keys: '右键 或 F', what: '开门、走到别的区域' },
+      { keys: '走到门垫/踏石', what: '自动开门或切换区域（院子 / 屋内 / 村里 / 河边）' },
       { keys: '空格', what: '清掉脚下杂物；站在设施旁则使用它' },
       { keys: 'E', what: '货郎摊（买卖）' },
       { keys: 'C', what: '制造（用杂物做东西）' },
@@ -69,7 +70,7 @@ export const HELP_SECTIONS: readonly HelpSection[] = [
     rows: [
       { keys: '点地块没反应', what: '手里那件农具不对，屏幕下方会说该用哪件' },
       { keys: '人物走不动', what: '可能有面板还开着（E / C / H），关掉即可' },
-      { keys: '走不出这一屏', what: '区域之间要走到路牌或门前，点右键（或按 F）' },
+      { keys: '走不出这一屏', what: '顺着土路走到门垫或踏石，踏上就自动换区' },
       { keys: '想再玩一局', what: '菜单 →「时空管理」→ 创建新时空，旧进度会保留' },
     ],
   },

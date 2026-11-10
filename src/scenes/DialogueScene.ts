@@ -64,6 +64,8 @@ export class DialogueScene extends Phaser.Scene {
     mask.setInteractive();
     mask.on('pointerdown', () => this.close());
 
+    // 投影：让面板从世界里「浮」出来（与其它面板同一套框架语言）
+    this.add.rectangle(PANEL.x - 3, PANEL.y - 2, PANEL.w + 12, PANEL.h + 12, 0x000000, 0.35).setOrigin(0, 0);
     // 双层木框：外深棕粗边 + 内深棕面板（星露谷对话框的木质感）
     this.add
       .rectangle(PANEL.x - 6, PANEL.y - 6, PANEL.w + 12, PANEL.h + 12, COLOR_FRAME, 1)

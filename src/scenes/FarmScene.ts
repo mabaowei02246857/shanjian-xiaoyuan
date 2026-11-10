@@ -238,6 +238,8 @@ export class FarmScene extends Phaser.Scene {
   /** 此刻是否在移动（走路动画的开关） */
   private movingNow = false;
   private cursor!: Phaser.GameObjects.Graphics;
+  /** 悬停在某块农田格上时显示的「下一步动作」小标签（解决可发现性） */
+  private hoverLabel!: Phaser.GameObjects.Text;
 
   /** A 方案屏幕固定远景层（天空带 + 远山），不随世界滚动、不参与碰撞 */
   private backdrop!: Phaser.GameObjects.Container;
@@ -397,6 +399,9 @@ export class FarmScene extends Phaser.Scene {
   create(): void {
     // 画布后备缓冲是设计尺寸的 RENDER_SCALE 倍，先把相机缩放回设计空间
     applyRenderScale(this);
+    // 抵达过场：接住开屏的淡出，做一次淡入 —— 两段拼成一次穿黑转场
+    // （刻度见 scenes/ui/theme.ts 的 MOTION.arriveMs / splashOutMs）
+    this.cameras.main.fadeIn(260, 0, 0, 0);
 
     // 右键用于「点门/点路牌切地图」（需求 10/17），必须禁掉浏览器自带的右键菜单。
     // 三道保险：Phaser 的 disableContextMenu、canvas 自身、以及 main.ts 里的
@@ -492,15 +497,19 @@ export class FarmScene extends Phaser.Scene {
         y: Math.floor(farm.height / 2),
         day: time.currentDay,
       });
-      bus.emit('ui:message', { text: '新的一天从家里开始 —— 走出房门到院子（WASD 移动 · 数字键换工具）', kind: 'info' });
+      bus.emit('ui:message', { text: '新的一天从家里开始 —— 走出房门到院子（WASD 移动 · 数字键或 Q 换工具）', kind: 'info' });
     }
 
     // 工具栏切换种子后，把选择结果反映到光标描边上
     this.unsubscribers.push(
-      bus.on('selection:changed', () => this.updateCursor()),
+      bus.on('selection:changed', () => {
+        this.updateCursor();
+        this.hideCellHint();
+      }),
       // 手持农具切换（UIScene 的工具条 / 数字键 / 测试探针都发这一个事件）
       bus.on('tool:changed', (p) => {
         this.tool = p.tool;
+        this.hideCellHint();
       }),
       // 时间推进：换季走颜色过渡，同季也要重绘地块（作物生长/枯萎状态变了）
       bus.on('time:changed', (p) => {
@@ -574,13 +583,12 @@ export class FarmScene extends Phaser.Scene {
 
   update(_time: number, delta: number): void {
     // 自动计时驱动：把每帧的现实流逝时间喂给时间系统。
-    // 时间系统内部判定「是否该进入下一天」并广播 time:changed，
-    // 本场景随后在下方的事件订阅里收到通知、重绘地块（见 create 里的
-    // time:changed 订阅 —— 换季走颜色过渡，同季只重绘）。
-    // 注意 tick 必须放在移动处理之前、且不因 moving 提前 return 而跳过，
-    // 否则玩家按住方向键移动时，自动计时会暂停。
+    // 它必须不被「站着不动 / 正在移动」这类分支跳过；但当输入闸门关闭
+    // （商店 / 对话 / 菜单 / 说明等模态打开）时，当日的自动流逝要跟着暂停 ——
+    // 否则玩家打开摊位买种子，田里的时间照样往前跑，相当于被面板暗中扣了一天。
+    // 手动的「下一天」不走这条 tick，仍由编排层显式推进。
     this.frames += 1;
-    time.tick(delta);
+    if (this.inputGateOpen) time.tick(delta);
     // 相机每帧跟随角色（不用 Phaser startFollow 的理由见 followPlayer 注释）
     this.followPlayer();
     // 黑幕跟着角色跑：尺寸虽大，但位置必须每帧对齐，否则传送后相机会把它甩在身后
@@ -2339,6 +2347,7 @@ export class FarmScene extends Phaser.Scene {
    * 邻居已搬进村里（世界格 hit 区在 createNpcs），这里只剩农田自己的事。
    */
   private onCellClicked(col: number, row: number): void {
+    this.hideCellHint();
     // 距离检查对所有交互生效 ——
     // 「人到不了就做不了」是这一类游戏空间感的基础
     if (!this.isWithinReach(col, row)) {
@@ -2443,6 +2452,8 @@ export class FarmScene extends Phaser.Scene {
         const hit = this.add.rectangle(x, y, TILE - 2, TILE - 2, 0xffffff, 0.001);
         hit.setDepth(DEPTH_CURSOR - 1);
         hit.setInteractive({ useHandCursor: true });
+        hit.on('pointerover', () => this.showCellHint(col, row));
+        hit.on('pointerout', () => this.hideCellHint());
         hit.on('pointerdown', () => this.onCellClicked(col, row));
 
         // 颗粒质感只在「已锄地」时显示（叠在土色之上）
@@ -2737,6 +2748,19 @@ export class FarmScene extends Phaser.Scene {
     // 选中标记：白色虚线点圈扁椭圆（参考图的虚线光圈），用 Graphics 逐点画
     this.cursor = this.add.graphics();
     this.cursor.setDepth(DEPTH_CURSOR);
+
+    // 悬停动作提示：回答「点这一格会发生什么」。原来玩家要先点下去、
+    // 被拒了才看到「该用哪件工具」；现在鼠标一上去就能看到动作与门槛。
+    this.hoverLabel = addText(this, 0, 0, '', {
+      fontFamily: FONT_FAMILY,
+      fontSize: '12px',
+      color: '#fff2c9',
+      backgroundColor: 'rgba(47,31,18,0.88)',
+      padding: { x: 6, y: 3 },
+    })
+      .setOrigin(0.5, 1)
+      .setDepth(DEPTH_CURSOR + 3)
+      .setVisible(false);
   }
 
   private createPlayer(): void {
@@ -3852,6 +3876,56 @@ export class FarmScene extends Phaser.Scene {
     const col = this.tx + dx - FARM_TILE_X;
     const row = this.ty + dy - FARM_TILE_Y;
     return farm.isInside(col, row) ? { col, row } : null;
+  }
+
+  /** 悬停在某格上时，用当前工具与种子选择推一句「点它会干什么 / 还差什么」。 */
+  private describeCell(col: number, row: number): string | null {
+    const debris = farm.debrisAt(col, row);
+    if (debris) {
+      const need: ToolId = debris === 'weed' ? 'sickle' : 'hoe';
+      const needName = TOOLS_BY_ID.get(need)?.name ?? need;
+      const thing = debris === 'weed' ? '杂草' : debris === 'rock' ? '石块' : '枯枝';
+      const verb = debris === 'weed' ? '割掉' : debris === 'rock' ? '搬走' : '拾起';
+      return this.tool === need ? `${verb}${thing}` : `需要${needName}`;
+    }
+
+    const lifecycle = farm.lifecycleAt(col, row);
+    if (lifecycle === 'wild') return this.tool === 'hoe' ? '锄地' : '需要锄头';
+    if (lifecycle === 'tilled') {
+      const seedId = hotbar.selectedSeedItemId;
+      const seedName = seedId ? (ITEM_BY_ID.get(seedId)?.name ?? null) : null;
+      return seedName ? `播种 ${seedName}` : '先在背包选种子';
+    }
+    if (lifecycle === 'growing') {
+      const plot = farm.plotAt(col, row);
+      const crop = plot.cropId ? CROP_BY_ID.get(plot.cropId) : undefined;
+      const name = crop?.name ?? '作物';
+      if (plot.wateredDays.includes(time.currentDay)) return `${name} 今天已浇过`;
+      return this.tool === 'can' ? `给 ${name} 浇水` : '需要水壶';
+    }
+    if (lifecycle === 'harvestable') return this.tool === 'basket' ? '收获' : '需要篮子';
+    if (lifecycle === 'wilted') return this.tool === 'sickle' ? '割除枯株' : '需要镰刀';
+    return null;
+  }
+
+  /** 显示某格的悬停动作提示；够不着时不显示，避免满屏都是气泡 */
+  private showCellHint(col: number, row: number): void {
+    if (!this.inputGateOpen || !this.isWithinReach(col, row)) {
+      this.hideCellHint();
+      return;
+    }
+    const text = this.describeCell(col, row);
+    if (!text) {
+      this.hideCellHint();
+      return;
+    }
+    this.hoverLabel.setText(text);
+    this.hoverLabel.setPosition(this.cellX(col), this.cellY(row) - TILE / 2 - 6);
+    this.hoverLabel.setVisible(true);
+  }
+
+  private hideCellHint(): void {
+    this.hoverLabel?.setVisible(false);
   }
 
   private updateCursor(): void {

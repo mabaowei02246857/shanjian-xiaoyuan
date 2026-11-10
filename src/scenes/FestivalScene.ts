@@ -39,10 +39,16 @@ export class FestivalScene extends Phaser.Scene {
     const cx = VIEW_WIDTH / 2;
     const cy = VIEW_HEIGHT / 2 - 10;
 
+    // 统一面板框架：偏移投影 + 外圈深色描边
+    this.add.rectangle(cx + 4, cy + 5, PANEL.w, PANEL.h, 0x000000, 0.4).setOrigin(0.5);
     const panel = this.add
       .rectangle(cx, cy, PANEL.w, PANEL.h, 0x1a2417, 0.99)
       .setOrigin(0.5);
     panel.setStrokeStyle(2, 0x8a6a45, 0.9);
+    this.add
+      .rectangle(cx, cy, PANEL.w + 8, PANEL.h + 8, 0x000000, 0)
+      .setOrigin(0.5)
+      .setStrokeStyle(2, 0x140c06, 1);
 
     const result = judgeFestival(inventory, relation, flags.waterwheel, NPCS.map((n) => n.id));
 

@@ -34,9 +34,11 @@ import { SPEED_OPTIONS } from '../systems/timeSystem';
 import { makeToolTextures } from './art';
 import {
   BUTTON_W,
+  HOTBAR_WIDTH,
   HUD_BOTTOM_H,
   SLOT_CENTER_Y,
   TOOL_SLOT,
+  TOOL_STRIP_W,
   menuButtonX,
   slotCenterX,
   toolCenterX,
@@ -50,6 +52,7 @@ import {
   menuRowCenterY,
 } from './menuLayout';
 import { addText, applyRenderScale } from './renderScale';
+import { UI, addPanelFrame, addPill, maskIn, panelIn } from './ui/theme';
 
 /**
  * 界面场景：HUD、时间条、提示信息、底部工具栏与操作按钮。
@@ -66,15 +69,15 @@ import { addText, applyRenderScale } from './renderScale';
  * 直接写 this.add.text 会让文字在放大的画布上发虚 —— 这正是「画质低」的成因之一。
  */
 
-// 星露谷式暖棕木 UI：深棕底、浅木槽、橙棕框、亮金选中
-const BAR_BG = 0x2e1e10;
-const SLOT_BG = 0x6b4426;
-const SLOT_BG_EMPTY = 0x4a2f18;
-const SLOT_STROKE = 0xc99a63;
-const SLOT_STROKE_SELECTED = 0xffd54f;
+// 暖木 UI：颜色一律取自设计令牌（scenes/ui/theme.ts），不在场景里另写十六进制
+const BAR_BG = UI.colors.barBg;
+const SLOT_BG = UI.colors.slot;
+const SLOT_BG_EMPTY = UI.colors.slotEmpty;
+const SLOT_STROKE = UI.colors.stroke;
+const SLOT_STROKE_SELECTED = UI.colors.strokeGold;
 const SWATCH_SEED = 0x2e7d32;
 const SWATCH_PRODUCE = 0xf9a825;
-const COLOR_PANEL_UI = 0x3a2716;
+
 
 /**
  * 界面层深度：菜单是**入口**，从它打开的面板是**内容**。
@@ -210,6 +213,8 @@ export class UIScene extends Phaser.Scene {
   private slotMustChoose = false;
   /** 命名输入的键盘监听引用（关闭面板时摘掉） */
   private slotKeyHandler?: (e: KeyboardEvent) => void;
+  /** 「删除时空」的二步确认：第一次点只亮警告，3 秒内再点才真的删 */
+  private slotDeleteConfirm: { id: string; at: number } | null = null;
   /** 登记所有关闭叉号：面板归属 + 坐标 + 命中区（供测试断言统一性） */
   private closeButtons: Array<{
     panel: Phaser.GameObjects.Container;
@@ -534,51 +539,53 @@ export class UIScene extends Phaser.Scene {
     // 当前流速也显示在菜单头部。self.speedText 仍在（renderSpeed 会写它），
     // 只是不再挂到可见的按钮上。
 
-    // 当日进度条：顶栏底部一条 2px 细线，填满即自动进入下一天
-    const barY = HUD_BAR_HEIGHT - 1;
+    // 当日进度条：顶栏底部一条 3px 细线，填满即自动进入下一天
+    const barY = HUD_BAR_HEIGHT - 2;
     // 底槽（进度为空时可见的暗线）与前进度条都要横贯整个视口
-    this.stretch(this.add.rectangle(0, barY, VIEW_WIDTH, 2, 0x000000, 0.35).setOrigin(0, 0.5));
+    this.stretch(this.add.rectangle(0, barY, VIEW_WIDTH, 3, UI.colors.progressBg, 0.35).setOrigin(0, 0.5));
     this.dayProgressBar = this.stretch(
-      this.add.rectangle(0, barY, VIEW_WIDTH, 2, 0x8bc34a, 0.7).setOrigin(0, 0.5),
+      this.add.rectangle(0, barY, VIEW_WIDTH, 3, UI.colors.progress, 0.9).setOrigin(0, 0.5),
     );
   }
 
   private createTopBar(): void {
-    // 顶栏刻意做成**半透明**：玩家走到屏幕最上面一行时，角色正处在顶栏后面。
-    // 不透明的话那里看起来就是「走到一半被人盖住了」，而半透明时角色仍透得出来，
-    // 「已经到达边界」这件事才成立 —— 这也是把可走区铺到区域边界的前提
-    this.stretch(this.add.rectangle(0, 0, VIEW_WIDTH, HUD_BAR_HEIGHT, BAR_BG, 0.68).setOrigin(0, 0));
+    // 顶栏三段胶囊 —— 3A HUD 的经典三区：情境（左）/ 目标与时间（中）/ 资源（右）。
+    // 底条保持半透明：角色走到屏幕顶行时仍透得出来（「已到边界」必须可读）。
+    this.stretch(this.add.rectangle(0, 0, VIEW_WIDTH, HUD_BAR_HEIGHT, BAR_BG, 0.72).setOrigin(0, 0));
 
-    // 顶栏只留**季节与钱**（2026-10-02）。
-    //
-    // 原本这里有四段：季节、第几日、待播种子、钱，加上流速 / 音量 / 制造 / 说明
-    // 四个按钮 —— 一整条横带塞满了字。玩家真正**每时每刻都要看**的只有
-    // 「现在什么节气」和「我有多少钱」；日期、待播、流速、以及那几个入口，
-    // 都是「想起来才查一眼」的，全部收进菜单（底部「菜单」按钮）。
-    //
-    // 判据沿用既有的那条：**每时每刻要用的留界面，想起来才查的进菜单**。
-    this.seasonText = addText(this, 20, 14, '', {
+    // 左：节气胶囊（现在是什么时节）
+    addPill(this, { x: 12, y: 6, w: 164, h: 28 });
+    this.seasonText = addText(this, 26, 14, '', {
       fontFamily: FONT_FAMILY,
-      fontSize: '17px',
-      color: '#e8f5e9',
+      fontSize: '16px',
+      color: UI.font.green,
     });
-    // 第几日与待播种子已挪进菜单头部（renderMenuInfo），这里不再画
 
-    this.moneyText = this.anchor(
-      addText(this, VIEW_WIDTH - 20, 15, '', {
-        fontFamily: FONT_FAMILY,
-        fontSize: '16px',
-        color: '#ffd54f',
-      }).setOrigin(1, 0),
-      'right',
-    );
-
-    // 时刻表：钱袋左边，数字直读「第几天 · 过了几成 · 还剩几分钟」
+    // 中：当日进度胶囊（第几天 · 过了几成 · 还剩几分钟）
+    const dayW = 320;
+    this.anchor(addPill(this, { x: VIEW_WIDTH / 2 - dayW / 2, y: 7, w: dayW, h: 26 }), 'center');
     this.dayTimeText = this.anchor(
-      addText(this, VIEW_WIDTH - 96, 16, '', {
+      addText(this, VIEW_WIDTH / 2, 13, '', {
         fontFamily: FONT_FAMILY,
         fontSize: '12px',
-        color: '#f0e2c8',
+        color: UI.font.text,
+      }).setOrigin(0.5, 0),
+      'center',
+    );
+
+    // 右：金钱胶囊（金币点 + 数值）
+    const moneyW = 112;
+    this.anchor(addPill(this, { x: VIEW_WIDTH - 20 - moneyW, y: 6, w: moneyW, h: 28 }), 'right');
+    const coin = this.anchor(
+      this.add.circle(VIEW_WIDTH - 20 - moneyW + 14, 20, 4.5, UI.colors.coin, 1),
+      'right',
+    );
+    coin.setStrokeStyle(1, 0x8a6a1e, 1);
+    this.moneyText = this.anchor(
+      addText(this, VIEW_WIDTH - 34, 15, '', {
+        fontFamily: FONT_FAMILY,
+        fontSize: '15px',
+        color: UI.font.gold,
       }).setOrigin(1, 0),
       'right',
     );
@@ -701,14 +708,14 @@ export class UIScene extends Phaser.Scene {
     // 底板深度 -1：画在所有 HUD 元素**下面**（工具格/背包格都是默认 0），
     // 否则它会把格子盖掉
     const base = this.stretch(
-      this.add.rectangle(0, 0, VIEW_WIDTH, h, BAR_BG, 0.97).setOrigin(0, 1).setDepth(-1),
+      this.add.rectangle(0, 0, VIEW_WIDTH, h, BAR_BG, 0.98).setOrigin(0, 1).setDepth(-1),
     );
     this.hudBase = base;
     // 登记成「要跟着视口高度重算」：画布铺满窗口后视口高会变，
     // 写死 y 会让底板离底或离顶（这正是之前「底部栏飘到半空中」的同类问题）
-    // 顶部一条压边：让底板与世界的交界是一条明确的线，而不是渐变
+    // 顶部一条浅木压边：让底板与世界的交界是一条明确的线，而不是渐变
     this.stretch(
-      this.add.rectangle(0, 0, VIEW_WIDTH, 2, 0x000000, 0.35).setOrigin(0, 0).setDepth(-1),
+      this.add.rectangle(0, 0, VIEW_WIDTH, 1, UI.colors.stroke, 0.4).setOrigin(0, 0).setDepth(-1),
     );
   }
 
@@ -731,6 +738,13 @@ export class UIScene extends Phaser.Scene {
     const countDx = HOTBAR_SLOT * 0.1;
     const countDy = HOTBAR_SLOT * 0.29;
 
+    // 背包组背板：8 个格子收进一块带描边的面板，而不是 8 个漂浮的方格
+    const bagPlate = this.respace1(
+      this.add.rectangle(slotCenterX(0) - HOTBAR_SLOT / 2 - 8, SLOT_CENTER_Y(), HOTBAR_WIDTH + 16, HOTBAR_SLOT + 12, UI.colors.ink, 0.35),
+      () => slotCenterX(0) - HOTBAR_SLOT / 2 - 8,
+    );
+    bagPlate.setStrokeStyle(1, UI.colors.strokeDark, 0.8);
+
     for (let i = 0; i < INVENTORY_SLOTS; i += 1) {
       const cx = slotCenterX(i);
 
@@ -743,6 +757,13 @@ export class UIScene extends Phaser.Scene {
       rect.setStrokeStyle(1, SLOT_STROKE, 0.9);
       rect.setInteractive({ useHandCursor: true });
       rect.on('pointerdown', () => this.onSlotClicked(i));
+      // 悬停预览：未选中的格子悬停时给一圈浅金描边，选中态仍由 renderHotbar 管理
+      rect.on('pointerover', () => {
+        const slot = inventory.entries()[i];
+        const isSelected = slot !== undefined && hotbar.selectedSeedItemId === slot.itemId;
+        if (!isSelected) rect.setStrokeStyle(2, SLOT_STROKE_SELECTED, 0.7);
+      });
+      rect.on('pointerout', () => this.renderHotbar());
 
       // 色块在文字之上、背景之下：用颜色一眼区分种子与收成
       const swatch = this.respace1(
@@ -808,6 +829,13 @@ export class UIScene extends Phaser.Scene {
 
     // 「工具」两个字标签已删：竖排格子 + 数字角标 + 选中描边本身已经说明它是什么，
     // 那两个字只是画面上的噪声（判据见 data/help.ts「看一次就够的信息进面板」）。
+    // 工具组背板：与背包组同规格的一块面板，两段并排才像一整条
+    const toolPlate = this.respace1(
+      this.add.rectangle(toolCenterX(0) - TOOL_SLOT / 2 - 8, SLOT_CENTER_Y(), TOOL_STRIP_W + 16, TOOL_SLOT + 12, UI.colors.ink, 0.35),
+      () => toolCenterX(0) - TOOL_SLOT / 2 - 8,
+    );
+    toolPlate.setStrokeStyle(1, UI.colors.strokeDark, 0.8);
+
     TOOLS.forEach((tool, i) => {
       const cy = SLOT_CENTER_Y();
       const centerX = (): number => toolCenterX(i);
@@ -819,6 +847,11 @@ export class UIScene extends Phaser.Scene {
       rect.setStrokeStyle(1, SLOT_STROKE, 0.9);
       rect.setInteractive({ useHandCursor: true });
       rect.on('pointerdown', () => this.selectTool(tool.id));
+      // 悬停预览：未选中的工具悬停时给一圈浅金描边
+      rect.on('pointerover', () => {
+        if (tool.id !== this.selectedTool) rect.setStrokeStyle(2, SLOT_STROKE_SELECTED, 0.7);
+      });
+      rect.on('pointerout', () => this.renderToolSelection());
 
       const icon = this.add.image(centerX(), cy, icons[tool.id]).setScale(1.05);
 
@@ -867,9 +900,7 @@ export class UIScene extends Phaser.Scene {
     const pw = 330;
     const rowH = 54;
 
-    const bg = this.add.rectangle(px, py, pw, 24 + rowH * RECIPES.length, COLOR_PANEL_UI, 0.97).setOrigin(0, 0);
-    bg.setStrokeStyle(1, SLOT_STROKE, 0.9);
-    panel.add(bg);
+    addPanelFrame(this, panel, px, py, pw, 24 + rowH * RECIPES.length, { headerH: 24 });
     panel.add(addText(this, px + 12, py + 6, '制造 · 用杂物里捡到的材料', {
       fontFamily: FONT_FAMILY,
       fontSize: '11px',
@@ -926,8 +957,12 @@ export class UIScene extends Phaser.Scene {
     if (!this.craftPanel) return;
     const next = open ?? !this.craftPanel.visible;
     if (next === this.craftPanel.visible) return;
-    this.craftPanel.setVisible(next);
-    if (next) this.renderCraftPanel();
+    if (next) {
+      panelIn(this, this.craftPanel);
+      this.renderCraftPanel();
+    } else {
+      this.craftPanel.setVisible(false);
+    }
   }
 
   /**
@@ -956,7 +991,7 @@ export class UIScene extends Phaser.Scene {
     this.helpMask.on('pointerdown', () => this.toggleHelpPanel(false));
 
     const pw = 620;
-    const lineH = 17;
+    const lineH = 19;
     const headH = 30;
 
     // 高度按内容算，而不是写死 —— 增删条目时不必回来同步数字
@@ -970,9 +1005,7 @@ export class UIScene extends Phaser.Scene {
     const panel = this.anchor(this.add.container(0, 0).setVisible(false), 'center');
     panel.setDepth(PANEL_DEPTH);
 
-    const bg = this.add.rectangle(px, py, pw, ph, 0x3a2716, 0.96).setOrigin(0, 0);
-    bg.setStrokeStyle(1, 0xc99a63, 0.85);
-    panel.add(bg);
+    addPanelFrame(this, panel, px, py, pw, ph, { headerH: headH });
 
     panel.add(
       addText(this, px + 16, py + 8, '操作说明', {
@@ -991,7 +1024,7 @@ export class UIScene extends Phaser.Scene {
       const isFestival = sec.title.includes('秋分丰收宴');
       const titleText = addText(this, px + 16, y, isFestival ? this.festivalProgressLabel() : sec.title, {
         fontFamily: FONT_FAMILY,
-        fontSize: '12px',
+        fontSize: '13px',
         color: '#a5d6a7',
       });
       panel.add(titleText);
@@ -1002,14 +1035,14 @@ export class UIScene extends Phaser.Scene {
         panel.add(
           addText(this, px + 22, y, row.keys, {
             fontFamily: FONT_FAMILY,
-            fontSize: '11px',
+            fontSize: '12px',
             color: '#ffe9a8',
           }),
         );
         panel.add(
-          addText(this, px + 132, y, row.what, {
+          addText(this, px + 150, y, row.what, {
             fontFamily: FONT_FAMILY,
-            fontSize: '11px',
+            fontSize: '12px',
             color: '#f0e2c8',
           }),
         );
@@ -1046,9 +1079,7 @@ export class UIScene extends Phaser.Scene {
     const px = MENU_PANEL_X;
     const py = MENU_PANEL_Y;
 
-    const bg = this.add.rectangle(px, py, MENU_PANEL_W, MENU_PANEL_H, 0x3a2716, 0.96).setOrigin(0, 0);
-    bg.setStrokeStyle(1, 0xc99a63, 0.85);
-    panel.add(bg);
+    addPanelFrame(this, panel, px, py, MENU_PANEL_W, MENU_PANEL_H, { headerH: 32 });
 
     panel.add(
       addText(this, px + 16, py + 10, '菜单', {
@@ -1128,6 +1159,9 @@ export class UIScene extends Phaser.Scene {
         if (!row.keepOpen) this.toggleMenuPanel(false);
         row.onClick();
       });
+      // 行悬停：列表型按钮必须有 hover，否则鼠标用户没有「指到了」的确认感
+      rect.on('pointerover', () => rect.setFillStyle(0x7a5230, 1));
+      rect.on('pointerout', () => rect.setFillStyle(SLOT_BG, 0.95));
       panel.add(rect);
 
       const label = addText(this, cx, cy, row.label, {
@@ -1172,6 +1206,7 @@ export class UIScene extends Phaser.Scene {
     const box = this.anchor(this.add.container(0, 0), 'center');
     box.setDepth(PANEL_DEPTH + 10);
     this.speedDropdown = box;
+    panelIn(this, box);
 
     const h = itemH * SPEED_OPTIONS.length + 8;
     const w = MENU_PANEL_W - 32;
@@ -1239,9 +1274,7 @@ export class UIScene extends Phaser.Scene {
     this.slotPanel = this.anchor(this.add.container(0, 0).setVisible(false), 'center');
     this.slotPanel.setDepth(PANEL_DEPTH + 10);
 
-    const bg = this.add.rectangle(px, py, w, h, 0x3a2716, 0.97).setOrigin(0, 0);
-    bg.setStrokeStyle(1, 0xc99a63, 0.85);
-    this.slotPanel.add(bg);
+    addPanelFrame(this, this.slotPanel, px, py, w, h, { headerH: 34 });
 
     this.slotPanel.add(
       addText(this, px + 16, py + 12, '选择一个时空', {
@@ -1349,6 +1382,16 @@ export class UIScene extends Phaser.Scene {
 
   /** 删除一个时空；若删的是当前世界，编排层会自动切到别的时空 */
   private removeSlot(slot: SlotInfo): void {
+    // 二步确认：删除会连进度一起抹掉，不能「手一滑就没了一个世界」。
+    // 第一次点只给警告并记下 3 秒窗口；窗口内再点同一行才真正删除。
+    const now = this.time.now;
+    const pending = this.slotDeleteConfirm;
+    if (!pending || pending.id !== slot.id || now - pending.at > 3000) {
+      this.slotDeleteConfirm = { id: slot.id, at: now };
+      this.showMessage(`再点一次 ✕ 确认删除「${slot.name}」`, 'warn', 3000);
+      return;
+    }
+    this.slotDeleteConfirm = null;
     deleteSlotById(slot.id);
     this.showMessage(`已删除「${slot.name}」`, 'info');
     this.refreshSlotRows();
@@ -1400,14 +1443,16 @@ export class UIScene extends Phaser.Scene {
 
   openSlotPanel(mustChoose: boolean): void {
     this.slotMustChoose = mustChoose;
+    this.slotDeleteConfirm = null;
     this.refreshSlotRows();
-    this.slotPanel.setVisible(true);
-    this.slotMask.setVisible(true);
+    maskIn(this, this.slotMask, 0.68);
+    panelIn(this, this.slotPanel);
     this.slotPanel.setDepth(PANEL_DEPTH + 10);
   }
 
   private closeSlotPanel(): void {
     this.slotNaming = false;
+    this.slotDeleteConfirm = null;
     this.slotInputText?.setVisible(false);
     this.slotHintText?.setVisible(false);
     this.slotPanel.setVisible(false);
@@ -1453,11 +1498,15 @@ export class UIScene extends Phaser.Scene {
     if (next === this.menuPanel.visible) return;
 
     if (!next) this.closeSpeedDropdown(); // 菜单一收，下拉必须跟着走
-    this.menuPanel.setVisible(next);
-    this.menuMask.setVisible(next);
     if (next) {
+      maskIn(this, this.menuMask, 0.62);
+      panelIn(this, this.menuPanel);
       this.renderMenuInfo();
       this.menuPanel.setDepth(MENU_DEPTH);
+    } else {
+      // 关闭零延迟：立即隐藏，不让「关上」占玩家时间
+      this.menuPanel.setVisible(false);
+      this.menuMask.setVisible(false);
     }
     bus.emit(next ? 'menu:opened' : 'menu:closed', {});
   }
@@ -1517,10 +1566,15 @@ export class UIScene extends Phaser.Scene {
     const next = open ?? !this.helpPanel.visible;
     if (next === this.helpPanel.visible) return;
 
-    this.helpPanel.setVisible(next);
-    this.helpMask.setVisible(next);
-    // 遮罩跟着面板走：后开的那个要压在上面，否则关掉再开时会被别的面板盖住
-    if (next) this.helpPanel.setDepth(PANEL_DEPTH);
+    if (next) {
+      maskIn(this, this.helpMask, 0.62);
+      panelIn(this, this.helpPanel);
+      // 遮罩跟着面板走：后开的那个要压在上面，否则关掉再开时会被别的面板盖住
+      this.helpPanel.setDepth(PANEL_DEPTH);
+    } else {
+      this.helpPanel.setVisible(false);
+      this.helpMask.setVisible(false);
+    }
 
     bus.emit(next ? 'help:opened' : 'help:closed', {});
   }
@@ -1547,7 +1601,8 @@ export class UIScene extends Phaser.Scene {
       row.cost.setColor(check.ok ? '#a5d6a7' : '#e8a87c');
 
       const usable = check.ok && !done;
-      row.button.setFillStyle(usable ? SLOT_BG : SLOT_BG_EMPTY, usable ? 1 : 0.6);
+      row.button.setFillStyle(usable ? 0x5f7a36 : SLOT_BG_EMPTY, usable ? 1 : 0.6);
+      row.button.setStrokeStyle(1, usable ? 0xffd54f : SLOT_STROKE, usable ? 1 : 0.6);
       row.buttonLabel.setText(done ? '已完成' : '制造');
       row.buttonLabel.setColor(usable ? '#f0e2c8' : '#8a7a63');
     }
@@ -1581,9 +1636,7 @@ export class UIScene extends Phaser.Scene {
     const pw = 300;
     const rowH = 30;
 
-    const bg = this.add.rectangle(px, py, pw, 26 + rowH * AUDIO_CHANNELS.length, COLOR_PANEL_UI, 0.97).setOrigin(0, 0);
-    bg.setStrokeStyle(1, SLOT_STROKE, 0.9);
-    panel.add(bg);
+    addPanelFrame(this, panel, px, py, pw, 26 + rowH * AUDIO_CHANNELS.length, { headerH: 22 });
 
     // 标题 + 关闭叉号（2026-10-04）。原来这块只有 4 行滑条、没有标题也没有出口，
     // 玩家不知道它是什么、也不知道怎么关 —— 只能再按一次音量键。
@@ -1650,8 +1703,12 @@ export class UIScene extends Phaser.Scene {
     if (!this.volumePanel) return;
     const next = open ?? !this.volumePanel.visible;
     if (next === this.volumePanel.visible) return;
-    this.volumePanel.setVisible(next);
-    if (next) this.renderVolumePanel();
+    if (next) {
+      panelIn(this, this.volumePanel);
+      this.renderVolumePanel();
+    } else {
+      this.volumePanel.setVisible(false);
+    }
   }
 
   /** 把设置里的当前档位写到面板上 */
@@ -1801,8 +1858,10 @@ export class UIScene extends Phaser.Scene {
     TOOLS.forEach((tool, i) => {
       const rect = this.toolRects[i];
       const selected = tool.id === this.selectedTool;
+      // 选中态不能只靠 1px 描边：像素风小格子里「亮底 + 粗金边」才一眼可读
+      rect.setFillStyle(selected ? UI.colors.slotSelected : SLOT_BG, selected ? 1 : 0.92);
       rect.setStrokeStyle(
-        selected ? 2 : 1,
+        selected ? 3 : 1,
         selected ? SLOT_STROKE_SELECTED : SLOT_STROKE,
         selected ? 1 : 0.9,
       );
@@ -1818,19 +1877,23 @@ export class UIScene extends Phaser.Scene {
   private createButton(xOf: () => number, label: string, onClick: () => void): Phaser.GameObjects.Rectangle {
     const centerX = (): number => xOf() + BUTTON_W / 2;
 
+    // 主按钮：底部唯一的动作入口用「金色主按钮」与槽位拉开层级（3A 的 CTA 规范）
     const rect = this.respace1(
-      this.add.rectangle(centerX(), SLOT_CENTER_Y(), BUTTON_W, HOTBAR_SLOT, SLOT_BG, 0.92),
+      this.add.rectangle(centerX(), SLOT_CENTER_Y(), BUTTON_W, HOTBAR_SLOT, 0x8a5a36, 0.98),
       centerX,
     );
-    rect.setStrokeStyle(1, SLOT_STROKE, 0.9);
+    rect.setStrokeStyle(2, SLOT_STROKE_SELECTED, 1);
     rect.setInteractive({ useHandCursor: true });
     rect.on('pointerdown', onClick);
+    rect.on('pointerover', () => rect.setFillStyle(0xa06a40, 1));
+    rect.on('pointerout', () => rect.setFillStyle(0x8a5a36, 0.98));
 
     this.respace1(
       addText(this, centerX(), SLOT_CENTER_Y(), label, {
         fontFamily: FONT_FAMILY,
         fontSize: '13px',
-        color: '#f0e2c8',
+        color: '#ffe9a8',
+        fontStyle: 'bold',
       }).setOrigin(0.5, 0.5),
       centerX,
     );
@@ -1847,6 +1910,30 @@ export class UIScene extends Phaser.Scene {
    *
    * 「下一天」不设快捷键：改由按钮触发，鼠标即可走完全流程。
    */
+  /** UI 是否正被面板/模态占用：占用期间不切工具，免得玩家在面板后误改状态 */
+  private isUiBusy(): boolean {
+    return Boolean(
+      this.menuPanel?.visible ||
+        this.helpPanel?.visible ||
+        this.slotPanel?.visible ||
+        this.craftPanel?.visible ||
+        this.volumePanel?.visible ||
+        this.speedDropdown ||
+        this.scene.isActive('ShopScene') ||
+        this.scene.isActive('DialogueScene') ||
+        this.scene.isActive('MetricsScene') ||
+        this.scene.isActive('FestivalScene'),
+    );
+  }
+
+  /** 按顺序循环切换农具（Q）。数字键要求背位置，循环切换给「下一件」一个低门槛入口 */
+  private cycleTool(dir: 1 | -1): void {
+    if (this.isUiBusy()) return;
+    const idx = TOOLS.findIndex((t) => t.id === this.selectedTool);
+    const next = TOOLS[(idx + dir + TOOLS.length) % TOOLS.length];
+    if (next) this.selectTool(next.id);
+  }
+
   private bindShortcuts(): void {
     const kb = this.input.keyboard;
     if (!kb) return;
@@ -1859,6 +1946,8 @@ export class UIScene extends Phaser.Scene {
     // 刻意不做成工具栏按钮：面板是给主持人看的仪表盘，出现在被试的界面上
     // 不只是干扰，还会直接泄露四张任务卡的内容 —— 任务三的测试就废了
     kb.on('keydown-F10', () => this.toggleMetrics());
+    // Q 按顺序换农具：数字键要求记住位置，循环切换给「下一件」一个不用背的入口
+    kb.on('keydown-Q', () => this.cycleTool(1));
 
     // 数字键 1–6 切换农具 —— 与工具条上的角标一一对应。
     // ⚠️ 这里一度只列到 '5'，而工具栏有 **6** 件（第六件是鱼竿）——
@@ -1871,10 +1960,9 @@ export class UIScene extends Phaser.Scene {
     kb.on('keydown', (event: KeyboardEvent) => {
       const idx = TOOLS.map((_, i) => String(i + 1)).indexOf(event.key);
       if (idx < 0) return;
-      // 面板开着时不换工具（2026-10-04）：在菜单里顺手按个数字，
+      // 面板/模态开着时不换工具：在菜单、说明、商店里顺手按个数字，
       // 底下那块地的工具就变了 —— 玩家点「说明」时瞄到键盘是常事
-      if (this.menuPanel?.visible) return;
-      if (this.helpPanel?.visible) return;
+      if (this.isUiBusy()) return;
       const tool = TOOLS[idx];
       if (tool) this.selectTool(tool.id);
     });
@@ -1975,7 +2063,7 @@ export class UIScene extends Phaser.Scene {
       const isSeed = item?.kind === 'seed';
       const isSelected = selected !== null && slot.itemId === selected;
 
-      rect.setFillStyle(SLOT_BG, 0.95);
+      rect.setFillStyle(isSelected ? UI.colors.slotSelected : SLOT_BG, 0.95);
       rect.setStrokeStyle(
         isSelected ? 2 : 1,
         isSelected ? SLOT_STROKE_SELECTED : SLOT_STROKE,
