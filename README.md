@@ -134,7 +134,7 @@ canvas 正常渲染、点击与按键交互生效、**且 `localStorage` 在 `fi
 │       ├── FarmScene.ts      # 农场主场景：地块网格、玩家、输入
 │       ├── UIScene.ts        # HUD、提示条、底部工具栏，与 FarmScene 并行运行
 │       └── ShopScene.ts      # 货郎摊位（按需启停）
-├── tests/                    # 系统层单元测试（22 个文件 / 397 项断言）
+├── tests/                    # 系统层单元测试（22 个文件 / 400 项断言）
 ├── scripts/
 │   ├── smoke.mjs             # 端到端冒烟测试（CDP 驱动真实浏览器）
 │   └── build-standalone.mjs  # 打包「双击即玩」的单文件 HTML
