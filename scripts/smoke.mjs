@@ -1139,6 +1139,50 @@ async function main() {
   const ddOpen2 = await evaluate(client, `window.__SJY__.debug.speedDropdownOpen()`);
   check('菜单收起时下拉跟着收起（不悬在半空）', ddOpen2 === false, `展开=${ddOpen2}`);
 
+  // ---- ③.5 其余独立模态的时间闸门闭环（2026-11-10）----
+  // 菜单闸门已在上面验过；制造 / 音量 / 时空管理是独立模态浮层，
+  // 打开时必须关掉下层输入闸门，关闭后必须重新放行。
+  // 这组断言是场景层拆分前的护栏：闸门订阅被改丢时会直接判失败。
+  // 流速下拉依附菜单，开合外观已在上面验过，不单独测闸门恢复。
+
+  // 制造面板：打开关闸门，叉号关闭后放行
+  const craftOpened = await evaluate(client, `window.__SJY__.debug.openPanel('craft')`);
+  await sleep(300);
+  const craftGateClosed = await evaluate(client, `window.__SJY__.debug.inputGateOpen()`);
+  check(
+    '制造面板打开时下层输入闸门关闭',
+    craftOpened === true && craftGateClosed === false,
+    `inputGateOpen=${craftGateClosed}`,
+  );
+  await evaluate(client, `window.__SJY__.debug.clickClose('craft')`);
+  await sleep(300);
+  const craftGateOpen = await evaluate(client, `window.__SJY__.debug.inputGateOpen()`);
+  check('制造面板关闭后闸门重新放行', craftGateOpen === true, `inputGateOpen=${craftGateOpen}`);
+
+  // 音量面板：同上
+  const volumeOpened = await evaluate(client, `window.__SJY__.debug.openPanel('volume')`);
+  await sleep(300);
+  const volumeGateClosed = await evaluate(client, `window.__SJY__.debug.inputGateOpen()`);
+  check(
+    '音量面板打开时下层输入闸门关闭',
+    volumeOpened === true && volumeGateClosed === false,
+    `inputGateOpen=${volumeGateClosed}`,
+  );
+  await evaluate(client, `window.__SJY__.debug.clickClose('volume')`);
+  await sleep(300);
+  const volumeGateOpen = await evaluate(client, `window.__SJY__.debug.inputGateOpen()`);
+  check('音量面板关闭后闸门重新放行', volumeGateOpen === true, `inputGateOpen=${volumeGateOpen}`);
+
+  // 时空管理面板：同上
+  await evaluate(client, `window.__SJY__.debug.toggleSlotPanel(true)`);
+  await sleep(300);
+  const slotGateClosed = await evaluate(client, `window.__SJY__.debug.inputGateOpen()`);
+  check('时空管理面板打开时下层输入闸门关闭', slotGateClosed === false, `inputGateOpen=${slotGateClosed}`);
+  await evaluate(client, `window.__SJY__.debug.toggleSlotPanel(false)`);
+  await sleep(300);
+  const slotGateOpen = await evaluate(client, `window.__SJY__.debug.inputGateOpen()`);
+  check('时空管理面板关闭后闸门重新放行', slotGateOpen === true, `inputGateOpen=${slotGateOpen}`);
+
   // ---- 场景 10：东侧设施真的有用（不是摆设）----
   //
   // 这组断言的由来是一句反馈：「新添加的建筑要有具体的实际的用途」。
