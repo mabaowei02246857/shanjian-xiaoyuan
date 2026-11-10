@@ -963,6 +963,7 @@ export class UIScene extends Phaser.Scene {
     } else {
       this.craftPanel.setVisible(false);
     }
+    bus.emit(next ? 'craft:opened' : 'craft:closed', {});
   }
 
   /**
@@ -1207,6 +1208,7 @@ export class UIScene extends Phaser.Scene {
     box.setDepth(PANEL_DEPTH + 10);
     this.speedDropdown = box;
     panelIn(this, box);
+    bus.emit('speed:opened', {});
 
     const h = itemH * SPEED_OPTIONS.length + 8;
     const w = MENU_PANEL_W - 32;
@@ -1245,6 +1247,7 @@ export class UIScene extends Phaser.Scene {
     if (!this.speedDropdown) return;
     this.speedDropdown.destroy(true);
     this.speedDropdown = null;
+    bus.emit('speed:closed', {});
   }
 
   // -------------------------------------------------------------------------
@@ -1448,6 +1451,7 @@ export class UIScene extends Phaser.Scene {
     maskIn(this, this.slotMask, 0.68);
     panelIn(this, this.slotPanel);
     this.slotPanel.setDepth(PANEL_DEPTH + 10);
+    bus.emit('slot:opened', {});
   }
 
   private closeSlotPanel(): void {
@@ -1457,6 +1461,7 @@ export class UIScene extends Phaser.Scene {
     this.slotHintText?.setVisible(false);
     this.slotPanel.setVisible(false);
     this.slotMask.setVisible(false);
+    bus.emit('slot:closed', {});
   }
 
   /** 测试专用：时空面板是否开着 */
@@ -1709,6 +1714,7 @@ export class UIScene extends Phaser.Scene {
     } else {
       this.volumePanel.setVisible(false);
     }
+    bus.emit(next ? 'volume:opened' : 'volume:closed', {});
   }
 
   /** 把设置里的当前档位写到面板上 */

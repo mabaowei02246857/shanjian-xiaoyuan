@@ -270,6 +270,25 @@ export interface GameEventMap {
    */
   'menu:opened': Record<string, never>;
   'menu:closed': Record<string, never>;
+
+  /**
+   * 制造面板（C）开合。与 shop / menu 同类：面板盖住画面时，
+   * 下层场景必须冻结输入并暂停自动计时，否则面板背后地块会被误点、时间照走。
+   */
+  'craft:opened': Record<string, never>;
+  'craft:closed': Record<string, never>;
+
+  /** 音量面板开合：同上，模态浮层占用期间冻结下层输入与计时 */
+  'volume:opened': Record<string, never>;
+  'volume:closed': Record<string, never>;
+
+  /** 时空管理面板开合：同上 */
+  'slot:opened': Record<string, never>;
+  'slot:closed': Record<string, never>;
+
+  /** 流速下拉开合：同上 */
+  'speed:opened': Record<string, never>;
+  'speed:closed': Record<string, never>;
 }
 
 /** 全部合法事件名 */

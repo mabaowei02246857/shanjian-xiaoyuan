@@ -550,6 +550,16 @@ export class FarmScene extends Phaser.Scene {
       // 菜单面板（含「时空管理」）：开着时地块必须冻住
       bus.on('menu:opened', () => this.setFarmInputEnabled(false)),
       bus.on('menu:closed', () => this.setFarmInputEnabled(true)),
+      // 制造 / 音量 / 时空管理 / 流速下拉：同为模态浮层，
+      // 打开时冻结下层输入并暂停自动计时，关闭后恢复（与上面几类同一闸门）
+      bus.on('craft:opened', () => this.setFarmInputEnabled(false)),
+      bus.on('craft:closed', () => this.setFarmInputEnabled(true)),
+      bus.on('volume:opened', () => this.setFarmInputEnabled(false)),
+      bus.on('volume:closed', () => this.setFarmInputEnabled(true)),
+      bus.on('slot:opened', () => this.setFarmInputEnabled(false)),
+      bus.on('slot:closed', () => this.setFarmInputEnabled(true)),
+      bus.on('speed:opened', () => this.setFarmInputEnabled(false)),
+      bus.on('speed:closed', () => this.setFarmInputEnabled(true)),
       // 世界数据整体换了一份（清档重开 / 切换平行时空 / 新建时空）：
       // 地块、杂物、角色位置、节气色都要跟着重绘。两条事件走同一个重绘方法 ——
       // 从 A 时空切到 B 时空时，内存里的世界还是 A 的画，不重绘就是「进度对不上画面」。
