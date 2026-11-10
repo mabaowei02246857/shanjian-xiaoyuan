@@ -336,8 +336,8 @@ export class UIScene extends Phaser.Scene {
   debugPanelOpen(id: string): boolean {
     if (id === 'craft') return this.craftPanel?.visible ?? false;
     if (id === 'volume') return this.volumePanel?.visible ?? false;
-    if (id === 'help') return this.helpPanel.visible;
-    return this.menuPanel.visible;
+    if (id === 'help') return this.helpPanel?.visible ?? false;
+    return this.menuPanel?.visible ?? false;
   }
 
   /** 测试专用：流速下拉是否展开 */
@@ -1466,7 +1466,7 @@ export class UIScene extends Phaser.Scene {
 
   /** 测试专用：时空面板是否开着 */
   debugSlotPanelOpen(): boolean {
-    return this.slotPanel.visible;
+    return this.slotPanel?.visible ?? false;
   }
 
   /**
@@ -1518,12 +1518,12 @@ export class UIScene extends Phaser.Scene {
 
   /** 测试专用：菜单此刻是否开着（点菜单项后应当自动收回） */
   debugMenuOpen(): boolean {
-    return this.menuPanel.visible;
+    return this.menuPanel?.visible ?? false;
   }
 
   /** 测试专用：说明面板此刻是否开着 */
   debugHelpOpen(): boolean {
-    return this.helpPanel.visible;
+    return this.helpPanel?.visible ?? false;
   }
 
   /**

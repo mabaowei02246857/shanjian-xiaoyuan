@@ -199,6 +199,54 @@ async function evaluate(client, expression) {
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
+/**
+ * 构造带「跳过开屏 + 唯一防缓存参数」的游戏 URL。
+ *
+ * 为什么不用 Page.reload：独立 Edge + CDP 下 reload / 同 URL navigate 容易命中
+ * Back-Forward Cache，开屏延时器与场景 launch 被冻结，FarmScene/UIScene 起不来
+ * （探针表现为面板成员 undefined、场景清单只剩 SplashScene）。navigate 到带唯一
+ * `_=` 参数的新 URL 会强制创建全新文档，绕开 BFCache；`skipSplash=1` 让开屏场景
+ * 直接 start FarmScene，不依赖会被冻结的 2600ms 延时器。
+ */
+function gameUrl(base, salt) {
+  const u = new URL(base);
+  u.searchParams.set('skipSplash', '1');
+  u.searchParams.set('_', String(salt));
+  return u.toString();
+}
+
+// 页面内读取场景激活状态（hasGame / FarmScene / UIScene / 场景 key 清单）
+const READY_EXPR = `(() => {
+  const s = window.__SJY__;
+  if (!s || !s.game) return { hasGame: false, farmActive: false, uiActive: false, scenes: [] };
+  const g = s.game;
+  return {
+    hasGame: true,
+    farmActive: g.scene.isActive('FarmScene'),
+    uiActive: g.scene.isActive('UIScene'),
+    scenes: g.scene.getScenes(true).map((x) => x.scene.key),
+  };
+})()`;
+
+/**
+ * 轮询直到 FarmScene 与 UIScene 都激活。
+ *
+ * 旧链路只等 canvas 挂载就继续：canvas 在 SplashScene 阶段就已存在，此时
+ * FarmScene/UIScene 尚未 launch，后续探针直接解引用面板成员会硬崩中断整条冒烟。
+ * 这里以「两个玩法场景都 active」作为就绪判据，超时附当前场景清单便于定位。
+ */
+async function waitForGameReady(client, timeoutMs = 15000) {
+  const deadline = Date.now() + timeoutMs;
+  let last = null;
+  while (Date.now() < deadline) {
+    last = await evaluate(client, READY_EXPR);
+    if (last.hasGame && last.farmActive && last.uiActive) return last;
+    await sleep(150);
+  }
+  const scenes = (last?.scenes ?? []).join(', ') || '(无)';
+  throw new Error(`等待 FarmScene/UIScene 激活超时（${timeoutMs}ms）。当前场景：${scenes}`);
+}
+
 // ---------------------------------------------------------------------------
 // PNG 解码（仅支持 8 位非隔行，足够覆盖 Chromium 截图）
 // ---------------------------------------------------------------------------
@@ -494,13 +542,11 @@ async function main() {
 
   // 清掉上一轮留下的存档，保证从确定状态开始（否则断言不可重复）
   await evaluate(client, 'localStorage.clear()');
-  await client.send('Page.reload', { ignoreCache: true });
-  await sleep(2600);
-  for (let i = 0; i < 40; i += 1) {
-    if (await evaluate(client, `!!document.querySelector('canvas')`)) break;
-    await sleep(150);
-  }
-  await sleep(700);
+  // 强制全新文档（绕开 BFCache），并跳过开屏；再轮询到 FarmScene/UIScene 激活
+  await client.send('Page.navigate', { url: gameUrl(URL_OF_GAME, Date.now()) });
+  const boot = await waitForGameReady(client, 15000);
+  await sleep(400);
+  check('FarmScene / UIScene 已激活', boot.farmActive && boot.uiActive, `场景：${boot.scenes.join(', ')}`);
   // 底部这一条 2026-10-08 改成贴视口下沿的横排，坐标随窗口变 ——
   // 先从页面取一次，后面所有点/采样都用它（写死的数字会静默点空）
   await refreshLayoutFromPage(client);
@@ -668,9 +714,9 @@ async function main() {
   const plotBeforeReload = JSON.stringify(await evaluate(client, `window.__SJY__.debug.plot(0, 0)`));
   const moneyBeforeReload = await evaluate(client, `window.__SJY__.debug.money()`);
 
-  await client.send('Page.reload', { ignoreCache: true });
-  await sleep(2800);
-  await sleep(700);
+  await client.send('Page.navigate', { url: gameUrl(URL_OF_GAME, Date.now()) });
+  await waitForGameReady(client, 15000);
+  await sleep(400);
   const t2 = await viewportTransform(client);
 
   const dayAfterReload = await evaluate(client, `window.__SJY__.debug.day()`);

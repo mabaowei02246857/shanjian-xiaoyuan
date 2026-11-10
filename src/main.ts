@@ -519,8 +519,8 @@ game.events.once(Phaser.Core.Events.READY, () => {
     },
     /** 某个面板当前是否开着（只读 —— 别用 openPanel 来查，它会顺手把面板打开） */
     panelOpen: (id: string) => {
-      const ui = game.scene.getScene('UIScene') as unknown as { debugPanelOpen: (i: string) => boolean };
-      return ui.debugPanelOpen(id);
+      const ui = game.scene.getScene('UIScene') as unknown as { debugPanelOpen: (i: string) => boolean } | null;
+      return ui ? ui.debugPanelOpen(id) : false;
     },
     /** 打开某个面板（craft / volume / help / menu），返回是否开成了 */
     openPanel: (id: string) => {
@@ -591,8 +591,8 @@ game.events.once(Phaser.Core.Events.READY, () => {
     },
     /** 下层玩法输入此刻是否放行（2026-10-04：面板打开时必须为 false） */
     inputGateOpen: () => {
-      const scene = game.scene.getScene('FarmScene') as unknown as { inputGateOpen: boolean };
-      return scene.inputGateOpen;
+      const scene = game.scene.getScene('FarmScene') as unknown as { inputGateOpen: boolean } | null;
+      return scene ? scene.inputGateOpen : true;
     },
     /** 当前手持工具（测「菜单里按数字不该换工具」） */
     toolNow: () => {
@@ -792,8 +792,8 @@ game.events.once(Phaser.Core.Events.READY, () => {
     slotPanelOpen: () => {
       const ui = game.scene.getScene('UIScene') as unknown as {
         debugSlotPanelOpen: () => boolean;
-      };
-      return ui.debugSlotPanelOpen();
+      } | null;
+      return ui ? ui.debugSlotPanelOpen() : false;
     },
     /** 面板上第 i 行（时空条目）的中心点，设计坐标 */
     slotRowPoint: (i: number) => {
@@ -823,14 +823,14 @@ game.events.once(Phaser.Core.Events.READY, () => {
       return true;
     },
     menuOpen: () => {
-      const ui = game.scene.getScene('UIScene') as unknown as { debugMenuOpen: () => boolean };
-      return ui.debugMenuOpen();
+      const ui = game.scene.getScene('UIScene') as unknown as { debugMenuOpen: () => boolean } | null;
+      return ui ? ui.debugMenuOpen() : false;
     },
 
     /** 说明面板是否开着（用来验「点菜单项后菜单让位给内容」） */
     helpOpen: () => {
-      const ui = game.scene.getScene('UIScene') as unknown as { debugHelpOpen: () => boolean };
-      return ui.debugHelpOpen();
+      const ui = game.scene.getScene('UIScene') as unknown as { debugHelpOpen: () => boolean } | null;
+      return ui ? ui.debugHelpOpen() : false;
     },
 
     /** 提示条当前的不透明度（2026-10-04：应淡到 0，不能停在 0.3 半透明） */
