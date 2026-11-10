@@ -208,21 +208,30 @@ export class SaveSystem {
     if (name.length > MAX_SLOT_NAME_LEN) {
       return { ok: false, reason: `名字最多 ${MAX_SLOT_NAME_LEN} 个字` };
     }
-    const index = this.readIndex();
-    if (index.length >= MAX_SLOTS) {
+    const meta = this.allocateSlot(name);
+    if (!meta) {
       return { ok: false, reason: `最多保留 ${MAX_SLOTS} 个时空，先删掉不用的` };
     }
+    this.activeSlotId = meta.id;
+    try {
+      this.store.set(ACTIVE_SLOT_KEY, meta.id);
+    } catch {
+      // 记不住上次进哪个时空而已，不影响本局
+    }
+    return { ok: true, slot: meta };
+  }
 
+  /**
+   * 分配一个新槽位并写索引，**不设激活槽、不写存档**。
+   * 给「创建时空」与「导入存档」共用；导入走这里才能把外部存档原样写进新槽。
+   */
+  private allocateSlot(name: string): SlotMeta | null {
+    const index = this.readIndex();
+    if (index.length >= MAX_SLOTS) return null;
     const id = this.nextSlotId(index);
     const meta: SlotMeta = { id, name, createdAt: this.now() };
     this.writeIndex([...index, meta]);
-    this.activeSlotId = id;
-    try {
-      this.store.set(ACTIVE_SLOT_KEY, id);
-    } catch {
-      // 同上，不影响创建
-    }
-    return { ok: true, slot: meta };
+    return meta;
   }
 
   /** 重命名一个时空。id 不存在时返回 false */
@@ -324,6 +333,55 @@ export class SaveSystem {
     if (!this.activeSlotId) return null;
     const data = this.readSlot(this.activeSlotId);
     return data ? JSON.stringify(data, null, 2) : null;
+  }
+
+  /**
+   * 导入一份外部存档 JSON：校验通过后写进一个**新时空**，不覆盖任何现有进度。
+   *
+   * - JSON 损坏 / 版本不符 / 结构不全 → 返回失败原因，不写存储；
+   * - 槽位已满 → 失败，不留半拉槽位；
+   * - 写入失败时回滚刚分配的槽位，避免留下一个空时空；
+   * - 导入后**不自动切到新时空**，由调用方（界面）决定是否进入；
+   * - 原存档的 `savedAt` 与字段原样保留，往返导出/导入不丢进度。
+   */
+  importJSON(
+    raw: string,
+    rawName?: string,
+  ): { ok: true; slot: SlotMeta } | { ok: false; reason: string } {
+    const text = (raw ?? '').trim();
+    if (!text) return { ok: false, reason: '存档文件是空的' };
+
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(text);
+    } catch {
+      return { ok: false, reason: '存档文件不是有效的 JSON' };
+    }
+    const data = validateSave(parsed);
+    if (!data) return { ok: false, reason: '存档版本不符或已损坏，无法导入' };
+
+    const index = this.readIndex();
+    if (index.length >= MAX_SLOTS) {
+      return { ok: false, reason: `最多保留 ${MAX_SLOTS} 个时空，先删掉不用的` };
+    }
+
+    let name = (rawName ?? '').trim();
+    if (!name) name = '导入存档';
+    if (name.length > MAX_SLOT_NAME_LEN) name = name.slice(0, MAX_SLOT_NAME_LEN);
+
+    const meta = this.allocateSlot(name);
+    if (!meta) {
+      return { ok: false, reason: `最多保留 ${MAX_SLOTS} 个时空，先删掉不用的` };
+    }
+
+    try {
+      this.store.set(this.slotKey(meta.id), JSON.stringify(data));
+    } catch {
+      // 回滚索引里刚分配的空槽，避免留下一个没有存档的时空
+      this.writeIndex(this.readIndex().filter((s) => s.id !== meta.id));
+      return { ok: false, reason: '本地存储写入失败，存档未导入' };
+    }
+    return { ok: true, slot: meta };
   }
 
   // ------------------------------------------------------------------

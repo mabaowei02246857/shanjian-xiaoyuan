@@ -3,7 +3,7 @@ import { describe, expect, it } from 'vitest';
 import { CROPS, CROP_BY_ID } from '../src/data/crops';
 import { produceId, seedId } from '../src/data/items';
 import { AnalyticsSystem } from '../src/systems/analyticsSystem';
-import { SaveSystem, SAVE_KEY, SAVE_VERSION } from '../src/systems/saveSystem';
+import { SaveSystem, SAVE_KEY, SAVE_VERSION, MAX_SLOT_NAME_LEN } from '../src/systems/saveSystem';
 import type { SaveSnapshot } from '../src/systems/saveSystem';
 import { createDefaultStore, createMemoryStore } from '../src/systems/storage';
 import { deleteSlotById } from '../src/session';
@@ -119,6 +119,69 @@ describe('SaveSystem —— 写入与读取', () => {
     expect(w.save.exportJSON()).toBeNull();
     w.save.save(snapshotOf(w));
     expect(w.save.exportJSON()).toContain('"version"');
+  });
+});
+
+describe('SaveSystem —— 存档导入（exportJSON 的往返）', () => {
+  it('合法存档导入为新槽，字段一致，且不覆盖原槽、不自动切过去', () => {
+    const w = makeWorld();
+    w.save.save(snapshotOf(w));
+    const originalId = w.save.activeSlot!;
+    const json = w.save.exportJSON();
+    expect(json).not.toBeNull();
+
+    const r = w.save.importJSON(json!);
+    expect(r.ok).toBe(true);
+    if (!r.ok) return;
+
+    // 新槽是另一个 id，原槽仍在
+    expect(r.slot.id).not.toBe(originalId);
+    expect(w.save.listSlots()).toHaveLength(2);
+
+    // 导入后不自动激活新槽
+    expect(w.save.activeSlot).toBe(originalId);
+
+    // 切到新槽能读回同样的进度
+    expect(w.save.setActiveSlot(r.slot.id)).toBe(true);
+    const restored = w.save.load();
+    expect(restored?.day).toBe(w.time.currentDay);
+    expect(restored?.money).toBe(w.economy.money);
+  });
+
+  it('损坏 JSON / 版本不符 / 空串都失败，且不留空槽', () => {
+    const w = makeWorld();
+    const before = w.save.listSlots().length;
+
+    expect(w.save.importJSON('').ok).toBe(false);
+    expect(w.save.importJSON('{not json').ok).toBe(false);
+    expect(
+      w.save.importJSON(
+        JSON.stringify({
+          version: 0,
+          day: 1,
+          money: 0,
+          inventory: {},
+          relations: {},
+          farm: { cols: 20, rows: 13, plots: [] },
+        }),
+      ).ok,
+    ).toBe(false);
+
+    expect(w.save.listSlots()).toHaveLength(before);
+  });
+
+  it('槽名缺省用「导入存档」，超长截断到字数上限', () => {
+    const w = makeWorld();
+    w.save.save(snapshotOf(w));
+    const json = w.save.exportJSON()!;
+
+    const r1 = w.save.importJSON(json);
+    expect(r1.ok).toBe(true);
+    if (r1.ok) expect(r1.slot.name).toBe('导入存档');
+
+    const r2 = w.save.importJSON(json, '一'.repeat(30));
+    expect(r2.ok).toBe(true);
+    if (r2.ok) expect(r2.slot.name).toHaveLength(MAX_SLOT_NAME_LEN);
   });
 });
 
