@@ -57,7 +57,10 @@ describe('分层约束', () => {
   it('只有场景层与入口 import Phaser', () => {
     const withPhaser = FILES.filter((f) => /from\s+['"]phaser['"]/.test(f.text)).map((f) => f.rel);
     for (const rel of withPhaser) {
-      expect(rel.startsWith('scenes/') || rel === 'main.ts', `${rel} 不该直接依赖 Phaser`).toBe(true);
+      expect(
+        rel.startsWith('scenes/') || rel.startsWith('debug/') || rel === 'main.ts',
+        `${rel} 不该直接依赖 Phaser`,
+      ).toBe(true);
     }
     // 场景层确实在用 Phaser（反向确认上面的正则没写错）
     expect(withPhaser.length).toBeGreaterThan(0);
@@ -154,6 +157,8 @@ describe('埋点约束（约束三）', () => {
     //   main.ts —— 入口/装配模块，场景数组、布局钩子与调试探针都在这里。
     //     它调的 analytics 只出现在 __SJY__.debug 下（给端到端测试读的只读探针），
     //     与同一处已经在调的 farm.plotAt / inventory.countOf 是同一类东西。
+    //   debug/probes.ts —— 由 main.ts 抽出的调试/测试探针模块（与 main.ts 同属装配层），
+    //     analytics 调用同样只服务于 __SJY__.debug 只读钩子，不参与玩法判定。
     // 玩法场景（FarmScene / UIScene / ShopScene …）与系统层仍然一律不得触碰 analytics。
     const allowed = new Set([
       'systems/analyticsSystem.ts',
@@ -161,6 +166,7 @@ describe('埋点约束（约束三）', () => {
       'session.ts',
       'scenes/MetricsScene.ts',
       'main.ts',
+      'debug/probes.ts',
     ]);
     const offenders = FILES.filter((f) => {
       if (allowed.has(f.rel)) return false;
