@@ -2,6 +2,7 @@ import type { PlotAction, PlotLifecycle, SeasonId } from './game';
 import type { ToolId } from '../data/tools';
 import type { Quality } from '../data/items';
 import type { GiftTaste } from '../data/gifts';
+import type { WeatherType } from '../data/weather';
 
 /** 背包格子（载荷里只带最小信息，界面按 itemId 查物品表） */
 export interface InventorySlotPayload {
@@ -45,6 +46,8 @@ export interface GameEventMap {
   };
   /** 时间流速被切换（H3 的自变量，见《技术栈》§8） */
   'time:speedChanged': { speed: number };
+  /** 当日天气确定（B1）：日期推进后天气变化时广播 */
+  'weather:changed': { weather: WeatherType; day: number };
 
   /** 场景提示出现（用于验证 H1，见附录 D） */
   'hint:shown': { hintId: string; x: number; y: number; day: number };

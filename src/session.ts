@@ -16,6 +16,7 @@ import type { HotbarSystem } from './systems/hotbarSystem';
 import type { InventorySystem } from './systems/inventorySystem';
 import type { RelationSystem } from './systems/relationSystem';
 import type { QuestSystem } from './systems/questSystem';
+import type { WeatherSystem } from './systems/weatherSystem';
 import type { SaveSnapshot, SaveSystem } from './systems/saveSystem';
 import type { TimeSystem } from './systems/timeSystem';
 import { DEFAULT_SPEED_MINUTES } from './systems/timeSystem';
@@ -53,6 +54,8 @@ export interface GameWorld {
   delivery: DeliverySystem;
   /** 村民委托 / 告示板：当日委托与交差状态（A5） */
   quest: QuestSystem;
+  /** 当日天气（B1）：日期纯派生，广播 weather:changed */
+  weather: WeatherSystem;
 }
 
 /** 开局赠送的种子包数。太少会让玩家一上来就被迫跑商店，太多则经济压力消失 */

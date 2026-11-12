@@ -14,7 +14,7 @@ import {
   stepZoom,
   viewportWidth,
 } from '../layout';
-import { advanceOneDay, facility, farm, hotbar, inventory, startupBoot, saveNow, time } from '../context';
+import { advanceOneDay, facility, farm, hotbar, inventory, startupBoot, saveNow, time, weather } from '../context';
 import { FACILITIES, type Facility } from '../data/facilities';
 import { HUD_BOTTOM_H } from './bottomBarLayout';
 import { CROP_BY_ID } from '../data/crops';
@@ -58,6 +58,7 @@ import {
 import type { RegionId } from '../data/worldMap';
 import type { SeasonColors } from '../data/seasons';
 import { SEASONS } from '../data/seasons';
+import type { WeatherType } from '../data/weather';
 import { flags } from '../session';
 import { getStage } from '../systems/cropSystem';
 import { DEBRIS_MATERIAL } from '../systems/farmSystem';
@@ -295,6 +296,8 @@ export class FarmScene extends Phaser.Scene {
   private lastFacilityHitAt = 0;
   /** 黑夜遮罩：按当天进度从黄昏渐入到入夜（盖在场景上、UI 之下） */
   private nightOverlay!: Phaser.GameObjects.Rectangle;
+  /** 天气氛围遮罩（B1）：晴透明 / 阴天灰 / 雨天冷蓝，深度在黑夜遮罩之下 */
+  private weatherOverlay!: Phaser.GameObjects.Rectangle;
   /** 本游戏日是否已强制回家过一次（换日重置） */
   private nightRestSent = false;
   /** 河里的水车（修好后出现并转动） */
@@ -457,6 +460,7 @@ export class FarmScene extends Phaser.Scene {
     this.createPlayer();
     this.createCurtain();
     this.createNightOverlay();
+    this.createWeatherOverlay();
     // 抛竿的临时图形层（力度条、落点预览）：只建一次，每帧 clear 后重画
     this.castGfx = this.add.graphics().setDepth(DEPTH_CURSOR + 2);
     this.bindFishing();
@@ -533,6 +537,8 @@ export class FarmScene extends Phaser.Scene {
           this.refreshAllPlots();
         }
       }),
+      // 天气变化：切换氛围遮罩浓度（B1）
+      bus.on('weather:changed', (p) => this.applyWeatherShade(p.weather)),
       // 摊位开合：冻结 / 恢复本场景输入
       bus.on('shop:opened', () => this.setFarmInputEnabled(false)),
       bus.on('shop:closed', () => this.setFarmInputEnabled(true)),
@@ -605,6 +611,8 @@ export class FarmScene extends Phaser.Scene {
     this.curtain.setPosition(this.player.x, this.player.y);
     // 黑夜遮罩同步：按当天进度调浓度，入夜自动送回屋内
     this.applyNightShade();
+    // 天气遮罩位置跟随角色（浓度由 weather:changed 切换，见 applyWeatherShade）
+    this.weatherOverlay?.setPosition(this.player.x, this.player.y);
     // 树遮挡透明：绕到树冠后方时树叶变淡（不依赖输入门控，站定也生效）
     this.updateTreeOcclusion();
 
@@ -3678,6 +3686,28 @@ export class FarmScene extends Phaser.Scene {
     this.nightOverlay = this.add
       .rectangle(0, 0, 4096, 4096, 0x0a1430, 0)
       .setDepth(5000);
+  }
+
+  /** 天气氛围遮罩（B1）：与黑夜遮罩同构的大矩形，跟随玩家位置 */
+  private createWeatherOverlay(): void {
+    this.weatherOverlay = this.add
+      .rectangle(0, 0, 4096, 4096, 0xffffff, 0)
+      .setDepth(4900);
+    this.applyWeatherShade(weather.currentWeather);
+  }
+
+  /** 按当日天气切换遮罩浓度；晴透、阴灰、雨冷蓝。雨线粒子等复杂视觉留界面板块 */
+  private applyWeatherShade(w: WeatherType): void {
+    const overlay = this.weatherOverlay;
+    if (!overlay) return;
+    if (w === 'rain') {
+      overlay.setFillStyle(0x2c3e57, 0.2);
+    } else if (w === 'cloudy') {
+      overlay.setFillStyle(0x6b7280, 0.12);
+    } else {
+      overlay.setFillStyle(0xffffff, 0);
+    }
+    overlay.setPosition(this.player.x, this.player.y);
   }
 
   /** 每帧按当天进度刷新黑夜遮罩浓度，并在入夜时强制回家休息 */

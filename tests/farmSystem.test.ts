@@ -203,7 +203,9 @@ describe('FarmSystem —— 枯萎由时间驱动', () => {
     const wilted = collect(w.bus, 'crop:wilted');
     const changes = collect(w.bus, 'plot:stateChanged');
 
-    for (let i = 0; i < WILT_AFTER_DRY_DAYS; i += 1) {
+    // B1 起雨天会自动浇水，day4 是雨天会打断连续干旱；推进到 day7（day5/6/7 连续
+    // 三个非雨旱日）才达到枯萎阈值。
+    for (let i = 0; i < 6; i += 1) {
       w.time.advanceDay();
       w.farm.refreshAfterDayAdvance();
     }
@@ -244,7 +246,8 @@ describe('FarmSystem —— 枯萎由时间驱动', () => {
     w.farm.act(0, 0);
     w.farm.act(0, 0, { seedItemId: SEED });
     w.farm.act(0, 0);
-    for (let i = 0; i < WILT_AFTER_DRY_DAYS; i += 1) {
+    // 跨过 day4 雨天（见上一用例注释），推进到 day7 连续断水达阈值
+    for (let i = 0; i < 6; i += 1) {
       w.time.advanceDay();
       w.farm.refreshAfterDayAdvance();
     }
@@ -576,7 +579,8 @@ describe('工具门槛 —— 干不同的活用不同的工具', () => {
     w.inventory.add(SEED, 2);
     w.farm.act(0, 0); // 旧方式：无 tool 参数，视为万能工具（兼容既有用例）
     w.farm.act(0, 0, { seedItemId: SEED });
-    for (let i = 0; i < WILT_AFTER_DRY_DAYS; i += 1) w.time.advanceDayManually();
+    // 跨过 day4 雨天（B1 雨天自动浇水），确保地块进入枯苗态
+    for (let i = 0; i < 6; i += 1) w.time.advanceDayManually();
 
     const r = w.farm.act(0, 0, { tool: 'sickle' });
     expect(r.ok).toBe(true);

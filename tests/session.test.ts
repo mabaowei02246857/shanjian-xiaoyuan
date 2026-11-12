@@ -377,7 +377,8 @@ describe('advanceOneDay —— 推进一日（按钮与快捷键共用这一份�
     w.farm.act(0, 0); // 第 1 日浇水
 
     const wilted = collect(w.bus, 'crop:wilted');
-    for (let i = 0; i < 3; i += 1) advanceOneDay(w.world);
+    // 跨过 day4 雨天（B1 雨天自动浇水会打断断水），推进到 day7 连续断水达阈值
+    for (let i = 0; i < 6; i += 1) advanceOneDay(w.world);
 
     expect(w.farm.lifecycleAt(0, 0)).toBe('wilted');
     expect(wilted).toHaveLength(1);

@@ -13,7 +13,7 @@ import {
   STEP_FILES,
 } from '../data/sfx';
 import type { SynthSfx } from '../data/sfx';
-import { audio, time } from '../context';
+import { audio, time, weather } from '../context';
 import { BgmSynth } from '../systems/bgmSynth';
 import { SfxSynth } from '../systems/sfxSynth';
 
@@ -156,6 +156,8 @@ export class SfxScene extends Phaser.Scene {
         if (p.seasonIndex !== this.ambientSeason) this.setAmbient(p.seasonIndex);
         this.bgm?.setSeason(time.currentSeason.id);
       }),
+      // 天气变化（B1）：雨天覆盖为雨声，其余日子回到节气环境声
+      bus.on('weather:changed', () => this.setAmbient(time.currentSeasonIndex)),
     );
 
     // 音量设置变更 → 立即作用于三条通道（需求 9）
@@ -346,8 +348,11 @@ export class SfxScene extends Phaser.Scene {
       this.ambient = null;
     }
 
+    // 雨天（B1）覆盖为雨声；非雨天回到节气环境声。雨声文件已在缓存名单内，存在性检查照常。
     const seasonId = time.currentSeason.id;
-    const mapping = AMBIENT_BY_SEASON[seasonId];
+    const mapping = weather.isRainy
+      ? { file: 'rain' as const, volume: 0.12, loop: true }
+      : AMBIENT_BY_SEASON[seasonId];
     if (!mapping) return;
 
     // 环境声同样先检查缓存：单文件版里没有它，直接 add/play 会抛异常

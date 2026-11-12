@@ -117,6 +117,7 @@ export class AnalyticsSystem {
 
     this.bus.on('time:changed', (p) => this.record('time:changed', p));
     this.bus.on('time:speedChanged', (p) => this.record('time:speedChanged', p));
+    this.bus.on('weather:changed', (p) => this.record('weather:changed', p));
     this.bus.on('hint:shown', (p) => this.record('hint:shown', p));
 
     this.bus.on('plot:acted', (p) => this.record('plot:acted', p));

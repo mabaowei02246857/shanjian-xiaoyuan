@@ -41,6 +41,7 @@ export const EVENT_SPECS: Readonly<Record<string, EventSpec>> = {
   'session:start': { label: '开局', category: 'meta' },
   'time:changed': { label: '时间推进', category: 'meta' },
   'time:speedChanged': { label: '改时间流速', category: 'meta' },
+  'weather:changed': { label: '天气变化', category: 'meta' },
   'audio:volumeChanged': { label: '改音量', category: 'meta' },
   'hint:shown': { label: '场景提示', category: 'meta' },
   'day:end': { label: '一天结束', category: 'meta' },

@@ -3,6 +3,7 @@ import { CROP_BY_ID } from '../data/crops';
 import { ITEM_BY_ID, qualityProduceId } from '../data/items';
 import { debrisRegrowDays, daysUntilRegrown, hasRegrown, isDebrisRenewable } from '../data/regrow';
 import { TOOLS_BY_ID, toolForAction, type ToolId } from '../data/tools';
+import { isRainy } from '../data/weather';
 import { createEmptyPlot } from '../types/game';
 import type { DebrisKind, PlotAction, PlotLifecycle, PlotState } from '../types/game';
 import { getStage, getYield, gradeCrop, isSeasonFit } from './cropSystem';
@@ -125,7 +126,9 @@ export class FarmSystem {
     // 读到的还是旧日期；time:changed 在 day 已更新后广播，时序正确。
     // witherReported 集合防重，读档（setDay）触发的重复检测不会误报。
     this.bus.on('time:changed', () => {
-      if (this.autoWater) this.autoWaterAll();
+      // 水车已修，或当天下雨（B1）：都自动浇一遍。顺序仍在枯萎检测之前，
+      // 浇过的地不该在同一次推进里被判枯萎。
+      if (this.autoWater || isRainy(this.time.currentDay)) this.autoWaterAll();
       this.refreshAfterDayAdvance();
       this.refreshDebrisRegrowth();
     });
