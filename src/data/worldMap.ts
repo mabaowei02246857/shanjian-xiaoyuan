@@ -25,8 +25,11 @@ import { GRID_ORIGIN_Y, REGION_ROWS, TILE, VIEW_HEIGHT, VIEW_WIDTH, WORLD_HEIGHT
 /** 每个区域的高度（像素）= 一屏。见 config.ts 的 REGION_ROWS */
 export const REGION_HEIGHT = REGION_ROWS * TILE;
 
-export const REGION_IDS = ['yard', 'room', 'village', 'river'] as const;
+export const REGION_IDS = ['yard', 'room', 'village', 'river', 'n1', 'n2', 'n3'] as const;
 export type RegionId = (typeof REGION_IDS)[number];
+
+/** 室内区域：自家屋内与三间邻居室内。室内隐藏户外工具条、脚步声/门音效按室内处理。 */
+export const INTERIOR_REGION_IDS: readonly RegionId[] = ['room', 'n1', 'n2', 'n3'];
 
 export interface RegionSpec {
   id: RegionId;
@@ -38,16 +41,22 @@ export interface RegionSpec {
 }
 
 /**
- * 四个区域 —— 上下相接，每个正好一屏。
+ * 七个区域 —— 上下相接，每个正好一屏。
  *
- * 为什么是四个而不是「一张大地图」：见 config.ts 里 WORLD_HEIGHT 的注释。
+ * 为什么是「一屏一区」而不是「一张大地图」：见 config.ts 里 WORLD_HEIGHT 的注释。
  * 一句话：拼接会让每一区都留下一段走不到的边，看起来像被隐形的墙挡住。
+ *
+ * n1/n2/n3 是三座村屋各自的室内，从邻居村对应门口的门格进入；与自家屋内
+ * （room）同属室内模型：四周留一圈墙，可走区比本区小一圈。
  */
 export const REGIONS: Record<RegionId, RegionSpec> = {
   yard: { id: 'yard', name: '院子', row: 0, top: 0 },
   room: { id: 'room', name: '屋内', row: 20, top: 640 },
   village: { id: 'village', name: '邻居村', row: 40, top: 1280 },
   river: { id: 'river', name: '河边', row: 60, top: 1920 },
+  n1: { id: 'n1', name: '陈伯家', row: 80, top: 2560 },
+  n2: { id: 'n2', name: '阿云家', row: 100, top: 3200 },
+  n3: { id: 'n3', name: '小满家', row: 120, top: 3840 },
 };
 
 /** 遍历顺序（小地图与测试用它） */
@@ -135,6 +144,15 @@ export const ROOM_RECT: Rect = { x1: 1, y1: 21, x2: COLS - 1, y2: 38 };
 export const VILLAGE_RECT: Rect = { x1: 0, y1: 40, x2: COLS, y2: 59 };
 /** 河岸（含东侧码头）：铺满整区 */
 export const RIVERBANK_RECT: Rect = { x1: 0, y1: 60, x2: COLS, y2: 69 };
+/**
+ * 三间邻居室内：与自家屋内同模型 —— 四周留一圈墙，可走区比本区小一圈。
+ * 分别对应 N01 陈伯 / N02 阿云 / N03 小满，门户见 DOORS。
+ */
+export const NEIGHBOR_ROOM_RECTS: readonly Rect[] = [
+  { x1: 1, y1: 81, x2: COLS - 1, y2: 98 }, // n1 陈伯家
+  { x1: 1, y1: 101, x2: COLS - 1, y2: 118 }, // n2 阿云家
+  { x1: 1, y1: 121, x2: COLS - 1, y2: 138 }, // n3 小满家
+];
 /** 屋门前走廊（门垫所在那行） */
 export const PORCH_RECT: Rect = { x1: 14, y1: 2, x2: 17, y2: 2 };
 /** 河面：不可走，但可点击钓鱼。占据河边区域的下半屏 */
@@ -173,6 +191,7 @@ const WALKABLE_RECTS: readonly Rect[] = [
   VILLAGE_RECT,
   RIVERBANK_RECT,
   PORCH_RECT,
+  ...NEIGHBOR_ROOM_RECTS,
 ];
 
 /** 自家农舍的占地：屋宽 112、高 100，底面在 y=118 → 格 13..16、0..3 */
@@ -267,6 +286,14 @@ export const DOORS: readonly DoorSpec[] = [
   // 村子 ↔ 河边
   { at: { x: 26, y: 56 }, to: { x: 14, y: 64 }, face: 'down', msg: '来到河边。带上鱼竿和鱼饵' },
   { at: { x: 4, y: 64 }, to: { x: 25, y: 56 }, face: 'left', msg: '回到村里' },
+  // 村屋 ↔ 各自室内（双向）。进门触发格在屋前走道第 44 行；室内门格开在北墙首行。
+  // 落点特意落在第 46 行，避开「回院子」路牌 (14,44) 与其他门户触发格。
+  { at: { x: 7, y: 44 }, to: { x: 7, y: REGIONS.n1.row + 2 }, face: 'down', msg: '走进陈伯家' },
+  { at: { x: 7, y: REGIONS.n1.row }, to: { x: 7, y: 46 }, face: 'down', msg: '从陈伯家出来' },
+  { at: { x: 16, y: 44 }, to: { x: 16, y: REGIONS.n2.row + 2 }, face: 'down', msg: '走进阿云家' },
+  { at: { x: 16, y: REGIONS.n2.row }, to: { x: 16, y: 46 }, face: 'down', msg: '从阿云家出来' },
+  { at: { x: 23, y: 44 }, to: { x: 23, y: REGIONS.n3.row + 2 }, face: 'down', msg: '走进小满家' },
+  { at: { x: 23, y: REGIONS.n3.row }, to: { x: 23, y: 46 }, face: 'down', msg: '从小满家出来' },
 ];
 
 /** 村屋底面在世界像素里的 y。屋与 NPC 都按它定位 */
@@ -300,6 +327,22 @@ export const NPC_SPOTS: ReadonlyArray<NpcSpot> = [
   { npcId: 'N02', x: 16, y: 43, houseX: 16 },
   { npcId: 'N03', x: 23, y: 43, houseX: 23 },
 ];
+
+/**
+ * 三间邻居室内的绘制配置：与 NPC_SPOTS 顺序一一对应（N01→n1 …）。
+ * 场景绘制按它逐间画墙、地板、家具与门格；门的双向传送见 DOORS。
+ */
+export const NEIGHBOR_ROOMS: ReadonlyArray<{
+  regionId: RegionId;
+  npcId: string;
+  houseX: number;
+  rect: Rect;
+}> = NPC_SPOTS.map((spot, i) => ({
+  regionId: ['n1', 'n2', 'n3'][i] as RegionId,
+  npcId: spot.npcId,
+  houseX: spot.houseX,
+  rect: NEIGHBOR_ROOM_RECTS[i],
+}));
 
 // ---------------------------------------------------------------------------
 // 杂项

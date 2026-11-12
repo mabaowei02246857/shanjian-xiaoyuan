@@ -14,7 +14,7 @@ import {
   WORLD_WIDTH,
 } from '../config';
 import { baseCanvasZoom, onViewportChange, viewportCenterX, viewportHeight, viewportWidth } from '../layout';
-import { DOORS, NPC_SPOTS, ORIGIN_X, REGIONS, REGION_BANDS, regionAtPlayer } from '../data/worldMap';
+import { DOORS, NPC_SPOTS, ORIGIN_X, REGIONS, REGION_BANDS, INTERIOR_REGION_IDS, regionAtPlayer } from '../data/worldMap';
 import { HELP_SECTIONS } from '../data/help';
 import { playerPos } from '../session';
 import { audio, craft, createNewSlot, deleteSlotById, economy, enterSlot, flags, hotbar, inventory, relation, restartGame, save, time, upgrades } from '../context';
@@ -1755,6 +1755,9 @@ export class UIScene extends Phaser.Scene {
       room: 0x6b5238,
       village: 0x7d6a3a,
       river: 0x2f6f8f,
+      n1: 0x6b5238,
+      n2: 0x745a3c,
+      n3: 0x5f4c34,
     };
     for (const b of REGION_BANDS) {
       g.fillStyle(bandColor[b.id] ?? 0x5b7a4a, 0.95);
@@ -1830,7 +1833,7 @@ export class UIScene extends Phaser.Scene {
     // 工具条只在**户外**显示，进屋即隐。背包与菜单按钮任何区域都留着 ——
     // 屋里用不到锄头镰刀，但「我有什么」和「下一天」在屋里照样要看。
     // （曾经把整组底部界面都藏掉，结果出生点就在屋里 —— 玩家开局第一屏是空的。）
-    const inRoom = spec.id === 'room';
+    const inRoom = INTERIOR_REGION_IDS.includes(spec.id);
     if (inRoom !== this.hudHidden) {
       this.hudHidden = inRoom;
       for (const obj of this.toolBarObjects) obj.setVisible(!inRoom);

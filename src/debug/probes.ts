@@ -13,7 +13,7 @@ import { GRID_ORIGIN_Y, RENDER_SCALE, TILE, VIEW_HEIGHT, WORLD_WIDTH } from '../
 import { currentZoom, legacyOffsetX, viewportHeight, viewportWidth } from '../layout';
 import { HUD_BOTTOM_H, bottomBarLayout } from '../scenes/bottomBarLayout';
 import { menuLayout } from '../scenes/menuLayout';
-import { ORIGIN_X, regionTop } from '../data/worldMap';
+import { ORIGIN_X, REGION_ORDER, regionTop } from '../data/worldMap';
 import { SPEED_OPTIONS } from '../systems/timeSystem';
 import { FACILITIES } from '../data/facilities';
 import type { Facility } from '../data/facilities';
@@ -179,7 +179,7 @@ export function buildProbes(game: Phaser.Game): Record<string, unknown> {
     /** 各区域的顶边 y（测试用，别在测试里写死） */
     regionTops: () => {
       const out: Record<string, number> = {};
-      for (const id of ['yard', 'room', 'village', 'river'] as const) out[id] = regionTop(id);
+      for (const id of REGION_ORDER) out[id] = regionTop(id);
       return out;
     },
     // 背包容量与物品（制造/扩容验证用，只读）

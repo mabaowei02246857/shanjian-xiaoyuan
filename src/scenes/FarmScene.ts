@@ -39,6 +39,7 @@ import {
   COOP_RECT,
   DOCK_RECT,
   MARKET_RECT,
+  NEIGHBOR_ROOMS,
   ORCHARD_RECT,
   ORIGIN_X as FARM_ORIGIN_X,
   REGION_HEIGHT,
@@ -448,6 +449,7 @@ export class FarmScene extends Phaser.Scene {
     this.createRoom();
     this.createVillage();
     this.createRiver();
+    this.createNeighborRooms();
     // 相机已按区封死、不外探（见 syncCameraRegion），不再需要边界遮罩；
     // 旧遮罩会反向盖住相邻区地板/庭院并在本区顶部留绿带。
     this.createEastAreas();
@@ -803,7 +805,11 @@ export class FarmScene extends Phaser.Scene {
 
   /** 某格是否在屋内（用来判断脚步声材质与门的进/出方向） */
   private isInsideRoom(x: number, y: number): boolean {
-    return x >= ROOM_RECT.x1 && x <= ROOM_RECT.x2 && y >= ROOM_RECT.y1 && y <= ROOM_RECT.y2;
+    const inHome = x >= ROOM_RECT.x1 && x <= ROOM_RECT.x2 && y >= ROOM_RECT.y1 && y <= ROOM_RECT.y2;
+    const inNeighbor = NEIGHBOR_ROOMS.some(
+      (n) => x >= n.rect.x1 && x <= n.rect.x2 && y >= n.rect.y1 && y <= n.rect.y2,
+    );
+    return inHome || inNeighbor;
   }
 
   /**
@@ -1034,6 +1040,136 @@ export class FarmScene extends Phaser.Scene {
   }
 
   /**
+   * 三间邻居室内（陈伯 / 阿云 / 小满）。
+   *
+   * 与自家屋内同模型：独占一屏、四面墙贴屏幕四边、四周留一圈墙。结构复用
+   * createRoom 的墙—地板—家具次序，只换地板/地毯/木作配色与少量家具摆位，
+   * 避免三间屋子一个模子糊出来。门格在北墙首行，出室回村由 DOORS 传送。
+   */
+  private createNeighborRooms(): void {
+    const palettes: Record<string, {
+      wall: number;
+      floor: number;
+      floorAlt: number;
+      seam: number;
+      rug: number;
+      wood: number;
+      woodInner: number;
+      bed: number;
+      bedSheet: number;
+      bedPillow: number;
+    }> = {
+      n1: {
+        wall: 0x5d4a33, floor: 0x8a6a45, floorAlt: 0x81623e, seam: 0x6b5233,
+        rug: 0x7a6a52, wood: 0x6f5442, woodInner: 0x8a6a45,
+        bed: 0x7a4a33, bedSheet: 0xd9c9a3, bedPillow: 0xf0e6d0,
+      },
+      n2: {
+        wall: 0x6b4f3a, floor: 0x9a7a52, floorAlt: 0x8f7148, seam: 0x755a3a,
+        rug: 0xa45252, wood: 0x7a5a45, woodInner: 0x9a7a52,
+        bed: 0x8a5540, bedSheet: 0xe6d3b0, bedPillow: 0xf4ecda,
+      },
+      n3: {
+        wall: 0x554a38, floor: 0x7f7a52, floorAlt: 0x757048, seam: 0x615c3a,
+        rug: 0x4e6b58, wood: 0x63563f, woodInner: 0x7f7a52,
+        bed: 0x6a5a40, bedSheet: 0xd8dcc0, bedPillow: 0xeef0dc,
+      },
+    };
+
+    for (const room of NEIGHBOR_ROOMS) {
+      this.drawNeighborRoom(room.regionId, room.houseX, palettes[room.regionId]);
+    }
+  }
+
+  /** 画单间邻居室内：墙、木地板、门槛、基础家具、绿植与出门提示。 */
+  private drawNeighborRoom(
+    regionId: RegionId,
+    doorX: number,
+    p: { wall: number; floor: number; floorAlt: number; seam: number; rug: number; wood: number; woodInner: number; bed: number; bedSheet: number; bedPillow: number },
+  ): void {
+    const g = this.add.graphics().setDepth(DEPTH_SCENERY);
+
+    const top = regionFirstRow(regionId) * TILE;
+    const bottom = top + REGION_HEIGHT;
+    const right = WORLD_WIDTH;
+    const roomLeft = TILE;
+    const roomRight = right - TILE;
+    const roomTop = top + TILE;
+    const roomBottom = bottom - TILE;
+
+    // 四面墙
+    g.fillStyle(p.wall);
+    g.fillRect(0, top, WORLD_WIDTH, TILE); // 北墙（门开在这里）
+    g.fillRect(0, bottom - TILE, WORLD_WIDTH, TILE); // 南墙
+    g.fillRect(0, top + TILE, TILE, REGION_HEIGHT - 2 * TILE); // 西墙
+    g.fillRect(right - TILE, top + TILE, TILE, REGION_HEIGHT - 2 * TILE); // 东墙
+
+    // 木地板：底色 + 隔行板条 + 横向拼缝
+    g.fillStyle(p.floor);
+    g.fillRect(roomLeft, roomTop, roomRight - roomLeft, roomBottom - roomTop);
+    g.fillStyle(p.floorAlt, 0.55);
+    for (let row = 1; row < (REGION_HEIGHT - 2 * TILE) / TILE; row += 2) {
+      g.fillRect(roomLeft, roomTop + row * TILE, roomRight - roomLeft, TILE);
+    }
+    g.lineStyle(1, p.seam, 1);
+    for (let y = roomTop; y <= roomBottom; y += TILE) {
+      g.lineBetween(roomLeft, y, roomRight, y);
+    }
+
+    // 门槛（北墙门格，与 DOORS 室内门格对应）
+    const doorPx = doorX * TILE;
+    g.fillStyle(p.floor);
+    g.fillRect(doorPx, top, TILE, TILE);
+    g.fillStyle(0xc9a54a, 0.9);
+    g.fillRect(doorPx + 4, top + 4, TILE - 8, TILE - 8);
+
+    // 床（西侧）
+    const bedX = TILE * 2;
+    const bedY = top + TILE * 2;
+    g.fillStyle(p.bed);
+    g.fillRect(bedX, bedY, 96, 144);
+    g.fillStyle(p.bedSheet);
+    g.fillRect(bedX + 6, bedY + 6, 84, 132);
+    g.fillStyle(p.bedPillow);
+    g.fillRect(bedX + 6, bedY + 6, 84, 34);
+
+    // 桌（北墙偏东，进门不挡主通道）
+    g.fillStyle(p.wood);
+    g.fillRect(TILE * 20, top + TILE * 3, 116, 64);
+    g.fillStyle(p.woodInner);
+    g.fillRect(TILE * 20 + 6, top + TILE * 3 + 6, 104, 52);
+
+    // 东墙立柜
+    g.fillStyle(p.wood);
+    g.fillRect(roomRight - 96, top + 180, 88, 180);
+    g.fillStyle(p.woodInner);
+    g.fillRect(roomRight - 90, top + 186, 36, 168);
+    g.fillRect(roomRight - 50, top + 186, 36, 168);
+
+    // 地毯（中央）
+    g.fillStyle(p.rug, 0.45);
+    g.fillRect(WORLD_WIDTH / 2 - 120, top + REGION_HEIGHT / 2 - 60, 240, 120);
+
+    // 一盆绿植柔化墙角
+    g.fillStyle(0x7a5a38);
+    g.fillRect(roomRight - 140, bottom - 40, 18, 14);
+    g.fillStyle(0x4e7a3e);
+    g.fillCircle(roomRight - 131, bottom - 46, 9);
+    g.fillCircle(roomRight - 138, bottom - 42, 6);
+    g.fillCircle(roomRight - 124, bottom - 42, 6);
+
+    addText(this, doorPx + TILE / 2, top + TILE + 6, '出门 → 村里', {
+      fontFamily: FONT_FAMILY,
+      fontSize: '12px',
+      color: '#3d2f18',
+    })
+      .setOrigin(0.5, 0)
+      .setDepth(DEPTH_SCENERY + 1);
+
+    this.makeDoorHotspot(doorX, regionFirstRow(regionId));
+  }
+
+  /**
    * 院子里的入户门与村口路牌。
    *
    * 从 createRoom 里拆出来：这两样长在院子里，却一度跟着「屋内」的绘制函数走，
@@ -1148,6 +1284,8 @@ export class FarmScene extends Phaser.Scene {
     for (const spot of NPC_SPOTS) {
       g.fillStyle(0xc9a54a, 0.7);
       g.fillRect((spot.houseX + 0.5) * TILE - 13, VILLAGE_HOUSE_BASE_Y + 2, 26, 14);
+      // 进门触发格在门前走道第 44 行（与 DOORS 的村屋→室内门对应）
+      this.makeDoorHotspot(spot.houseX, 44);
     }
 
     // 回院子（向北）与去河边（向南）的通道 —— 位置与 DOORS 里的传送格一致

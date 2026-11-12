@@ -14,6 +14,7 @@ import {
   FARM_TILE_X,
   FARM_TILE_Y,
   MARKET_RECT,
+  NEIGHBOR_ROOM_RECTS,
   NPC_SPOTS,
   ORCHARD_RECT,
   ORIGIN_X,
@@ -32,6 +33,7 @@ import {
   gridOfPixel,
   isWalkableTile,
   regionAtPlayer,
+  regionOfRow,
   tileCenter,
 } from '../src/data/worldMap';
 
@@ -50,7 +52,16 @@ import {
  * 以后谁再改坐标体系，这些约束会立刻把问题指出来。
  */
 
-const rects = { 院子: YARD_RECT, 屋内: ROOM_RECT, 邻居村: VILLAGE_RECT, 河岸: RIVERBANK_RECT };
+const rects: Record<string, { x1: number; y1: number; x2: number; y2: number }> = {
+  院子: YARD_RECT,
+  屋内: ROOM_RECT,
+  邻居村: VILLAGE_RECT,
+  河岸: RIVERBANK_RECT,
+};
+const neighborRectNames = ['陈伯家', '阿云家', '小满家'] as const;
+NEIGHBOR_ROOM_RECTS.forEach((r, i) => {
+  rects[neighborRectNames[i]] = r;
+});
 
 describe('世界骨架 —— 关键位置必须可走', () => {
   it('出生点可走（改坐标体系时最容易漏的一条）', () => {
@@ -241,6 +252,14 @@ describe('世界骨架 —— 区域连通性', () => {
     // 村 ↔ 河（两个方向）
     expect(DOORS.some((d) => d.at.y >= VILLAGE_RECT.y1 && d.to.y >= RIVERBANK_RECT.y1)).toBe(true);
     expect(DOORS.some((d) => d.at.y >= RIVERBANK_RECT.y1 && d.to.y <= VILLAGE_RECT.y2)).toBe(true);
+
+    // 村 ↔ 三间邻居室内（两个方向都必须存在，不然会走进死路）。
+    // 室内门格开在北墙首行、落在可走矩形之外（由门格特判放行），
+    // 因此按区域行号判定「是否在室内」，而不是套可走矩形。
+    const neighborRegionIds = ['n1', 'n2', 'n3'];
+    const inNeighbor = (y: number): boolean => neighborRegionIds.includes(regionOfRow(y));
+    expect(DOORS.some((d) => d.at.y >= VILLAGE_RECT.y1 && d.at.y <= VILLAGE_RECT.y2 && inNeighbor(d.to.y))).toBe(true);
+    expect(DOORS.some((d) => inNeighbor(d.at.y) && d.to.y >= VILLAGE_RECT.y1 && d.to.y <= VILLAGE_RECT.y2)).toBe(true);
   });
 
   it('门户成对出现：每一对的两个方向都有（不然会走进死路）', () => {
@@ -271,8 +290,8 @@ describe('一屏一区 —— 每个区域都要走得到屏幕的四条边', ()
     ).toBe(VIEW_HEIGHT);
   });
 
-  it('世界由四个区域首尾相接而成，没有重叠也没有缝', () => {
-    expect(WORLD_HEIGHT).toBe(REGION_HEIGHT * 4);
+  it('世界由七个区域首尾相接而成，没有重叠也没有缝', () => {
+    expect(WORLD_HEIGHT).toBe(REGION_HEIGHT * REGION_ORDER.length);
     REGION_ORDER.forEach((id, i) => {
       expect(REGIONS[id].top, `${REGIONS[id].name} 的起点不对`).toBe(i * REGION_HEIGHT);
       expect(REGIONS[id].row, `${REGIONS[id].name} 的首行不对`).toBe(i * REGION_ROWS);
@@ -308,6 +327,17 @@ describe('一屏一区 —— 每个区域都要走得到屏幕的四条边', ()
     expect(ROOM_RECT.y2).toBe(REGIONS.room.row + REGION_ROWS - 2);
     expect(ROOM_RECT.x1).toBe(1);
     expect(ROOM_RECT.x2).toBe(WORLD_TILES.cols - 2);
+  });
+
+  it('三间邻居室内与自家屋内同模型：只比本区小一圈墙', () => {
+    const neighborRegions = ['n1', 'n2', 'n3'] as const;
+    NEIGHBOR_ROOM_RECTS.forEach((r, i) => {
+      const row = REGIONS[neighborRegions[i]].row;
+      expect(r.y1, `${REGIONS[neighborRegions[i]].name} 上墙不对`).toBe(row + 1);
+      expect(r.y2, `${REGIONS[neighborRegions[i]].name} 下墙不对`).toBe(row + REGION_ROWS - 2);
+      expect(r.x1).toBe(1);
+      expect(r.x2).toBe(WORLD_TILES.cols - 2);
+    });
   });
 
   it('由角色纵坐标能推出所在区域', () => {
