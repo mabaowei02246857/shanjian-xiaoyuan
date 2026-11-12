@@ -20,7 +20,7 @@ export interface CropConfig {
   /** 设计要点，来源：立项文档《作物系统》 */
   note: string;
   /**
-   * 果实主色（成熟期）。用于作物纹理绘制 —— 12 种作物共用生长逻辑，
+   * 果实主色（成熟期）。用于作物纹理绘制 —— 全部作物共用生长逻辑，
    * 但外观必须有区分度，果实色是最直观的一层。
    */
   fruitColor: number;
@@ -33,7 +33,8 @@ export interface CropConfig {
 }
 
 /**
- * 十二种作物。数据来源：立项文档《作物系统》与附录 C《节气—作物对照表》。
+ * 作物表。数据来源：立项文档《作物系统》与附录 C《节气—作物对照表》，
+ * 后续按 A3 拓展补充立秋高秆与秋分收尾茬。
  * 平衡性调整只改本表，不动代码 —— 这是数据层存在的意义。
  */
 export const CROPS: readonly CropConfig[] = [
@@ -49,6 +50,8 @@ export const CROPS: readonly CropConfig[] = [
   { id: 'C10', name: '甘薯', sowSeason: 'liqiu', growDays: 13, basePrice: 40, note: '单季最高价，同时风险最高', fruitColor: 0xb5654a, shape: 'root' },
   { id: 'C11', name: '萝卜', sowSeason: 'chushu', lateSeasons: ['bailu'], growDays: 7, basePrice: 18, note: '耐寒，后期品质提升', fruitColor: 0xe8e2f0, shape: 'root' },
   { id: 'C12', name: '白菜', sowSeason: 'chushu', lateSeasons: ['bailu'], growDays: 8, basePrice: 22, note: '丰收宴必需材料', fruitColor: 0xaed680, shape: 'root' },
+  { id: 'C13', name: '高粱', sowSeason: 'liqiu', growDays: 10, basePrice: 26, note: '秋收高秆，补高杆类外观与中等周期收益', fruitColor: 0xd98a3a, shape: 'tall' },
+  { id: 'C14', name: '菠菜', sowSeason: 'qiufen', growDays: 5, basePrice: 14, note: '秋分收尾短茬耐寒叶菜，填补末节气空窗', fruitColor: 0x7fb05a, shape: 'root' },
 ];
 
 /** 按编号索引，避免每次查找都遍历数组 */
