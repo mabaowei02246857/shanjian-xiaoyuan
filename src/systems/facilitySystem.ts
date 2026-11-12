@@ -3,6 +3,7 @@ import { FACILITIES, type Facility } from '../data/facilities';
 import { FISH_ID, ITEM_BY_ID, MATERIAL_IDS, PROCESSED_IDS, WILD_IDS } from '../data/items';
 import { daysUntilRegrown, hasRegrown } from '../data/regrow';
 import { TOOLS_BY_ID, toolHotkey, type ToolId } from '../data/tools';
+import type { ToolUpgrades } from './craftSystem';
 import type { InventorySystem } from './inventorySystem';
 import type { TimeSystem } from './timeSystem';
 
@@ -91,6 +92,8 @@ export class FacilitySystem {
     private readonly bus: EventBus,
     private readonly time: TimeSystem,
     private readonly inventory: InventorySystem,
+    /** 工具升级状态由编排层持有（要随存档往返），这里只读引用；不传 = 全部未升级 */
+    private readonly upgrades?: ToolUpgrades,
   ) {
     this.usedDay = time.currentDay;
 
@@ -513,8 +516,12 @@ export class FacilitySystem {
    */
   hitsNeeded(f: Facility, spotIndex: number): number {
     if ((f.woodSpots?.length ?? 0) > 0) {
-      // 树 5 下才倒（2026-10-09 提高难度：防止连点把林子瞬间砍空），菌丛仍是 1 下
-      return (f.woodSpots ?? []).includes(spotIndex) ? 5 : 1;
+      // 树 5 下才倒（2026-10-09 提高难度：防止连点把林子瞬间砍空），菌丛仍是 1 下；
+      // 锋利斧头（A8）把树木敲击降到 3 下 —— 只省力气，不增加单次木料产出
+      if ((f.woodSpots ?? []).includes(spotIndex)) {
+        return this.upgrades?.axe ? 3 : 5;
+      }
+      return 1;
     }
     return f.hits ?? 1;
   }

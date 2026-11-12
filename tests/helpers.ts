@@ -1,5 +1,5 @@
 import { EventBus } from '../src/bus';
-import { flags } from '../src/session';
+import { flags, upgrades } from '../src/session';
 import { AnalyticsSystem } from '../src/systems/analyticsSystem';
 import { CollectionSystem } from '../src/systems/collectionSystem';
 import { DeliverySystem } from '../src/systems/deliverySystem';
@@ -31,6 +31,10 @@ export function makeWorld() {
   // flags 是 session 的模块级单例（测试进程内共享），每个测试世界都要归零，
   // 否则「上一个测试修了水车」会泄漏到下一个测试
   flags.waterwheel = false;
+  upgrades.watering = false;
+  upgrades.hoe = false;
+  upgrades.sickle = false;
+  upgrades.axe = false;
 
   const time = new TimeSystem(bus);
   const inventory = new InventorySystem(bus);
@@ -54,7 +58,7 @@ export function makeWorld() {
     restore: false,
     slotId: () => save.activeSlot,
   });
-  const facility = new FacilitySystem(bus, time, inventory);
+  const facility = new FacilitySystem(bus, time, inventory, upgrades);
   const collection = new CollectionSystem(bus);
   const delivery = new DeliverySystem(bus, time, inventory, economy);
 

@@ -87,7 +87,7 @@ const craft = new CraftSystem({ bus, inventory, upgrades });
  * 设施系统（2026-10-01）：东侧六处新地块的结算。
  * 与其他系统一样在装配层创建，场景层只从这里取用。
  */
-const facility = new FacilitySystem(bus, time, inventory);
+const facility = new FacilitySystem(bus, time, inventory, upgrades);
 
 /** 图鉴与成就（A7）：只订阅背包/金钱事件，收集集合与累计收入随存档往返 */
 const collection = new CollectionSystem(bus);

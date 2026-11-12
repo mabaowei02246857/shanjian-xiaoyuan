@@ -34,11 +34,25 @@ export interface CraftResult {
   message?: string;
 }
 
-/** 可升级的工具能力。目前只有「大号水壶」一项 */
+/** 可升级的工具能力（A8：在大号水壶之外补锄头 / 镰刀 / 斧头三项） */
 export interface ToolUpgrades {
   /** 浇水覆盖 3×3（否则单格） */
   watering: boolean;
+  /** 翻地覆盖 3×3（否则单格） */
+  hoe: boolean;
+  /** 除草 / 清枯苗覆盖 3×3（否则单格） */
+  sickle: boolean;
+  /** 砍树敲击次数 5 → 3（不增产，只省力气） */
+  axe: boolean;
 }
+
+/** 各升级达成后给玩家的一句话反馈 */
+const UPGRADE_MESSAGE: Record<keyof ToolUpgrades, string> = {
+  watering: '浇水现在能覆盖周围 3×3',
+  hoe: '翻地现在能覆盖周围 3×3',
+  sickle: '除草现在能覆盖周围 3×3',
+  axe: '砍树更省力，3 下即可放倒',
+};
 
 export interface CraftSystemOptions {
   bus: EventBus;
@@ -107,6 +121,6 @@ export class CraftSystem {
 
     this.opts.upgrades[outcome.upgrade] = true;
     this.opts.bus.emit('craft:done', { recipeId: recipe.id, upgrade: outcome.upgrade });
-    return { ok: true, message: `${recipe.name}做好了 —— 浇水现在能覆盖周围 3×3` };
+    return { ok: true, message: `${recipe.name}做好了 —— ${UPGRADE_MESSAGE[outcome.upgrade]}` };
   }
 }

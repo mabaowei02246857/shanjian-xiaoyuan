@@ -15,7 +15,7 @@ import { BAIT_ID, FISH_ID, MATERIAL_IDS, PROCESSED_IDS, WILD_IDS, produceId } fr
 export type CraftOutcome =
   | { kind: 'item'; itemId: string; qty: number }
   | { kind: 'capacity'; slots: number }
-  | { kind: 'toolUpgrade'; upgrade: 'watering' };
+  | { kind: 'toolUpgrade'; upgrade: 'watering' | 'hoe' | 'sickle' | 'axe' };
 
 export interface Recipe {
   id: string;
@@ -49,6 +49,36 @@ export const RECIPES: readonly Recipe[] = [
       { itemId: MATERIAL_IDS.stone, qty: 2 },
     ],
     outcome: { kind: 'toolUpgrade', upgrade: 'watering' },
+  },
+  {
+    id: 'wide-hoe',
+    name: '宽刃锄头',
+    desc: '翻地一次翻满周围 3×3 的地',
+    cost: [
+      { itemId: MATERIAL_IDS.wood, qty: 2 },
+      { itemId: MATERIAL_IDS.stone, qty: 2 },
+    ],
+    outcome: { kind: 'toolUpgrade', upgrade: 'hoe' },
+  },
+  {
+    id: 'wide-sickle',
+    name: '宽刃镰刀',
+    desc: '除草 / 清枯苗一次扫满周围 3×3',
+    cost: [
+      { itemId: MATERIAL_IDS.fiber, qty: 3 },
+      { itemId: MATERIAL_IDS.wood, qty: 1 },
+    ],
+    outcome: { kind: 'toolUpgrade', upgrade: 'sickle' },
+  },
+  {
+    id: 'sharp-axe',
+    name: '锋利斧头',
+    desc: '砍树更省力：树木敲 3 下即倒（原 5 下）',
+    cost: [
+      { itemId: MATERIAL_IDS.wood, qty: 3 },
+      { itemId: MATERIAL_IDS.stone, qty: 1 },
+    ],
+    outcome: { kind: 'toolUpgrade', upgrade: 'axe' },
   },
   {
     id: 'bait',

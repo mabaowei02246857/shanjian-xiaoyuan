@@ -92,7 +92,7 @@ export const flags = { waterwheel: false };
  * 工具升级（需求 13 的制造产物之一：大号水壶）。
  * 与 flags 一样是「跨系统的一次性状态」，随存档往返。
  */
-export const upgrades: ToolUpgrades = { watering: false };
+export const upgrades: ToolUpgrades = { watering: false, hoe: false, sickle: false, axe: false };
 
 /**
  * 卖给阿云（高价收购）：只收**当天指定的紧俏作物**，限量、给 1.5 倍溢价。
@@ -219,6 +219,9 @@ export function startNewGame(world: GameWorld): void {
   world.farm.autoWater = false;
   world.inventory.restoreBonus(0);
   upgrades.watering = false;
+  upgrades.hoe = false;
+  upgrades.sickle = false;
+  upgrades.axe = false;
 
   const starter = CROPS.find((c) => c.sowSeason === world.time.currentSeason.id);
   if (starter) world.inventory.add(seedId(starter.id), STARTER_SEED_COUNT);
@@ -239,6 +242,9 @@ export function takeSnapshot(world: GameWorld): SaveSnapshot {
     waterwheel: flags.waterwheel,
     bagSlots: world.inventory.bonusSlotsUsed,
     wateringCan: upgrades.watering,
+    hoeCan: upgrades.hoe,
+    sickleCan: upgrades.sickle,
+    axeCan: upgrades.axe,
     facility: world.facility.toJSON(),
     collection: world.collection.toJSON(),
     delivery: world.delivery.toJSON(),
@@ -353,6 +359,9 @@ function loadOrStartNewInner(world: GameWorld): 'loaded' | 'new' {
   // 恢复制造成果：背包扩容与工具升级（需求 13）
   world.inventory.restoreBonus(data.bagSlots ?? 0);
   upgrades.watering = data.wateringCan === true;
+  upgrades.hoe = data.hoeCan === true;
+  upgrades.sickle = data.sickleCan === true;
+  upgrades.axe = data.axeCan === true;
 
   // 恢复设施当日次数。**必须传当天的日期**：存档里的 day 与当前日不一致时
   // 说明这份计数属于上一天，直接按「今天还没用过」处理

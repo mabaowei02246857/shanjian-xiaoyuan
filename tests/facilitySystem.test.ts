@@ -4,6 +4,7 @@ import { FACILITIES, facilityById } from '../src/data/facilities';
 import { BAIT_ID, FISH_ID, MATERIAL_IDS, PROCESSED_IDS, WILD_IDS, produceId } from '../src/data/items';
 import { SaveSystem } from '../src/systems/saveSystem';
 import { TOOLS_BY_ID, toolHotkey, type ToolId } from '../src/data/tools';
+import { upgrades } from '../src/session';
 import { makeWorld } from './helpers';
 
 /**
@@ -417,6 +418,17 @@ describe('树林（2026-10-04 合并林间与树林）：拿什么工具决定�
     const w = makeWorld();
     expect(w.facility.hitsNeeded(woods(), TREE)).toBe(5);
     expect(w.facility.hitsNeeded(woods(), MUSH)).toBe(1);
+  });
+
+  it('锋利斧头（A8）：树木敲击降到 3 下，菌丛仍是 1 下，不增加单次产出', () => {
+    const w = makeWorld();
+    upgrades.axe = true;
+    try {
+      expect(w.facility.hitsNeeded(woods(), TREE)).toBe(3);
+      expect(w.facility.hitsNeeded(woods(), MUSH)).toBe(1);
+    } finally {
+      upgrades.axe = false;
+    }
   });
 
   it('木料是修水车（20 份）的主来源：一天的额度攒起来够得着终局目标', () => {

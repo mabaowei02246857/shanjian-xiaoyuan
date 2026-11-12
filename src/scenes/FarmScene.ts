@@ -3031,24 +3031,29 @@ export class FarmScene extends Phaser.Scene {
   // -------------------------------------------------------------------------
 
   private act(col: number, row: number): void {
-    // 大号水壶（需求 13 的制造成果）：浇水时把周围 3×3 一起浇了。
+    // 工具升级（需求 13 水壶 + A8 锄头 / 镰刀）：对应工具升级后，一次覆盖周围 3×3。
     // 放在这里而不是作物系统里 —— 「一次覆盖多大范围」是操作层的事，
-    // 地块本身仍然只认「被浇了一次」。
-    if (this.tool === 'can' && upgrades.watering) {
-      let watered = 0;
+    // 地块本身仍然只认「被操作了一次」。
+    const areaUpgraded =
+      (this.tool === 'can' && upgrades.watering) ||
+      (this.tool === 'hoe' && upgrades.hoe) ||
+      (this.tool === 'sickle' && upgrades.sickle);
+    if (areaUpgraded) {
+      let acted = 0;
       for (let dr = -1; dr <= 1; dr += 1) {
         for (let dc = -1; dc <= 1; dc += 1) {
           const r = farm.act(col + dc, row + dr, {
             seedItemId: hotbar.selectedSeedItemId,
             tool: this.tool,
           });
-          if (r.ok) watered += 1;
+          if (r.ok) acted += 1;
         }
       }
-      if (watered > 0) {
-        bus.emit('ui:message', { text: `大号水壶一次浇了 ${watered} 块地`, kind: 'success' });
-        this.floatText(col, row, `浇了 ${watered} 块`, '#8ecae6');
-        this.waterSplash(col, row);
+      if (acted > 0) {
+        const verb = this.tool === 'can' ? '浇' : this.tool === 'hoe' ? '翻' : '清';
+        bus.emit('ui:message', { text: `一次${verb}了 ${acted} 块地`, kind: 'success' });
+        this.floatText(col, row, `${verb}了 ${acted} 块`, '#8ecae6');
+        if (this.tool === 'can') this.waterSplash(col, row);
       }
       saveNow();
       return;

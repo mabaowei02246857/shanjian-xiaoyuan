@@ -112,6 +112,10 @@ export interface SaveGame {
   bagSlots?: number;
   /** 大号水壶是否已造（需求 13）。旧档缺省未造 */
   wateringCan?: boolean;
+  /** 宽刃锄头 / 宽刃镰刀 / 锋利斧头是否已造（A8）。旧档缺省未造 */
+  hoeCan?: boolean;
+  sickleCan?: boolean;
+  axeCan?: boolean;
   /**
    * 东侧设施的当日使用次数（2026-10-01）。
    * 旧档缺省 = 今天还没用过，读档时可正常使用 —— 不会因为旧档而少一天的机会。
@@ -565,6 +569,9 @@ function validateSave(parsed: unknown): SaveGame | null {
     waterwheel: s.waterwheel === true ? true : undefined,
     bagSlots: typeof s.bagSlots === 'number' && s.bagSlots > 0 ? s.bagSlots : undefined,
     wateringCan: s.wateringCan === true ? true : undefined,
+    hoeCan: s.hoeCan === true ? true : undefined,
+    sickleCan: s.sickleCan === true ? true : undefined,
+    axeCan: s.axeCan === true ? true : undefined,
     facility:
       s.facility && typeof s.facility.day === 'number' && s.facility.used && typeof s.facility.used === 'object'
         ? {

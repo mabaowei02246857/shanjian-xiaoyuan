@@ -19,7 +19,7 @@ import { makeWorld, collect } from './helpers';
 function makeCraft() {
   const bus = new EventBus();
   const inventory = new InventorySystem(bus);
-  const upgrades: ToolUpgrades = { watering: false };
+  const upgrades: ToolUpgrades = { watering: false, hoe: false, sickle: false, axe: false };
   const craft = new CraftSystem({ bus, inventory, upgrades });
   return { bus, inventory, upgrades, craft };
 }
@@ -126,6 +126,22 @@ describe('制造 —— 材料校验与原子结算', () => {
   it('不存在的配方被拒绝', () => {
     const { craft } = makeCraft();
     expect(craft.craft('nope').ok).toBe(false);
+  });
+
+  it.each([
+    { recipe: 'wide-hoe', upgrade: 'hoe' as const, cost: [['wood', 2], ['stone', 2]] as Array<[string, number]> },
+    { recipe: 'wide-sickle', upgrade: 'sickle' as const, cost: [['fiber', 3], ['wood', 1]] as Array<[string, number]> },
+    { recipe: 'sharp-axe', upgrade: 'axe' as const, cost: [['wood', 3], ['stone', 1]] as Array<[string, number]> },
+  ])('工具升级配方 $recipe：材料齐备后对应能力点亮，重复制造被拒绝', ({ recipe, upgrade, cost }) => {
+    const { inventory, craft, upgrades } = makeCraft();
+    for (const [mat, n] of cost) inventory.add(MATERIAL_IDS[mat as keyof typeof MATERIAL_IDS], n);
+
+    expect(craft.craft(recipe).ok).toBe(true);
+    expect(upgrades[upgrade]).toBe(true);
+
+    const again = craft.craft(recipe);
+    expect(again.ok).toBe(false);
+    expect(again.reason).toContain('已经做过');
   });
 
   it('配方表自洽：编号唯一、材料都是合法物品、数量为正', () => {
