@@ -1,4 +1,5 @@
 import { CROP_BY_ID } from '../data/crops';
+import { baseProduceId } from '../data/items';
 import { WATERWHEEL_COST, WATERWHEEL_WOOD } from '../data/services';
 import { REQUIRED_FINAL_LEVEL } from '../data/npcs';
 import type { InventorySystem } from './inventorySystem';
@@ -73,7 +74,7 @@ export function judgeFestival(
     .filter((s) => !s.itemId.startsWith('produce:fish'));
   const totalProduce = cropSlots.reduce((n, s) => n + s.count, 0);
   const cabbageCount = cropSlots
-    .filter((s) => s.itemId === 'produce:C12')
+    .filter((s) => baseProduceId(s.itemId) === 'produce:C12')
     .reduce((n, s) => n + s.count, 0);
   const cropsMet = totalProduce >= FESTIVAL_CROPS_REQUIRED && cabbageCount >= FESTIVAL_CABBAGE_REQUIRED;
 

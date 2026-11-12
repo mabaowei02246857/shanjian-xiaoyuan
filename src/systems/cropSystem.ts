@@ -1,4 +1,5 @@
 import type { CropConfig } from '../data/crops';
+import type { Quality } from '../data/items';
 import { seasonOf } from './timeSystem';
 import type { CropStage, SeasonId } from '../types/game';
 
@@ -81,9 +82,47 @@ export function isSeasonFit(crop: CropConfig, season: SeasonId): boolean {
   return crop.sowSeason === season || (crop.lateSeasons?.includes(season) ?? false);
 }
 
-/** 收获产量。当前为简化模型，品质与多产留待后续版本。 */
+/** 收获产量。当前为简化模型，单茬恒 1 份；多产留待后续版本。 */
 export function getYield(): number {
   return 1;
+}
+
+/** 浇水覆盖度达到该比例方可评优质（银） */
+const SILVER_COVERAGE = 0.7;
+
+/**
+ * 收获品质判定（A1）—— 与生长阶段同为纯函数：不含随机数、不读时钟、不碰场景。
+ *
+ * 星露谷的品质由运气与耕作等级抽概率；本项目无随机源、也尚无技能等级，
+ * 因此改用**确定性可复现信号**：适播与否 + 本茬浇水覆盖度。同样的地块历史必然得到同一档品质。
+ *
+ * 档位（参照星露谷银 / 金，本项目不设铱金档）：
+ *   - 适播 + 浇满整个生长周期 → 极品 gold
+ *   - 浇水覆盖度 ≥ 70% → 优质 silver（非适播播种最高只到优质，不产极品）
+ *   - 其余 → 普通 normal
+ *
+ * @param crop        作物配置
+ * @param plantedDay  播种时的游戏日
+ * @param wateredDays 本茬次内已浇水的游戏日列表
+ * @param today       当前游戏日
+ */
+export function gradeCrop(
+  crop: CropConfig,
+  plantedDay: number,
+  wateredDays: readonly number[],
+  today: number,
+): Quality {
+  const fit = isSeasonFit(crop, seasonOf(plantedDay).id);
+  const watered = new Set(wateredDays);
+  let waterCount = 0;
+  for (let d = plantedDay; d <= today; d += 1) {
+    if (watered.has(d)) waterCount += 1;
+  }
+  const coverage = Math.min(1, waterCount / Math.max(1, crop.growDays));
+
+  if (coverage >= 1 - 1e-9) return fit ? 'gold' : 'silver';
+  if (coverage >= SILVER_COVERAGE) return 'silver';
+  return 'normal';
 }
 
 // ---------------------------------------------------------------------------

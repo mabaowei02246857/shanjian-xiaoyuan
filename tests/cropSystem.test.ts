@@ -3,7 +3,7 @@ import { describe, expect, it } from 'vitest';
 import { CROPS, CROP_BY_ID } from '../src/data/crops';
 import type { CropConfig } from '../src/data/crops';
 import { DAYS_PER_SEASON, SEASONS } from '../src/data/seasons';
-import { WILT_AFTER_DRY_DAYS, getProgress, getStage, isSeasonFit } from '../src/systems/cropSystem';
+import { WILT_AFTER_DRY_DAYS, getProgress, getStage, gradeCrop, isSeasonFit } from '../src/systems/cropSystem';
 import type { CropStage, SeasonId } from '../src/types/game';
 import { range } from './helpers';
 
@@ -229,5 +229,43 @@ describe('isSeasonFit', () => {
     expect(isSeasonFit(cabbage, 'qiufen')).toBe(false);
     expect(isSeasonFit(radish, 'qiufen')).toBe(false);
     expect(isSeasonFit(crop('C01'), 'bailu')).toBe(false);
+  });
+});
+
+describe('gradeCrop —— 收获品质纯函数（A1）', () => {
+  // C01 黄瓜：growDays=6，适播夏至（第 6 天起）
+  const cucumber = crop('C01');
+  const start = seasonStartDay('xiazhi');
+  const end = start + cucumber.growDays - 1;
+
+  it('适播 + 浇满整个生长周期 → 极品', () => {
+    expect(gradeCrop(cucumber, start, range(start, end), end)).toBe('gold');
+  });
+
+  it('适播 + 浇水覆盖 ≥ 70% → 优质', () => {
+    // 5/6 ≈ 0.83 ≥ 0.7
+    expect(gradeCrop(cucumber, start, range(start, start + 4), end)).toBe('silver');
+  });
+
+  it('适播 + 浇水覆盖不足 70% → 普通', () => {
+    // 4/6 ≈ 0.67 < 0.7
+    expect(gradeCrop(cucumber, start, range(start, start + 3), end)).toBe('normal');
+  });
+
+  it('非适播播种即使浇满也最高只到优质，不产极品', () => {
+    const wrongStart = 1; // 芒种，非适播
+    expect(gradeCrop(cucumber, wrongStart, range(wrongStart, wrongStart + 5), wrongStart + 5)).toBe('silver');
+  });
+
+  it('同一组输入必然得到同一结果（纯函数性质）', () => {
+    const watered = range(start, start + 4);
+    expect(gradeCrop(cucumber, start, watered, end)).toBe(gradeCrop(cucumber, start, watered, end));
+  });
+
+  it('不修改传入的浇水日列表（无副作用）', () => {
+    const watered = range(start, start + 3);
+    const snapshot = [...watered];
+    gradeCrop(cucumber, start, watered, end);
+    expect(watered).toEqual(snapshot);
   });
 });

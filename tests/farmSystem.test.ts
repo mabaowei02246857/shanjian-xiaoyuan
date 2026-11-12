@@ -126,7 +126,8 @@ describe('FarmSystem —— 四条操作链', () => {
 
     expect(result.ok).toBe(true);
     expect(result.action).toBe('harvest');
-    expect(w.inventory.countOf(PRODUCE)).toBe(1);
+    // 品质随物品分堆入包（A1）；按作物归总成件数核对，不绑定具体档位
+    expect(w.inventory.produceTotalOf(SEASON_CROP.id)).toBe(1);
     expect(w.farm.lifecycleAt(0, 0)).toBe('tilled');
     expect(w.farm.plotAt(0, 0).cropId).toBeNull();
     expect(w.farm.plotAt(0, 0).plantedDay).toBeNull();

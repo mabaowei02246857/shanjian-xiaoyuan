@@ -37,6 +37,49 @@ export const seedId = (cropId: string): string => `seed:${cropId}`;
 /** 由作物编号构造收成物品编号 */
 export const produceId = (cropId: string): string => `produce:${cropId}`;
 
+// ---------------------------------------------------------------------------
+// 作物品质分级（A1）：普通 / 优质 / 极品。参照星露谷银/金品质，本项目不设铱金档。
+// 品质作为收成物品编号的后缀携带（普通档沿用基础编号，不新增条目），
+// 售价按档位倍率在物品表派生，背包/卖出/统计均以物品表为准。
+// ---------------------------------------------------------------------------
+
+/** 作物品质档 */
+export type Quality = 'normal' | 'silver' | 'gold';
+
+/** 各档售价倍率（相对基础售价），四舍五入取整 */
+export const QUALITY_PRICE_MULT: Record<Quality, number> = {
+  normal: 1,
+  silver: 1.25,
+  gold: 1.5,
+};
+
+/** 品质显示名前缀（普通档无前缀） */
+export const QUALITY_LABEL: Record<Quality, string> = { normal: '', silver: '优质', gold: '极品' };
+
+const QUALITY_SUFFIX: Record<Exclude<Quality, 'normal'>, string> = {
+  silver: '#silver',
+  gold: '#gold',
+};
+
+/** 由作物编号与品质构造收成物品编号；普通档返回基础编号 */
+export function qualityProduceId(cropId: string, quality: Quality): string {
+  const base = produceId(cropId);
+  return quality === 'normal' ? base : `${base}${QUALITY_SUFFIX[quality]}`;
+}
+
+/** 剥离品质后缀，返回基础收成编号；非品质条目原样返回 */
+export function baseProduceId(itemId: string): string {
+  const idx = itemId.indexOf('#');
+  return idx >= 0 ? itemId.slice(0, idx) : itemId;
+}
+
+/** 识别物品品质；无后缀视为普通 */
+export function qualityOf(itemId: string): Quality {
+  if (itemId.endsWith('#silver')) return 'silver';
+  if (itemId.endsWith('#gold')) return 'gold';
+  return 'normal';
+}
+
 /** 鱼饵物品编号（钓鱼的消耗品，向小满购买） */
 export const BAIT_ID = 'bait:bait';
 
@@ -157,8 +200,29 @@ const MISC_ITEMS: readonly ItemConfig[] = [
   { id: MATERIAL_IDS.wood, kind: 'material', cropId: 'material', name: '木料', price: 5, desc: '捡枯枝得来的 —— 修水车要 20 份（终局条件），也能做木箱、大号水壶' },
 ];
 
-/** 全部物品（作物对 + 鱼饵/鱼）。 */
-export const ITEMS: readonly ItemConfig[] = [...ITEM_LIST, ...MISC_ITEMS];
+/**
+ * 为每种作物收成派生优质 / 极品两条品质条目（A1）。
+ * 鱼、野外采集与加工品不参与作物品质分级；价格 = 基础售价 × 档位倍率，四舍五入取整。
+ */
+function deriveQualityItems(): ItemConfig[] {
+  const derived: ItemConfig[] = [];
+  for (const base of ITEM_LIST) {
+    if (base.kind !== 'produce' || !/^C\d{2}$/.test(base.cropId)) continue;
+    for (const quality of ['silver', 'gold'] as const) {
+      derived.push({
+        id: qualityProduceId(base.cropId, quality),
+        kind: 'produce',
+        cropId: base.cropId,
+        name: `${QUALITY_LABEL[quality]}${base.name}`,
+        price: Math.round(base.price * QUALITY_PRICE_MULT[quality]),
+      });
+    }
+  }
+  return derived;
+}
+
+/** 全部物品（作物对 + 鱼饵/鱼 + 品质派生条目）。 */
+export const ITEMS: readonly ItemConfig[] = [...ITEM_LIST, ...MISC_ITEMS, ...deriveQualityItems()];
 
 /** 按编号索引 */
 export const ITEM_BY_ID: ReadonlyMap<string, ItemConfig> = new Map(ITEMS.map((i) => [i.id, i]));
@@ -202,19 +266,22 @@ const PROCESSED_SET: ReadonlySet<string> = new Set([
 
 /**
  * 图鉴分组。不收录的物品（种子 / 鱼饵 / 物资）返回 null。
- * 作物收成按编号 `C\d+` 识别；鱼、采集、加工品按 id 集合判定。
+ * 作物收成按编号 `C\d+` 识别（先剥离品质后缀归一到基础作物）；鱼、采集、加工品按 id 集合判定。
  */
 export function collectionGroupOf(itemId: string): CollectionGroup | null {
-  if (/^produce:C\d+$/.test(itemId)) return 'crop';
+  const base = baseProduceId(itemId);
+  if (/^produce:C\d+$/.test(base)) return 'crop';
   if (itemId === FISH_ID) return 'fish';
   if (FORAGE_IDS.has(itemId)) return 'forage';
   if (PROCESSED_SET.has(itemId)) return 'processed';
   return null;
 }
 
-/** 某分组在物品表中应收集的全集 itemId（图鉴进度 x/y 的分母） */
+/** 某分组在物品表中应收集的全集 itemId（图鉴进度 x/y 的分母）。作物组只计基础条目，品质派生不重复占格 */
 export function collectionTotalOf(group: CollectionGroup): string[] {
-  return ITEMS.map((i) => i.id).filter((id) => collectionGroupOf(id) === group);
+  return ITEMS.map((i) => i.id)
+    .filter((id) => collectionGroupOf(id) === group)
+    .filter((id) => group !== 'crop' || qualityOf(id) === 'normal');
 }
 
 /** 图鉴收录的全部物品 id（跨分组） */

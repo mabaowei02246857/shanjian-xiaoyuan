@@ -1,11 +1,11 @@
 import type { EventBus } from '../bus';
 import { CROP_BY_ID } from '../data/crops';
-import { ITEM_BY_ID, produceId } from '../data/items';
+import { ITEM_BY_ID, qualityProduceId } from '../data/items';
 import { debrisRegrowDays, daysUntilRegrown, hasRegrown, isDebrisRenewable } from '../data/regrow';
 import { TOOLS_BY_ID, toolForAction, type ToolId } from '../data/tools';
 import { createEmptyPlot } from '../types/game';
 import type { DebrisKind, PlotAction, PlotLifecycle, PlotState } from '../types/game';
-import { getStage, getYield, isSeasonFit } from './cropSystem';
+import { getStage, getYield, gradeCrop, isSeasonFit } from './cropSystem';
 import type { InventorySystem } from './inventorySystem';
 import { actionLabel, plotLifecycle, transition } from './plotStateMachine';
 import type { TimeSystem } from './timeSystem';
@@ -675,8 +675,11 @@ export class FarmSystem {
     }
 
     const amount = getYield();
+    // 收获时按浇水覆盖度与适播情况确定性判定品质（A1），品质随物品编号入包
+    const quality = gradeCrop(crop, plot.plantedDay ?? day, plot.wateredDays, day);
+    const itemId = qualityProduceId(crop.id, quality);
     // 先入背包：背包满时拒绝收获，地块保持可收获状态，作物不会白白消失
-    const added = this.inventory.add(produceId(crop.id), amount);
+    const added = this.inventory.add(itemId, amount);
     if (!added.ok) {
       this.reject(col, row, 'harvest', from, added.reason, day);
       return {
@@ -689,7 +692,7 @@ export class FarmSystem {
       };
     }
 
-    this.bus.emit('crop:harvested', { cropId: crop.id, yield: amount, day });
+    this.bus.emit('crop:harvested', { cropId: crop.id, yield: amount, day, quality });
 
     plot.cropId = null;
     plot.plantedDay = null;

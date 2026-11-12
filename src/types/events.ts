@@ -1,5 +1,6 @@
 import type { PlotAction, PlotLifecycle, SeasonId } from './game';
 import type { ToolId } from '../data/tools';
+import type { Quality } from '../data/items';
 
 /** 背包格子（载荷里只带最小信息，界面按 itemId 查物品表） */
 export interface InventorySlotPayload {
@@ -84,7 +85,7 @@ export interface GameEventMap {
   /** 浇水 */
   'crop:watered': { x: number; y: number; day: number };
   /** 收获 */
-  'crop:harvested': { cropId: string; yield: number; day: number };
+  'crop:harvested': { cropId: string; yield: number; day: number; quality: Quality };
   /** 作物枯萎 */
   'crop:wilted': { cropId: string; daysSincePlanted: number };
 
