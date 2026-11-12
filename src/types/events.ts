@@ -168,6 +168,9 @@ export interface GameEventMap {
   /** 制造完成（需求 13） */
   'craft:done': { recipeId: string; itemId?: string; qty?: number; capacity?: number; upgrade?: string };
 
+  /** 成就 / 里程碑首次达成（A7）。系统层只负责判定与广播，弹 toast 与图鉴面板归界面板块 */
+  'achievement:unlocked': { achievementId: string; label: string };
+
   /**
    * 走路落脚（脚步音效的驱动）。
    * surface 由场景按角色所在区域判定 —— 屋里是木板、河岸是沙石、

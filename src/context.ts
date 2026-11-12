@@ -26,6 +26,7 @@ import {
   takeSnapshot,
 } from './session';
 import { AudioSettings } from './systems/audioSettings';
+import { CollectionSystem } from './systems/collectionSystem';
 import { CraftSystem } from './systems/craftSystem';
 import { flags, upgrades } from './session';
 import type { GameWorld } from './session';
@@ -86,9 +87,12 @@ const craft = new CraftSystem({ bus, inventory, upgrades });
  */
 const facility = new FacilitySystem(bus, time, inventory);
 
-const world: GameWorld = { bus, time, inventory, economy, relation, hotbar, farm, save, analytics, facility };
+/** 图鉴与成就（A7）：只订阅背包/金钱事件，收集集合与累计收入随存档往返 */
+const collection = new CollectionSystem(bus);
 
-export { analytics, audio, bus, craft, economy, facility, farm, flags, hotbar, inventory, relation, save, store, time, upgrades, world };
+const world: GameWorld = { bus, time, inventory, economy, relation, hotbar, farm, save, analytics, facility, collection };
+
+export { analytics, audio, bus, collection, craft, economy, facility, farm, flags, hotbar, inventory, relation, save, store, time, upgrades, world };
 
 /** 开始新的一局（发放初始种子） */
 export const startNewGame = (): void => sessionStartNewGame(world);

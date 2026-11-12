@@ -487,7 +487,7 @@ describe('数据层自洽性', () => {
       const before = w.analytics.raw().length;
       expect(before).toBeGreaterThan(0);
 
-      deleteSlotById(w, slotA);
+      deleteSlotById(w.world, slotA);
       expect(
         w.analytics.raw().filter((r) => r.slot === slotA),
         'A 时空的埋点没被清掉 —— 它会污染其他时空的指标',

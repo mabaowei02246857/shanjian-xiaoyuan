@@ -179,3 +179,45 @@ export function seedItemOf(cropId: string): ItemConfig {
 export function produceItemOf(cropId: string): ItemConfig {
   return requireItem(produceId(cropId));
 }
+
+// ---------------------------------------------------------------------------
+// 图鉴分组（A7）：收集度与成就按这四类归集；种子/鱼饵/物资不收录
+// ---------------------------------------------------------------------------
+
+/** 图鉴收录分组 */
+export type CollectionGroup = 'crop' | 'fish' | 'forage' | 'processed';
+
+/** 野外采集（山果 / 蘑菇 / 鸡蛋，不含加工品） */
+const FORAGE_IDS: ReadonlySet<string> = new Set([
+  WILD_IDS.berry,
+  WILD_IDS.egg,
+  WILD_IDS.mushroom,
+]);
+
+/** 加工成品（酱菜 + A2 四成品） */
+const PROCESSED_SET: ReadonlySet<string> = new Set([
+  WILD_IDS.preserve,
+  ...Object.values(PROCESSED_IDS),
+]);
+
+/**
+ * 图鉴分组。不收录的物品（种子 / 鱼饵 / 物资）返回 null。
+ * 作物收成按编号 `C\d+` 识别；鱼、采集、加工品按 id 集合判定。
+ */
+export function collectionGroupOf(itemId: string): CollectionGroup | null {
+  if (/^produce:C\d+$/.test(itemId)) return 'crop';
+  if (itemId === FISH_ID) return 'fish';
+  if (FORAGE_IDS.has(itemId)) return 'forage';
+  if (PROCESSED_SET.has(itemId)) return 'processed';
+  return null;
+}
+
+/** 某分组在物品表中应收集的全集 itemId（图鉴进度 x/y 的分母） */
+export function collectionTotalOf(group: CollectionGroup): string[] {
+  return ITEMS.map((i) => i.id).filter((id) => collectionGroupOf(id) === group);
+}
+
+/** 图鉴收录的全部物品 id（跨分组） */
+export function collectionAllIds(): string[] {
+  return ITEMS.map((i) => i.id).filter((id) => collectionGroupOf(id) !== null);
+}

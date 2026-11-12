@@ -4,6 +4,7 @@ import { BAIT_ID, MATERIAL_IDS, requireItem, seedId } from './data/items';
 import { BAIT_PRICE, BUYBACK_LIMIT, BUYBACK_MULTIPLIER, buybackItemId, todayBuybackCrop, WATERWHEEL_COST, WATERWHEEL_WOOD } from './data/services';
 import type { ToolUpgrades } from './systems/craftSystem';
 import type { AnalyticsSystem } from './systems/analyticsSystem';
+import type { CollectionSystem } from './systems/collectionSystem';
 import type { EconomySystem } from './systems/economySystem';
 import type { FacilitySystem } from './systems/facilitySystem';
 import type { FarmSystem } from './systems/farmSystem';
@@ -41,6 +42,8 @@ export interface GameWorld {
   analytics: AnalyticsSystem;
   /** 东侧六处设施（果园/鸡舍/晒场/林间/集市/渡口）的每日次数 */
   facility: FacilitySystem;
+  /** 图鉴收集集合与成就里程碑（A7） */
+  collection: CollectionSystem;
 }
 
 /** 开局赠送的种子包数。太少会让玩家一上来就被迫跑商店，太多则经济压力消失 */
@@ -174,6 +177,7 @@ export function startNewGame(world: GameWorld): void {
   world.hotbar.reset();
   world.farm.reset();
   world.facility.reset(world.time.currentDay);
+  world.collection.clear();
   resetPlayerPos();
   flags.waterwheel = false;
   world.farm.autoWater = false;
@@ -200,6 +204,7 @@ export function takeSnapshot(world: GameWorld): SaveSnapshot {
     bagSlots: world.inventory.bonusSlotsUsed,
     wateringCan: upgrades.watering,
     facility: world.facility.toJSON(),
+    collection: world.collection.toJSON(),
   };
 }
 
@@ -315,6 +320,8 @@ function loadOrStartNewInner(world: GameWorld): 'loaded' | 'new' {
   // 恢复设施当日次数。**必须传当天的日期**：存档里的 day 与当前日不一致时
   // 说明这份计数属于上一天，直接按「今天还没用过」处理
   world.facility.load(data.facility, world.time.currentDay);
+  // 恢复图鉴收集与累计收入（旧档缺省 = 空图鉴、0 收入）
+  world.collection.load(data.collection);
   return 'loaded';
 }
 

@@ -62,6 +62,7 @@ describe('startNewGame —— 开局', () => {
     w.farm.act(0, 0);
     w.time.setDay(20);
     w.relation.gain('N01', 100);
+    w.economy.gain(30);
 
     startNewGame(w.world);
 
@@ -70,6 +71,9 @@ describe('startNewGame —— 开局', () => {
     expect(w.farm.lifecycleAt(0, 0)).toBe('wild');
     expect(w.relation.stageOf('N01')).toBe(0);
     expect(w.inventory.countOf('produce:C12')).toBe(0);
+    // 图鉴收集与累计收入一并清空（A7）
+    expect(w.collection.collectedIds).toHaveLength(0);
+    expect(w.collection.earned).toBe(0);
     // 初始种子是重新发的，不是叠加成 12 包
     expect(w.inventory.countOf(SEED)).toBe(STARTER_SEED_COUNT);
   });
@@ -86,6 +90,7 @@ describe('takeSnapshot', () => {
     expect(snap.money).toBe(w.economy.money);
     expect(snap.inventory).toEqual(w.inventory.toJSON());
     expect(snap.relations).toEqual(w.relation.toJSON());
+    expect(snap.collection).toEqual(w.collection.toJSON());
     expect(snap.farm.plots).toHaveLength(w.farm.width * w.farm.height);
   });
 });
@@ -108,6 +113,8 @@ describe('saveNow / loadOrStartNew', () => {
     w.farm.act(0, 0);
     w.time.advanceDay();
     w.relation.gain('N02', 50);
+    w.inventory.add('produce:C01', 1);
+    w.economy.gain(40);
     saveNow(w.world);
 
     const expected = {
@@ -116,6 +123,7 @@ describe('saveNow / loadOrStartNew', () => {
       seeds: w.inventory.countOf(SEED),
       stage: w.relation.stageOf('N02'),
       plot: w.farm.lifecycleAt(0, 0),
+      earned: w.collection.earned,
     };
 
     // 模拟刷新：把整份存储（槽存档 + 索引 + 激活槽）搬到全新的系统实例
@@ -128,6 +136,9 @@ describe('saveNow / loadOrStartNew', () => {
     expect(fresh.inventory.countOf(SEED)).toBe(expected.seeds);
     expect(fresh.relation.stageOf('N02')).toBe(expected.stage);
     expect(fresh.farm.lifecycleAt(0, 0)).toBe(expected.plot);
+    // 图鉴收集与累计收入随存档往返（A7）
+    expect(fresh.collection.collectedIds).toContain('produce:C01');
+    expect(fresh.collection.earned).toBe(expected.earned);
   });
 
   it('存档的农田尺寸对不上时整体重开，而不是带着旧数据继续跑', () => {

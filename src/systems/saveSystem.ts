@@ -129,6 +129,11 @@ export interface SaveGame {
     /** 「设施id:点位序号」→ 第几天被拿走的（再生周期的依据） */
     regrow?: Record<string, number>;
   };
+  /** 图鉴收集集合 + 累计收入（A7）。旧档缺省 = 空图鉴、累计收入 0 */
+  collection?: {
+    collected?: string[];
+    earned?: number;
+  };
 }
 
 /** 一次存档所需的全部数据，由场景层从各系统汇总 */
@@ -565,5 +570,20 @@ function validateSave(parsed: unknown): SaveGame | null {
             regrow: s.facility.regrow,
           }
         : undefined,
+    collection: normalizeCollection(s.collection),
   };
+}
+
+/** 图鉴片段容错：只保留字符串 itemId 与非负有限累计收入；全空则不存该字段 */
+function normalizeCollection(raw: SaveGame['collection']): SaveGame['collection'] | undefined {
+  if (!raw || typeof raw !== 'object') return undefined;
+  const collected = Array.isArray(raw.collected)
+    ? raw.collected.filter((id): id is string => typeof id === 'string')
+    : undefined;
+  const earned =
+    typeof raw.earned === 'number' && Number.isFinite(raw.earned) && raw.earned >= 0
+      ? Math.floor(raw.earned)
+      : undefined;
+  if (!collected && earned === undefined) return undefined;
+  return { collected, earned };
 }
