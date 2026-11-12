@@ -134,6 +134,10 @@ export interface SaveGame {
     collected?: string[];
     earned?: number;
   };
+  /** 出货箱待结算清单（A6）。旧档缺省 = 空箱 */
+  delivery?: {
+    pending?: Record<string, number>;
+  };
 }
 
 /** 一次存档所需的全部数据，由场景层从各系统汇总 */
@@ -571,6 +575,7 @@ function validateSave(parsed: unknown): SaveGame | null {
           }
         : undefined,
     collection: normalizeCollection(s.collection),
+    delivery: normalizeDelivery(s.delivery),
   };
 }
 
@@ -586,4 +591,19 @@ function normalizeCollection(raw: SaveGame['collection']): SaveGame['collection'
       : undefined;
   if (!collected && earned === undefined) return undefined;
   return { collected, earned };
+}
+
+/** 出货箱片段容错：只保留字符串 itemId 与正整数份数；全空则不存该字段。物品种类合法性由 delivery.load 再过滤 */
+function normalizeDelivery(raw: SaveGame['delivery']): SaveGame['delivery'] | undefined {
+  if (!raw || typeof raw !== 'object') return undefined;
+  const pending =
+    raw.pending && typeof raw.pending === 'object'
+      ? Object.fromEntries(
+          Object.entries(raw.pending).filter(
+            ([id, n]) => typeof id === 'string' && Number.isInteger(n) && n > 0,
+          ),
+        )
+      : undefined;
+  if (!pending || Object.keys(pending).length === 0) return undefined;
+  return { pending };
 }

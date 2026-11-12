@@ -135,6 +135,8 @@ export class AnalyticsSystem {
     this.bus.on('shop:closed', (p) => this.record('shop:closed', p));
     this.bus.on('trade:bought', (p) => this.record('trade:bought', p));
     this.bus.on('trade:sold', (p) => this.record('trade:sold', p));
+    this.bus.on('delivery:deposited', (p) => this.record('delivery:deposited', p));
+    this.bus.on('delivery:settled', (p) => this.record('delivery:settled', p));
 
     this.bus.on('relation:stageChanged', (p) => this.record('relation:stageChanged', p));
 

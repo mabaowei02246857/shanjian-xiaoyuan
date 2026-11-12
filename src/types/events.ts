@@ -107,6 +107,14 @@ export interface GameEventMap {
   'trade:bought': { itemId: string; qty: number; unitPrice: number; total: number; money: number };
   /** 卖出收成 */
   'trade:sold': { itemId: string; qty: number; unitPrice: number; total: number; money: number };
+  /** 出货箱放入一份待结算物品（A6，尚未入账） */
+  'delivery:deposited': { itemId: string; qty: number };
+  /** 出货箱隔夜结算入账 */
+  'delivery:settled': {
+    entries: Array<{ itemId: string; qty: number; unitPrice: number; total: number }>;
+    total: number;
+    day: number;
+  };
 
   /** 关系阶段变化。注意载荷里没有点数 —— 阶段制替代好感点数制的落地 */
   'relation:stageChanged': { npcId: string; from: number; to: number; stageName: string };

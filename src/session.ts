@@ -8,6 +8,7 @@ import { BAIT_PRICE, BUYBACK_LIMIT, BUYBACK_MULTIPLIER, buybackItemId, todayBuyb
 import type { ToolUpgrades } from './systems/craftSystem';
 import type { AnalyticsSystem } from './systems/analyticsSystem';
 import type { CollectionSystem } from './systems/collectionSystem';
+import type { DeliverySystem } from './systems/deliverySystem';
 import type { EconomySystem } from './systems/economySystem';
 import type { FacilitySystem } from './systems/facilitySystem';
 import type { FarmSystem } from './systems/farmSystem';
@@ -47,6 +48,8 @@ export interface GameWorld {
   facility: FacilitySystem;
   /** 图鉴收集集合与成就里程碑（A7） */
   collection: CollectionSystem;
+  /** 门口出货箱：暂存待结算物品，换日统一入账（A6） */
+  delivery: DeliverySystem;
 }
 
 /** 开局赠送的种子包数。太少会让玩家一上来就被迫跑商店，太多则经济压力消失 */
@@ -210,6 +213,7 @@ export function startNewGame(world: GameWorld): void {
   world.farm.reset();
   world.facility.reset(world.time.currentDay);
   world.collection.clear();
+  world.delivery.reset();
   resetPlayerPos();
   flags.waterwheel = false;
   world.farm.autoWater = false;
@@ -237,6 +241,7 @@ export function takeSnapshot(world: GameWorld): SaveSnapshot {
     wateringCan: upgrades.watering,
     facility: world.facility.toJSON(),
     collection: world.collection.toJSON(),
+    delivery: world.delivery.toJSON(),
   };
 }
 
@@ -354,6 +359,8 @@ function loadOrStartNewInner(world: GameWorld): 'loaded' | 'new' {
   world.facility.load(data.facility, world.time.currentDay);
   // 恢复图鉴收集与累计收入（旧档缺省 = 空图鉴、0 收入）
   world.collection.load(data.collection);
+  // 恢复出货箱暂存（旧档缺省 = 空箱）
+  world.delivery.load(data.delivery?.pending);
   return 'loaded';
 }
 

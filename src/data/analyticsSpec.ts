@@ -54,6 +54,8 @@ export const EVENT_SPECS: Readonly<Record<string, EventSpec>> = {
   'debris:cleared': { label: '清杂物', category: 'action' },
   'trade:bought': { label: '买入', category: 'action' },
   'trade:sold': { label: '卖出', category: 'action' },
+  'delivery:deposited': { label: '放入货箱', category: 'action' },
+  'delivery:settled': { label: '货箱结算', category: 'action' },
   'craft:done': { label: '制造', category: 'action' },
   'fishing:cast': { label: '抛竿', category: 'action' },
   'fishing:reel': { label: '收竿有获', category: 'action' },

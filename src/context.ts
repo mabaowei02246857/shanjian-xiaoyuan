@@ -29,6 +29,7 @@ import {
 import { AudioSettings } from './systems/audioSettings';
 import { CollectionSystem } from './systems/collectionSystem';
 import { CraftSystem } from './systems/craftSystem';
+import { DeliverySystem } from './systems/deliverySystem';
 import { flags, upgrades } from './session';
 import type { GameWorld, GiftResult } from './session';
 
@@ -91,9 +92,12 @@ const facility = new FacilitySystem(bus, time, inventory);
 /** 图鉴与成就（A7）：只订阅背包/金钱事件，收集集合与累计收入随存档往返 */
 const collection = new CollectionSystem(bus);
 
-const world: GameWorld = { bus, time, inventory, economy, relation, hotbar, farm, save, analytics, facility, collection };
+/** 出货箱（A6）：收成暂存隔夜结算，复用背包/经济/时间系统 */
+const delivery = new DeliverySystem(bus, time, inventory, economy);
 
-export { analytics, audio, bus, collection, craft, economy, facility, farm, flags, hotbar, inventory, relation, save, store, time, upgrades, world };
+const world: GameWorld = { bus, time, inventory, economy, relation, hotbar, farm, save, analytics, facility, collection, delivery };
+
+export { analytics, audio, bus, collection, craft, delivery, economy, facility, farm, flags, hotbar, inventory, relation, save, store, time, upgrades, world };
 
 /** 开始新的一局（发放初始种子） */
 export const startNewGame = (): void => sessionStartNewGame(world);
