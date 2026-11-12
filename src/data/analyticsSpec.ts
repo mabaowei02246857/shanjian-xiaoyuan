@@ -59,6 +59,7 @@ export const EVENT_SPECS: Readonly<Record<string, EventSpec>> = {
   'fishing:reel': { label: '收竿有获', category: 'action' },
   'door:used': { label: '进门/出门', category: 'action' },
   'npc:interact': { label: '与邻居交谈', category: 'action' },
+  'npc:gifted': { label: '赠送礼物', category: 'action' },
   'waterwheel:repaired': { label: '修好水车', category: 'action' },
   'facility:used': { label: '用设施', category: 'action' },
 

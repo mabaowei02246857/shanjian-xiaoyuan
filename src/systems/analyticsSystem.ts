@@ -99,6 +99,7 @@ export class AnalyticsSystem {
     this.bus.on('debris:cleared', (p) => this.record('debris:cleared', p));
     this.bus.on('debris:regrown', (p) => this.record('debris:regrown', p));
     this.bus.on('npc:interact', (p) => this.record('npc:interact', p));
+    this.bus.on('npc:gifted', (p) => this.record('npc:gifted', p));
     this.bus.on('dialogue:opened', (p) => this.record('dialogue:opened', p));
     this.bus.on('dialogue:closed', (p) => this.record('dialogue:closed', p));
     this.bus.on('craft:done', (p) => this.record('craft:done', p));

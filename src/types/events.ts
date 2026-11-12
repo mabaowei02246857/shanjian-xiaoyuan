@@ -1,6 +1,7 @@
 import type { PlotAction, PlotLifecycle, SeasonId } from './game';
 import type { ToolId } from '../data/tools';
 import type { Quality } from '../data/items';
+import type { GiftTaste } from '../data/gifts';
 
 /** 背包格子（载荷里只带最小信息，界面按 itemId 查物品表） */
 export interface InventorySlotPayload {
@@ -109,6 +110,8 @@ export interface GameEventMap {
 
   /** 关系阶段变化。注意载荷里没有点数 —— 阶段制替代好感点数制的落地 */
   'relation:stageChanged': { npcId: string; from: number; to: number; stageName: string };
+  /** 送出一份礼物。载荷含口味与本次好感增益；是否升阶由 leveledUp 给出 */
+  'npc:gifted': { npcId: string; itemId: string; taste: GiftTaste; gain: number; leveledUp: boolean };
 
   /** 存档写入 / 读取 / 清除 */
   'save:written': { day: number; at: number };

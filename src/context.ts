@@ -16,6 +16,7 @@ import {
   createNewSlot as sessionCreateNewSlot,
   deleteSlotById as sessionDeleteSlot,
   enterSlot as sessionEnterSlot,
+  giftToNpc as sessionGift,
   loadOrStartNew as sessionLoadOrStartNew,
   renameSlotById as sessionRenameSlot,
   repairWaterwheel as sessionRepairWaterwheel,
@@ -29,7 +30,7 @@ import { AudioSettings } from './systems/audioSettings';
 import { CollectionSystem } from './systems/collectionSystem';
 import { CraftSystem } from './systems/craftSystem';
 import { flags, upgrades } from './session';
-import type { GameWorld } from './session';
+import type { GameWorld, GiftResult } from './session';
 
 /**
  * 装配层：在模块加载时创建全局唯一的系统实例。
@@ -132,6 +133,9 @@ export const repairWaterwheel = () => sessionRepairWaterwheel(world);
 
 /** 邻居服务：向小满买鱼饵 */
 export const buyBait = (qty = 1) => sessionBuyBait(world, qty);
+
+/** 邻居服务：向某位 NPC 送一份收成（A4） */
+export const giftToNpc = (npcId: string, itemId: string): GiftResult => sessionGift(world, npcId, itemId);
 
 /** 当前状态的可存档快照（供调试面板与导出使用） */
 export const snapshot = () => takeSnapshot(world);

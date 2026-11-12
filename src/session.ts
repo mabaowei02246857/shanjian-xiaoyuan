@@ -1,6 +1,9 @@
 import type { EventBus } from './bus';
 import { CROPS } from './data/crops';
 import { BAIT_ID, MATERIAL_IDS, requireItem, seedId } from './data/items';
+import { GIFT_GAIN, giftTaste } from './data/gifts';
+import type { GiftTaste } from './data/gifts';
+import { requireNpc } from './data/npcs';
 import { BAIT_PRICE, BUYBACK_LIMIT, BUYBACK_MULTIPLIER, buybackItemId, todayBuybackCrop, WATERWHEEL_COST, WATERWHEEL_WOOD } from './data/services';
 import type { ToolUpgrades } from './systems/craftSystem';
 import type { AnalyticsSystem } from './systems/analyticsSystem';
@@ -162,6 +165,35 @@ export function buyBait(world: GameWorld, qty = 1): { ok: boolean; reason?: stri
   world.economy.spend(cost);
   saveNow(world);
   return { ok: true };
+}
+
+/** 送礼结果：成功带口味 / 增益 / 是否升阶；失败带界面可展示的原因 */
+export type GiftResult =
+  | { ok: true; taste: Exclude<GiftTaste, 'rejected'>; gain: number; leveledUp: boolean; stageName: string }
+  | { ok: false; reason: string };
+
+/**
+ * 向邻居送一份收成（A4）。借鉴星露谷：送对最爱比闲聊更涨好感，
+ * 普通礼物收益更低；种子 / 鱼饵 / 物资不可送。
+ *
+ * 编排放在 session 层：要同时读背包、扣物品、改关系、广播与存档，
+ * 与修水车 / 买鱼饵同属跨系统装配职责。送礼本身不产生新的持久状态 ——
+ * 物品消耗走背包存档，好感点数走关系存档，本函数无需自有字段。
+ */
+export function giftToNpc(world: GameWorld, npcId: string, itemId: string): GiftResult {
+  requireNpc(npcId);
+  const taste = giftTaste(npcId, itemId);
+  if (taste === 'rejected') return { ok: false, reason: '这份东西不适合送人' };
+  if (world.inventory.countOf(itemId) < 1) return { ok: false, reason: '背包里没有这份东西' };
+
+  const removed = world.inventory.remove(itemId, 1);
+  if (!removed.ok) return { ok: false, reason: removed.reason };
+
+  const gain = GIFT_GAIN[taste];
+  const rel = world.relation.gain(npcId, gain);
+  world.bus.emit('npc:gifted', { npcId, itemId, taste, gain, leveledUp: rel.leveledUp });
+  saveNow(world);
+  return { ok: true, taste, gain, leveledUp: rel.leveledUp, stageName: rel.stageName };
 }
 
 /**
