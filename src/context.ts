@@ -8,6 +8,7 @@ import { InventorySystem } from './systems/inventorySystem';
 import { RelationSystem } from './systems/relationSystem';
 import { QuestSystem } from './systems/questSystem';
 import { WeatherSystem } from './systems/weatherSystem';
+import { SkillSystem } from './systems/skillSystem';
 import { SaveSystem } from './systems/saveSystem';
 import { createDefaultStore } from './systems/storage';
 import { TimeSystem } from './systems/timeSystem';
@@ -104,9 +105,12 @@ const quest = new QuestSystem(bus, time);
 /** 天气（B1）：日期纯派生晴/阴/雨，广播 weather:changed；雨天自动浇水由农田系统判 */
 const weather = new WeatherSystem(bus, time);
 
-const world: GameWorld = { bus, time, inventory, economy, relation, hotbar, farm, save, analytics, facility, collection, delivery, quest, weather };
+/** 技能（B5）：监听既有玩法事件累计耕种/觅食/钓鱼/社交经验，跨档广播升级 */
+const skill = new SkillSystem(bus);
 
-export { analytics, audio, bus, collection, craft, delivery, economy, facility, farm, flags, hotbar, inventory, quest, relation, save, store, time, upgrades, weather, world };
+const world: GameWorld = { bus, time, inventory, economy, relation, hotbar, farm, save, analytics, facility, collection, delivery, quest, weather, skill };
+
+export { analytics, audio, bus, collection, craft, delivery, economy, facility, farm, flags, hotbar, inventory, quest, relation, save, store, time, upgrades, weather, skill, world };
 
 /** 开始新的一局（发放初始种子） */
 export const startNewGame = (): void => sessionStartNewGame(world);

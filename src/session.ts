@@ -17,6 +17,7 @@ import type { InventorySystem } from './systems/inventorySystem';
 import type { RelationSystem } from './systems/relationSystem';
 import type { QuestSystem } from './systems/questSystem';
 import type { WeatherSystem } from './systems/weatherSystem';
+import type { SkillSystem } from './systems/skillSystem';
 import type { SaveSnapshot, SaveSystem } from './systems/saveSystem';
 import type { TimeSystem } from './systems/timeSystem';
 import { DEFAULT_SPEED_MINUTES } from './systems/timeSystem';
@@ -56,6 +57,8 @@ export interface GameWorld {
   quest: QuestSystem;
   /** 当日天气（B1）：日期纯派生，广播 weather:changed */
   weather: WeatherSystem;
+  /** 技能等级（B5）：四条线经验累计与升级判定 */
+  skill: SkillSystem;
 }
 
 /** 开局赠送的种子包数。太少会让玩家一上来就被迫跑商店，太多则经济压力消失 */
@@ -283,6 +286,7 @@ export function startNewGame(world: GameWorld): void {
   world.collection.clear();
   world.delivery.reset();
   world.quest.reset();
+  world.skill.clear();
   resetPlayerPos();
   flags.waterwheel = false;
   world.farm.autoWater = false;
@@ -318,6 +322,7 @@ export function takeSnapshot(world: GameWorld): SaveSnapshot {
     collection: world.collection.toJSON(),
     delivery: world.delivery.toJSON(),
     quest: world.quest.toJSON() ?? undefined,
+    skills: world.skill.toJSON(),
   };
 }
 
@@ -442,6 +447,8 @@ function loadOrStartNewInner(world: GameWorld): 'loaded' | 'new' {
   world.delivery.load(data.delivery?.pending);
   // 恢复当日委托；日期对不上则按当天重新挂出（旧档缺省 = 新刷一条）
   world.quest.load(data.quest, world.time.currentDay);
+  // 恢复四条技能线累计经验（旧档缺省 = 全 0 级）
+  world.skill.load(data.skills);
   return 'loaded';
 }
 

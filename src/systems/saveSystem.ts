@@ -2,6 +2,7 @@ import type { EventBus } from '../bus';
 import type { PlotState } from '../types/game';
 import type { DebrisKind } from './farmSystem';
 import type { KVStore } from './storage';
+import { SKILL_IDS } from '../data/skills';
 
 /**
  * 存档系统 —— 流程表任务 2.2 六模块之一、任务 2.9 的实现。
@@ -148,6 +149,8 @@ export interface SaveGame {
     day?: number;
     done?: boolean;
   };
+  /** 四条技能线累计经验（B5）。旧档缺省 = 全 0 级 */
+  skills?: Record<string, number>;
 }
 
 /** 一次存档所需的全部数据，由场景层从各系统汇总 */
@@ -590,6 +593,7 @@ function validateSave(parsed: unknown): SaveGame | null {
     collection: normalizeCollection(s.collection),
     delivery: normalizeDelivery(s.delivery),
     quest: normalizeQuest(s.quest),
+    skills: normalizeSkills(s.skills),
   };
 }
 
@@ -631,4 +635,15 @@ function normalizeQuest(raw: SaveGame['quest']): SaveGame['quest'] | undefined {
   const done = raw.done === true ? true : undefined;
   if (!templateId || day === undefined) return undefined;
   return { templateId, day, done };
+}
+
+/** 技能经验片段容错：四条技能线逐项校验为非负有限整数，缺项补 0；不认识的键丢弃 */
+function normalizeSkills(raw: SaveGame['skills']): Record<string, number> | undefined {
+  if (!raw || typeof raw !== 'object') return undefined;
+  const out: Record<string, number> = {};
+  for (const id of SKILL_IDS) {
+    const v = raw[id];
+    out[id] = typeof v === 'number' && Number.isFinite(v) && v >= 0 ? Math.floor(v) : 0;
+  }
+  return out;
 }

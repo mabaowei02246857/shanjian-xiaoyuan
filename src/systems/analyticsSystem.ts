@@ -143,6 +143,7 @@ export class AnalyticsSystem {
     this.bus.on('quest:expired', (p) => this.record('quest:expired', p));
 
     this.bus.on('relation:stageChanged', (p) => this.record('relation:stageChanged', p));
+    this.bus.on('skill:leveledUp', (p) => this.record('skill:leveledUp', p));
 
     this.bus.on('ui:mistap', (p) => this.record('ui:mistap', p));
     this.bus.on('day:end', (p) => this.record('day:end', p));

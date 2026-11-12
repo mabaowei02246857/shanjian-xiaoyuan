@@ -3,6 +3,7 @@ import type { ToolId } from '../data/tools';
 import type { Quality } from '../data/items';
 import type { GiftTaste } from '../data/gifts';
 import type { WeatherType } from '../data/weather';
+import type { SkillId } from '../data/skills';
 
 /** 背包格子（载荷里只带最小信息，界面按 itemId 查物品表） */
 export interface InventorySlotPayload {
@@ -209,6 +210,8 @@ export interface GameEventMap {
 
   /** 成就 / 里程碑首次达成（A7）。系统层只负责判定与广播，弹 toast 与图鉴面板归界面板块 */
   'achievement:unlocked': { achievementId: string; label: string };
+  /** 技能升级（B5）：某条技能线跨档时广播 */
+  'skill:leveledUp': { skill: SkillId; from: number; to: number; level: number; xp: number };
 
   /**
    * 走路落脚（脚步音效的驱动）。

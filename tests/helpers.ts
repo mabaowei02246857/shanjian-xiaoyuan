@@ -11,6 +11,7 @@ import { InventorySystem } from '../src/systems/inventorySystem';
 import { RelationSystem } from '../src/systems/relationSystem';
 import { QuestSystem } from '../src/systems/questSystem';
 import { WeatherSystem } from '../src/systems/weatherSystem';
+import { SkillSystem } from '../src/systems/skillSystem';
 import { SaveSystem } from '../src/systems/saveSystem';
 import { createMemoryStore } from '../src/systems/storage';
 import type { KVStore } from '../src/systems/storage';
@@ -65,15 +66,16 @@ export function makeWorld() {
   const delivery = new DeliverySystem(bus, time, inventory, economy);
   const quest = new QuestSystem(bus, time);
   const weather = new WeatherSystem(bus, time);
+  const skill = new SkillSystem(bus);
 
   bus.on('inventory:changed', () => hotbar.ensureValid(inventory));
 
   // 与 src/context.ts 装配出来的形状一致，供 session.ts 的编排函数直接使用
   const world: GameWorld = {
-    bus, time, inventory, economy, relation, hotbar, farm, save, analytics, facility, collection, delivery, quest, weather,
+    bus, time, inventory, economy, relation, hotbar, farm, save, analytics, facility, collection, delivery, quest, weather, skill,
   };
 
-  return { store, bus, time, inventory, economy, relation, hotbar, farm, save, analytics, facility, collection, delivery, quest, weather, world };
+  return { store, bus, time, inventory, economy, relation, hotbar, farm, save, analytics, facility, collection, delivery, quest, weather, skill, world };
 }
 
 export type World = ReturnType<typeof makeWorld>;

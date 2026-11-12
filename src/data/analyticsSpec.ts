@@ -78,6 +78,7 @@ export const EVENT_SPECS: Readonly<Record<string, EventSpec>> = {
   // 否则会把自动长回来的草算进玩家的劳作量里
   'debris:regrown': { label: '杂物再生', category: 'state' },
   'relation:stageChanged': { label: '关系阶段提升', category: 'state' },
+  'skill:leveledUp': { label: '技能升级', category: 'state' },
   'quest:posted': { label: '挂出委托', category: 'state' },
   'quest:expired': { label: '委托过期', category: 'state' },
   'fishing:splash': { label: '鱼线入水', category: 'state' },
