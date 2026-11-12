@@ -6,6 +6,7 @@ import { FarmSystem } from './systems/farmSystem';
 import { HotbarSystem } from './systems/hotbarSystem';
 import { InventorySystem } from './systems/inventorySystem';
 import { RelationSystem } from './systems/relationSystem';
+import { QuestSystem } from './systems/questSystem';
 import { SaveSystem } from './systems/saveSystem';
 import { createDefaultStore } from './systems/storage';
 import { TimeSystem } from './systems/timeSystem';
@@ -16,6 +17,7 @@ import {
   createNewSlot as sessionCreateNewSlot,
   deleteSlotById as sessionDeleteSlot,
   enterSlot as sessionEnterSlot,
+  fulfillQuest as sessionFulfillQuest,
   giftToNpc as sessionGift,
   loadOrStartNew as sessionLoadOrStartNew,
   renameSlotById as sessionRenameSlot,
@@ -31,7 +33,7 @@ import { CollectionSystem } from './systems/collectionSystem';
 import { CraftSystem } from './systems/craftSystem';
 import { DeliverySystem } from './systems/deliverySystem';
 import { flags, upgrades } from './session';
-import type { GameWorld, GiftResult } from './session';
+import type { GameWorld, GiftResult, QuestResult } from './session';
 
 /**
  * 装配层：在模块加载时创建全局唯一的系统实例。
@@ -95,9 +97,12 @@ const collection = new CollectionSystem(bus);
 /** 出货箱（A6）：收成暂存隔夜结算，复用背包/经济/时间系统 */
 const delivery = new DeliverySystem(bus, time, inventory, economy);
 
-const world: GameWorld = { bus, time, inventory, economy, relation, hotbar, farm, save, analytics, facility, collection, delivery };
+/** 村民委托（A5）：当日确定性委托与交差状态，跨日自动刷新 */
+const quest = new QuestSystem(bus, time);
 
-export { analytics, audio, bus, collection, craft, delivery, economy, facility, farm, flags, hotbar, inventory, relation, save, store, time, upgrades, world };
+const world: GameWorld = { bus, time, inventory, economy, relation, hotbar, farm, save, analytics, facility, collection, delivery, quest };
+
+export { analytics, audio, bus, collection, craft, delivery, economy, facility, farm, flags, hotbar, inventory, quest, relation, save, store, time, upgrades, world };
 
 /** 开始新的一局（发放初始种子） */
 export const startNewGame = (): void => sessionStartNewGame(world);
@@ -140,6 +145,9 @@ export const buyBait = (qty = 1) => sessionBuyBait(world, qty);
 
 /** 邻居服务：向某位 NPC 送一份收成（A4） */
 export const giftToNpc = (npcId: string, itemId: string): GiftResult => sessionGift(world, npcId, itemId);
+
+/** 告示板：交差当日待办委托（A5） */
+export const fulfillQuest = (): QuestResult => sessionFulfillQuest(world);
 
 /** 当前状态的可存档快照（供调试面板与导出使用） */
 export const snapshot = () => takeSnapshot(world);

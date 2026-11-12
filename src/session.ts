@@ -15,6 +15,7 @@ import type { FarmSystem } from './systems/farmSystem';
 import type { HotbarSystem } from './systems/hotbarSystem';
 import type { InventorySystem } from './systems/inventorySystem';
 import type { RelationSystem } from './systems/relationSystem';
+import type { QuestSystem } from './systems/questSystem';
 import type { SaveSnapshot, SaveSystem } from './systems/saveSystem';
 import type { TimeSystem } from './systems/timeSystem';
 import { DEFAULT_SPEED_MINUTES } from './systems/timeSystem';
@@ -50,6 +51,8 @@ export interface GameWorld {
   collection: CollectionSystem;
   /** 门口出货箱：暂存待结算物品，换日统一入账（A6） */
   delivery: DeliverySystem;
+  /** 村民委托 / 告示板：当日委托与交差状态（A5） */
+  quest: QuestSystem;
 }
 
 /** 开局赠送的种子包数。太少会让玩家一上来就被迫跑商店，太多则经济压力消失 */
@@ -199,6 +202,68 @@ export function giftToNpc(world: GameWorld, npcId: string, itemId: string): Gift
   return { ok: true, taste, gain, leveledUp: rel.leveledUp, stageName: rel.stageName };
 }
 
+/** 委托交差结果：成功带报酬 / 好感 / 是否升阶；失败带界面可展示的原因 */
+export type QuestResult =
+  | {
+      ok: true;
+      questId: string;
+      npcId: string;
+      itemId: string;
+      qty: number;
+      rewardMoney: number;
+      rewardRelation: number;
+      leveledUp: boolean;
+      stageName: string;
+    }
+  | { ok: false; reason: string };
+
+/**
+ * 交差一条当日委托（A5）。与送礼同属跨系统编排：校验背包 → 扣物品 → 发报酬 →
+ * 加该邻居好感 → 标记完成 → 广播存档。委托状态由 quest 系统持有，本函数不另存字段。
+ *
+ * 报酬是「牌价之上的跑腿溢价」，每日一条；好感为辅。重复交差被拒绝（已完成的委托
+ * 不再出现在 active 里）。
+ */
+export function fulfillQuest(world: GameWorld): QuestResult {
+  const active = world.quest.active();
+  if (!active) return { ok: false, reason: '今天没有待办的委托' };
+
+  const t = active.template;
+  const have = world.inventory.countOf(t.itemId);
+  if (have < t.qty) {
+    const item = requireItem(t.itemId);
+    return { ok: false, reason: `${item.name}不够（现有 ${have}，要 ${t.qty}）` };
+  }
+
+  const removed = world.inventory.remove(t.itemId, t.qty);
+  if (!removed.ok) return { ok: false, reason: removed.reason };
+
+  world.economy.gain(t.rewardMoney);
+  const rel = world.relation.gain(t.npcId, t.rewardRelation);
+  world.quest.markFulfilled();
+  world.bus.emit('quest:fulfilled', {
+    questId: t.id,
+    npcId: t.npcId,
+    itemId: t.itemId,
+    qty: t.qty,
+    rewardMoney: t.rewardMoney,
+    rewardRelation: t.rewardRelation,
+    leveledUp: rel.leveledUp,
+  });
+  saveNow(world);
+  return {
+    ok: true,
+    questId: t.id,
+    npcId: t.npcId,
+    itemId: t.itemId,
+    qty: t.qty,
+    rewardMoney: t.rewardMoney,
+    rewardRelation: t.rewardRelation,
+    leveledUp: rel.leveledUp,
+    stageName: rel.stageName,
+  };
+}
+
 /**
  * 开始新的一局。
  * 按当前节气发放一批适播种子 —— 否则玩家开局无种可播，
@@ -214,6 +279,7 @@ export function startNewGame(world: GameWorld): void {
   world.facility.reset(world.time.currentDay);
   world.collection.clear();
   world.delivery.reset();
+  world.quest.reset();
   resetPlayerPos();
   flags.waterwheel = false;
   world.farm.autoWater = false;
@@ -248,6 +314,7 @@ export function takeSnapshot(world: GameWorld): SaveSnapshot {
     facility: world.facility.toJSON(),
     collection: world.collection.toJSON(),
     delivery: world.delivery.toJSON(),
+    quest: world.quest.toJSON() ?? undefined,
   };
 }
 
@@ -370,6 +437,8 @@ function loadOrStartNewInner(world: GameWorld): 'loaded' | 'new' {
   world.collection.load(data.collection);
   // 恢复出货箱暂存（旧档缺省 = 空箱）
   world.delivery.load(data.delivery?.pending);
+  // 恢复当日委托；日期对不上则按当天重新挂出（旧档缺省 = 新刷一条）
+  world.quest.load(data.quest, world.time.currentDay);
   return 'loaded';
 }
 

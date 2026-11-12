@@ -9,6 +9,7 @@ import { FarmSystem } from '../src/systems/farmSystem';
 import { HotbarSystem } from '../src/systems/hotbarSystem';
 import { InventorySystem } from '../src/systems/inventorySystem';
 import { RelationSystem } from '../src/systems/relationSystem';
+import { QuestSystem } from '../src/systems/questSystem';
 import { SaveSystem } from '../src/systems/saveSystem';
 import { createMemoryStore } from '../src/systems/storage';
 import type { KVStore } from '../src/systems/storage';
@@ -61,15 +62,16 @@ export function makeWorld() {
   const facility = new FacilitySystem(bus, time, inventory, upgrades);
   const collection = new CollectionSystem(bus);
   const delivery = new DeliverySystem(bus, time, inventory, economy);
+  const quest = new QuestSystem(bus, time);
 
   bus.on('inventory:changed', () => hotbar.ensureValid(inventory));
 
   // 与 src/context.ts 装配出来的形状一致，供 session.ts 的编排函数直接使用
   const world: GameWorld = {
-    bus, time, inventory, economy, relation, hotbar, farm, save, analytics, facility, collection, delivery,
+    bus, time, inventory, economy, relation, hotbar, farm, save, analytics, facility, collection, delivery, quest,
   };
 
-  return { store, bus, time, inventory, economy, relation, hotbar, farm, save, analytics, facility, collection, delivery, world };
+  return { store, bus, time, inventory, economy, relation, hotbar, farm, save, analytics, facility, collection, delivery, quest, world };
 }
 
 export type World = ReturnType<typeof makeWorld>;

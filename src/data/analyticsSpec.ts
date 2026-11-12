@@ -62,6 +62,7 @@ export const EVENT_SPECS: Readonly<Record<string, EventSpec>> = {
   'door:used': { label: '进门/出门', category: 'action' },
   'npc:interact': { label: '与邻居交谈', category: 'action' },
   'npc:gifted': { label: '赠送礼物', category: 'action' },
+  'quest:fulfilled': { label: '完成委托', category: 'action' },
   'waterwheel:repaired': { label: '修好水车', category: 'action' },
   'facility:used': { label: '用设施', category: 'action' },
 
@@ -76,6 +77,8 @@ export const EVENT_SPECS: Readonly<Record<string, EventSpec>> = {
   // 否则会把自动长回来的草算进玩家的劳作量里
   'debris:regrown': { label: '杂物再生', category: 'state' },
   'relation:stageChanged': { label: '关系阶段提升', category: 'state' },
+  'quest:posted': { label: '挂出委托', category: 'state' },
+  'quest:expired': { label: '委托过期', category: 'state' },
   'fishing:splash': { label: '鱼线入水', category: 'state' },
   'fishing:bite': { label: '咬钩', category: 'state' },
   'dialogue:opened': { label: '打开对话', category: 'state' },

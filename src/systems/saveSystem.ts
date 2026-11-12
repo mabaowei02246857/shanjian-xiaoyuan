@@ -142,6 +142,12 @@ export interface SaveGame {
   delivery?: {
     pending?: Record<string, number>;
   };
+  /** 当日委托状态（A5）。旧档缺省 = 按当天新刷一条 */
+  quest?: {
+    templateId?: string;
+    day?: number;
+    done?: boolean;
+  };
 }
 
 /** 一次存档所需的全部数据，由场景层从各系统汇总 */
@@ -583,6 +589,7 @@ function validateSave(parsed: unknown): SaveGame | null {
         : undefined,
     collection: normalizeCollection(s.collection),
     delivery: normalizeDelivery(s.delivery),
+    quest: normalizeQuest(s.quest),
   };
 }
 
@@ -613,4 +620,15 @@ function normalizeDelivery(raw: SaveGame['delivery']): SaveGame['delivery'] | un
       : undefined;
   if (!pending || Object.keys(pending).length === 0) return undefined;
   return { pending };
+}
+
+/** 委托片段容错：模板编号 / 日期 / 完成标记逐项校验；模板合法性由 quest.load 再过滤 */
+function normalizeQuest(raw: SaveGame['quest']): SaveGame['quest'] | undefined {
+  if (!raw || typeof raw !== 'object') return undefined;
+  const templateId = typeof raw.templateId === 'string' ? raw.templateId : undefined;
+  const day =
+    typeof raw.day === 'number' && Number.isInteger(raw.day) && raw.day > 0 ? raw.day : undefined;
+  const done = raw.done === true ? true : undefined;
+  if (!templateId || day === undefined) return undefined;
+  return { templateId, day, done };
 }

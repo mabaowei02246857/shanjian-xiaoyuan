@@ -116,6 +116,30 @@ export interface GameEventMap {
     day: number;
   };
 
+  /** 告示板挂出一条当日委托（A5） */
+  'quest:posted': {
+    questId: string;
+    npcId: string;
+    itemId: string;
+    qty: number;
+    day: number;
+    brief: string;
+    rewardMoney: number;
+    rewardRelation: number;
+  };
+  /** 一条委托交差成功：发放文钱与好感，是否升阶由 leveledUp 给出 */
+  'quest:fulfilled': {
+    questId: string;
+    npcId: string;
+    itemId: string;
+    qty: number;
+    rewardMoney: number;
+    rewardRelation: number;
+    leveledUp: boolean;
+  };
+  /** 一条委托跨日未交，判过期 */
+  'quest:expired': { questId: string; npcId: string; itemId: string; qty: number; day: number };
+
   /** 关系阶段变化。注意载荷里没有点数 —— 阶段制替代好感点数制的落地 */
   'relation:stageChanged': { npcId: string; from: number; to: number; stageName: string };
   /** 送出一份礼物。载荷含口味与本次好感增益；是否升阶由 leveledUp 给出 */
