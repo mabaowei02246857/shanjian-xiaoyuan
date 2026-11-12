@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 
 import { FACILITIES, facilityById } from '../src/data/facilities';
-import { BAIT_ID, FISH_ID, MATERIAL_IDS, WILD_IDS, produceId } from '../src/data/items';
+import { BAIT_ID, FISH_ID, MATERIAL_IDS, PROCESSED_IDS, WILD_IDS, produceId } from '../src/data/items';
 import { SaveSystem } from '../src/systems/saveSystem';
 import { TOOLS_BY_ID, toolHotkey, type ToolId } from '../src/data/tools';
 import { makeWorld } from './helpers';
@@ -236,6 +236,19 @@ describe('晒场：把收成加工成酱菜', () => {
     const r = use(w, 'workshop');
     expect(r.ok).toBe(false);
     expect(w.inventory.countOf(WILD_IDS.preserve)).toBe(3);
+  });
+
+  it('加工成品（豆腐/干辣椒/果酱/鱼干）也不回锅再腌', () => {
+    const w = makeWorld();
+    for (const id of Object.values(PROCESSED_IDS)) {
+      w.inventory.add(id, 2);
+    }
+    const r = use(w, 'workshop');
+    expect(r.ok).toBe(false);
+    expect(r.reason).toBe('no-material');
+    for (const id of Object.values(PROCESSED_IDS)) {
+      expect(w.inventory.countOf(id)).toBe(2);
+    }
   });
 });
 

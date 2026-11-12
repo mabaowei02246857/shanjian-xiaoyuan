@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 
 import { EventBus } from '../src/bus';
-import { MATERIAL_IDS, BAIT_ID } from '../src/data/items';
+import { MATERIAL_IDS, BAIT_ID, ITEM_BY_ID, PROCESSED_IDS, produceId } from '../src/data/items';
 import { RECIPES, recipeById } from '../src/data/recipes';
 import { CraftSystem, type ToolUpgrades } from '../src/systems/craftSystem';
 import { InventorySystem, INVENTORY_SLOTS, CRATE_SLOTS } from '../src/systems/inventorySystem';
@@ -61,6 +61,20 @@ describe('制造 —— 材料校验与原子结算', () => {
     expect(events[0].capacity).toBe(before + CRATE_SLOTS);
   });
 
+  it('农产品加工配方：1 份黄豆磨成 1 份豆腐，原料扣减成品入包', () => {
+    const { inventory, craft, bus } = makeCraft();
+    inventory.add(produceId('C03'), 1);
+
+    const events = collect(bus, 'craft:done');
+    const result = craft.craft('tofu');
+
+    expect(result.ok).toBe(true);
+    expect(inventory.countOf(produceId('C03'))).toBe(0);
+    expect(inventory.countOf(PROCESSED_IDS.tofu)).toBe(1);
+    expect(events.length).toBe(1);
+    expect(events[0].itemId).toBe(PROCESSED_IDS.tofu);
+  });
+
   it('容量用满之后会明确拒绝并给出引导文案（需求 12）', () => {
     const { inventory } = makeCraft();
     // 基础 8 格，塞满 8 种不同物品
@@ -114,14 +128,13 @@ describe('制造 —— 材料校验与原子结算', () => {
     expect(craft.craft('nope').ok).toBe(false);
   });
 
-  it('配方表自洽：编号唯一、材料都是合法物资、数量为正', () => {
+  it('配方表自洽：编号唯一、材料都是合法物品、数量为正', () => {
     const ids = RECIPES.map((r) => r.id);
     expect(new Set(ids).size).toBe(ids.length);
-    const legal = new Set(Object.values(MATERIAL_IDS));
     for (const r of RECIPES) {
       expect(r.cost.length).toBeGreaterThan(0);
       for (const c of r.cost) {
-        expect(legal.has(c.itemId as never)).toBe(true);
+        expect(ITEM_BY_ID.has(c.itemId)).toBe(true);
         expect(c.qty).toBeGreaterThan(0);
       }
     }

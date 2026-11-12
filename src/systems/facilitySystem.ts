@@ -1,6 +1,6 @@
 import type { EventBus } from '../bus';
 import { FACILITIES, type Facility } from '../data/facilities';
-import { ITEM_BY_ID, MATERIAL_IDS, WILD_IDS } from '../data/items';
+import { FISH_ID, ITEM_BY_ID, MATERIAL_IDS, PROCESSED_IDS, WILD_IDS } from '../data/items';
 import { daysUntilRegrown, hasRegrown } from '../data/regrow';
 import { TOOLS_BY_ID, toolHotkey, type ToolId } from '../data/tools';
 import type { InventorySystem } from './inventorySystem';
@@ -357,10 +357,12 @@ export class FacilitySystem {
       return { ok: false, reason: 'no-rule', message: `${f.name}暂时没有可做的事` };
     }
 
-    // 原料只认「作物收成」：酱菜本身与鲜鱼不算，否则会出现自产自销的循环
+    // 原料只认未加工的收成：加工成品（酱菜与 A2 豆制品/干货/果酱/鱼干）与鲜鱼不算，
+    // 否则会出现成品二次回锅、自产自销的循环
+    const processed = new Set<string>([WILD_IDS.preserve, ...Object.values(PROCESSED_IDS)]);
     const raw = this.inventory
       .produces()
-      .find((s) => s.itemId !== WILD_IDS.preserve && s.itemId !== 'produce:fish');
+      .find((s) => !processed.has(s.itemId) && s.itemId !== FISH_ID);
     if (!raw) {
       return { ok: false, reason: 'no-material', message: `${f.name}要有收成才能腌制 —— 先去收点菜` };
     }

@@ -901,7 +901,7 @@ export class UIScene extends Phaser.Scene {
     const rowH = 54;
 
     addPanelFrame(this, panel, px, py, pw, 24 + rowH * RECIPES.length, { headerH: 24 });
-    panel.add(addText(this, px + 12, py + 6, '制造 · 用杂物里捡到的材料', {
+    panel.add(addText(this, px + 12, py + 6, '制造 · 杂物材料与农产品加工', {
       fontFamily: FONT_FAMILY,
       fontSize: '11px',
       color: '#e8d0a8',

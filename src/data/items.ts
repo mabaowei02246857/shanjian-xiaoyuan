@@ -71,6 +71,21 @@ export const MATERIAL_IDS = {
   wood: 'material:wood',
 } as const;
 
+/**
+ * 加工成品（A2 扩展加工链）：由指定农产品加工而来，售价高于原料。
+ * 与酱菜同属「加工品」，不再作为晒场腌制的原料二次回锅（见 facilitySystem 排除名单）。
+ */
+export const PROCESSED_IDS = {
+  /** 豆腐：黄豆磨制 */
+  tofu: 'produce:tofu',
+  /** 干辣椒：辣椒晒制 */
+  chiliDried: 'produce:chili-dried',
+  /** 果酱：山果熬煮 */
+  jam: 'produce:jam',
+  /** 鱼干：鲜鱼风干 */
+  fishDried: 'produce:fish-dried',
+} as const;
+
 function seed(cropId: string, name: string, price: number): ItemConfig {
   return { id: seedId(cropId), kind: 'seed', cropId, name: `${name}种子`, price };
 }
@@ -132,6 +147,10 @@ const MISC_ITEMS: readonly ItemConfig[] = [
   { id: WILD_IDS.mushroom, kind: 'produce', cropId: 'wild', name: '蘑菇', price: 12 },
   { id: WILD_IDS.egg, kind: 'produce', cropId: 'wild', name: '鸡蛋', price: 14 },
   { id: WILD_IDS.preserve, kind: 'produce', cropId: 'wild', name: '酱菜', price: 45 },
+  { id: PROCESSED_IDS.tofu, kind: 'produce', cropId: 'wild', name: '豆腐', price: 26 },
+  { id: PROCESSED_IDS.chiliDried, kind: 'produce', cropId: 'wild', name: '干辣椒', price: 34 },
+  { id: PROCESSED_IDS.jam, kind: 'produce', cropId: 'wild', name: '果酱', price: 20 },
+  { id: PROCESSED_IDS.fishDried, kind: 'produce', cropId: 'wild', name: '鱼干', price: 22 },
 
   { id: MATERIAL_IDS.fiber, kind: 'material', cropId: 'material', name: '纤维', price: 3, desc: '清杂草得来的。按 C 制造：2 份搓 3 个鱼饵' },
   { id: MATERIAL_IDS.stone, kind: 'material', cropId: 'material', name: '石料', price: 4, desc: '搬石头得来的。按 C 制造：做木箱、大号水壶都要它' },

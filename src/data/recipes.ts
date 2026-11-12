@@ -1,4 +1,4 @@
-import { BAIT_ID, MATERIAL_IDS } from './items';
+import { BAIT_ID, FISH_ID, MATERIAL_IDS, PROCESSED_IDS, WILD_IDS, produceId } from './items';
 
 /**
  * 制造配方（需求 13）—— 数据层，只描述「用什么换什么」。
@@ -56,6 +56,34 @@ export const RECIPES: readonly Recipe[] = [
     desc: '不想跑村里找小满时，自己搓几团饵',
     cost: [{ itemId: MATERIAL_IDS.fiber, qty: 2 }],
     outcome: { kind: 'item', itemId: BAIT_ID, qty: 3 },
+  },
+  {
+    id: 'tofu',
+    name: '豆腐',
+    desc: '1 份黄豆磨制，比原豆值钱',
+    cost: [{ itemId: produceId('C03'), qty: 1 }],
+    outcome: { kind: 'item', itemId: PROCESSED_IDS.tofu, qty: 1 },
+  },
+  {
+    id: 'chili-dried',
+    name: '干辣椒',
+    desc: '1 份辣椒晒制，耐存价高',
+    cost: [{ itemId: produceId('C06'), qty: 1 }],
+    outcome: { kind: 'item', itemId: PROCESSED_IDS.chiliDried, qty: 1 },
+  },
+  {
+    id: 'jam',
+    name: '果酱',
+    desc: '1 份山果熬煮，酸甜耐存',
+    cost: [{ itemId: WILD_IDS.berry, qty: 1 }],
+    outcome: { kind: 'item', itemId: PROCESSED_IDS.jam, qty: 1 },
+  },
+  {
+    id: 'fish-dried',
+    name: '鱼干',
+    desc: '1 份鲜鱼风干，便于存放',
+    cost: [{ itemId: FISH_ID, qty: 1 }],
+    outcome: { kind: 'item', itemId: PROCESSED_IDS.fishDried, qty: 1 },
   },
 ];
 
