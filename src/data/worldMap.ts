@@ -329,6 +329,22 @@ export const NPC_SPOTS: ReadonlyArray<NpcSpot> = [
 ];
 
 /**
+ * 日程把 NPC 排到「非自家」地点时的站位格（村道 / 院门口）。
+ *
+ * 键是 npcId，值是 locationId → 格坐标；没登记的 locationId 回落到自家门洞
+ * （即 NPC_SPOTS 的原地），因此排班表可以先只写少数几个外出地点。
+ * 格坐标用格子中心落点，与玩家走位同一套网格。
+ */
+export const NPC_SCHEDULE_SPOTS: Readonly<Record<string, Readonly<Record<string, { x: number; y: number }>>>> = {
+  // 陈伯中午在村口晒太阳（自家门左侧两格）
+  N01: { village: { x: 11, y: 45 } },
+  // 阿云晴天的货摊摆在自家门右侧两格
+  N02: { village: { x: 18, y: 45 } },
+  // 小满傍晚跑到你家院门口
+  N03: { yard: { x: 17, y: 4 } },
+};
+
+/**
  * 三间邻居室内的绘制配置：与 NPC_SPOTS 顺序一一对应（N01→n1 …）。
  * 场景绘制按它逐间画墙、地板、家具与门格；门的双向传送见 DOORS。
  */

@@ -9,6 +9,7 @@
  */
 import Phaser from 'phaser';
 
+import { domMetricsPanel } from '../dom/metricsPanel';
 import { GRID_ORIGIN_Y, RENDER_SCALE, TILE, VIEW_HEIGHT, WORLD_WIDTH } from '../config';
 import { currentZoom, legacyOffsetX, viewportHeight, viewportWidth } from '../layout';
 import { HUD_BOTTOM_H, bottomBarLayout } from '../scenes/bottomBarLayout';
@@ -16,6 +17,13 @@ import { menuLayout } from '../scenes/menuLayout';
 import { ORIGIN_X, REGION_ORDER, regionTop } from '../data/worldMap';
 import { SPEED_OPTIONS } from '../systems/timeSystem';
 import { FACILITIES } from '../data/facilities';
+import {
+  SHEET_OUTLINE,
+  TINY_FARM_DEBRIS,
+  TINY_FARM_SHEET,
+  WEED_OUTLINE_TINT,
+  allDebrisFrames,
+} from '../data/assets';
 import type { Facility } from '../data/facilities';
 import { BAIT_ID, FISH_ID, ITEM_BY_ID } from '../data/items';
 import type { ToolId } from '../data/tools';
@@ -32,6 +40,8 @@ import {
   farm,
   inventory,
   save,
+  saveNow,
+  story,
   time,
 } from '../context';
 
@@ -91,6 +101,8 @@ export function buildProbes(game: Phaser.Game): Record<string, unknown> {
   debug: {
     plot: (col: number, row: number) => ({ ...farm.plotAt(col, row) }),
     day: () => time.currentDay,
+    // 立刻存盘（测试「读档后一次性节点不重播」用）
+    save: () => saveNow(),
     money: () => economy.money,
     teleport: (col: number, row: number) => bus.emit('debug:teleport', { col, row }),
     // 切换手持农具：工具门槛上线后，测试必须先选对工具才能锄地/播种/浇水/收获
@@ -174,6 +186,63 @@ export function buildProbes(game: Phaser.Game): Record<string, unknown> {
       }
       return { total, visible, groups: scene.debrisSprites.size };
     },
+    /**
+     * 素材图集加载状态（批0 护栏）。
+     *
+     * sheetLoaded = 图集纹理是否进了缓存；图集在但清单帧号取不到帧 = 切分尺寸 /
+     * 帧号写错。与音频 `__SFX_MISSING__` 同一思路：localhost 文件齐全时容易漏，
+     * 端到端跑一次 smoke 即可发现「声明了却没加载到」。
+     */
+    assetTextures: () => {
+      const sheetLoaded = game.textures.exists(TINY_FARM_SHEET.key);
+      let missingFrames: number[] = [];
+      if (sheetLoaded) {
+        const tex = game.textures.get(TINY_FARM_SHEET.key);
+        missingFrames = allDebrisFrames().filter((f) => !tex.has(String(f)));
+      }
+      return { sheetLoaded, missingFrames };
+    },
+    /**
+     * 草帧描边重着色核对：统计草帧里残留的深褐紫描边像素与新深绿描边像素。
+     * 后处理生效时 oldOutline 应为 0、freshOutline > 0；图集未加载则 loaded=false。
+     */
+    weedOutlineStats: () => {
+      if (!game.textures.exists(TINY_FARM_SHEET.key)) return { loaded: false };
+      const tex = game.textures.get(TINY_FARM_SHEET.key);
+      const src = tex.getSourceImage() as unknown as HTMLImageElement | HTMLCanvasElement;
+      if (!src || !src.width) return { loaded: true, readable: false };
+      const c = document.createElement('canvas');
+      c.width = src.width;
+      c.height = src.height;
+      const ctx = c.getContext('2d');
+      if (!ctx) return { loaded: true, readable: false };
+      ctx.drawImage(src, 0, 0);
+      const img = ctx.getImageData(0, 0, c.width, c.height).data;
+      const cols = TINY_FARM_SHEET.columns;
+      const fw = TINY_FARM_SHEET.frameWidth;
+      const fh = TINY_FARM_SHEET.frameHeight;
+      const or = (SHEET_OUTLINE >> 16) & 255;
+      const og = (SHEET_OUTLINE >> 8) & 255;
+      const ob = SHEET_OUTLINE & 255;
+      const nr = (WEED_OUTLINE_TINT >> 16) & 255;
+      const ng = (WEED_OUTLINE_TINT >> 8) & 255;
+      const nb = WEED_OUTLINE_TINT & 255;
+      let oldOutline = 0;
+      let freshOutline = 0;
+      for (const frame of TINY_FARM_DEBRIS.weed) {
+        const row = Math.floor(frame / cols);
+        const col = frame % cols;
+        for (let y = 0; y < fh; y += 1) {
+          for (let x = 0; x < fw; x += 1) {
+            const i = ((row * fh + y) * c.width + (col * fw + x)) * 4;
+            if (img[i + 3] === 0) continue;
+            if (img[i] === or && img[i + 1] === og && img[i + 2] === ob) oldOutline += 1;
+            else if (img[i] === nr && img[i + 1] === ng && img[i + 2] === nb) freshOutline += 1;
+          }
+        }
+      }
+      return { loaded: true, oldOutline, freshOutline };
+    },
     /** 相机 bounds 比区域多出的那一条（给底部 HUD 留的滚动余量） */
     hudMargin: () => Math.round(HUD_BOTTOM_H),
     /** 各区域的顶边 y（测试用，别在测试里写死） */
@@ -221,14 +290,39 @@ export function buildProbes(game: Phaser.Game): Record<string, unknown> {
     },
     // 钓鱼线的只读计数
     bait: () => inventory.countOf(BAIT_ID),
-    // 钓鱼状态（蓄力抛竿的验证用）：状态机 / 力度 / 浮标落点
+    // 钓鱼状态（两段式验证用）：状态机 / 力度 / 浮标落点 / 鱼影 / 张力进度
     fishing: () => {
       const scene = game.scene.getScene('FarmScene') as unknown as {
         fishing: string;
         chargePower: number;
         bobber: { x: number; y: number } | null;
+        fishGoal: { x: number; y: number } | null;
+        tensionState: { progress: number; status: string; elapsedMs: number } | null;
+        tensionPointer: number;
+        tensionCfg: { durationMs: number } | null;
+        lastTensionCenter: number;
+        lastTensionWidth: number;
+        lastTensionResult: 'success' | 'failed' | null;
+        tensionBarRect: () => { x: number; y: number; w: number; h: number };
       };
-      return { state: scene.fishing, power: scene.chargePower, bobber: scene.bobber };
+      return {
+        state: scene.fishing,
+        power: scene.chargePower,
+        bobber: scene.bobber,
+        goal: scene.fishGoal,
+        result: scene.lastTensionResult,
+        tension: scene.tensionState
+          ? {
+              progress: scene.tensionState.progress,
+              status: scene.tensionState.status,
+              pointer: scene.tensionPointer,
+              center: scene.lastTensionCenter,
+              width: scene.lastTensionWidth,
+              durationMs: scene.tensionCfg?.durationMs ?? 0,
+              bar: scene.tensionBarRect(),
+            }
+          : null,
+      };
     },
     // 音效播放留痕（由 SfxScene 挂到 globalThis，供「这一步真的响了吗」的断言）
     sfxLog: () => (globalThis as unknown as { __SFX_LOG__?: string[] }).__SFX_LOG__ ?? [],
@@ -277,6 +371,19 @@ export function buildProbes(game: Phaser.Game): Record<string, unknown> {
       return out;
     },
     fish: () => inventory.countOf(FISH_ID),
+    // 剧情状态：当前篇章、已完成节点、已触发事件（只读，供 e2e 断言一次性与幂等）
+    story: () => ({
+      act: story.currentAct(),
+      nodes: story.completedNodes(),
+      events: story.triggeredEvents(),
+    }),
+    // 三位邻居当下的站位格（日程落位结果，供 e2e 与截图核对）
+    npcCells: () => {
+      const scene = game.scene.getScene('FarmScene') as unknown as {
+        npcViews: Map<string, { cell: { x: number; y: number } }>;
+      };
+      return [...scene.npcViews.entries()].map(([id, v]) => ({ id, cell: { ...v.cell } }));
+    },
     // 角色位置（世界像素）与所在格 —— 验证半步移动与门口传送用
     pos: () => {
       const scene = game.scene.getScene('FarmScene') as unknown as {
@@ -730,17 +837,13 @@ export function buildProbes(game: Phaser.Game): Record<string, unknown> {
     },
 
     metricsPanel: (open: boolean) => {
-      // 两个方向都先问一句「现在是什么状态」再动手。
-      // 直接对**从未启动过**的场景调 stop 会把它的内部状态弄坏，
-      // 之后再 start 出来的场景，文字纹理是空的（setText 时 frame.data 为 null），
-      // 表现为面板打开着、却整片是初始占位符 —— 这个坑在调试脚本里踩过一次。
-      if (open) {
-        if (!game.scene.isActive('MetricsScene')) game.scene.start('MetricsScene');
-      } else if (game.scene.isActive('MetricsScene')) {
-        game.scene.stop('MetricsScene');
-      }
-      return game.scene.isActive('MetricsScene');
+      // v2 DOM 试点：指标面板已迁到 DOM 覆盖层，开关与「是否开着」都读 DOM 面板单例。
+      if (open) domMetricsPanel.open();
+      else domMetricsPanel.close();
+      return domMetricsPanel.isOpen();
     },
+    /** DOM 指标面板当前渲染出的可见文本（冒烟用来断言「面板真的画出来了」） */
+    domMetricsTexts: () => domMetricsPanel.texts(),
     /** 任意场景主相机的状态（弹窗居中偏移的核对用） */
     sceneCam: (key: string) => {
       const sc = game.scene.getScene(key) as unknown as {

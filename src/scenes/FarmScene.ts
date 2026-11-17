@@ -14,10 +14,12 @@ import {
   stepZoom,
   viewportWidth,
 } from '../layout';
-import { advanceOneDay, facility, farm, hotbar, inventory, startupBoot, saveNow, time, weather } from '../context';
+import { advanceOneDay, facility, farm, fishJournal, hotbar, inventory, npcSchedule, startupBoot, saveNow, story, time, weather } from '../context';
 import { FACILITIES, type Facility } from '../data/facilities';
+import { TINY_FARM_SHEET } from '../data/assets';
 import { HUD_BOTTOM_H } from './bottomBarLayout';
 import { CROP_BY_ID } from '../data/crops';
+import { storyNodeById } from '../data/story';
 import { NPCS } from '../data/npcs';
 import { BAIT_ID, FISH_ID, ITEM_BY_ID } from '../data/items';
 import { FISHING_TOOL, TOOLS_BY_ID, type ToolId } from '../data/tools';
@@ -25,11 +27,23 @@ import {
   CAST_CHARGE_MS,
   CAST_FAR,
   CAST_MID,
-  CAST_ZONE_LABELS,
-  castDoubleChance,
-  castHitRate,
+  GOOD_RADIUS,
+  PERFECT_RADIUS,
+  biteDelayMs,
+  castAttractsFish,
+  castQuality,
   castZone,
+  createTension,
+  pickFish,
+  tensionConfigFor,
+  tensionStep,
+  tensionZoneCenter,
+  tensionZoneWidth,
+  type CastQuality,
+  type TensionConfig,
+  type TensionState,
 } from '../systems/fishingSystem';
+import { fishCandidates } from '../data/fish';
 import {
   DOORS,
   DOOR_ROOM,
@@ -46,6 +60,7 @@ import {
   VILLAGE_HOUSE_BASE_Y,
   WOODS_RECT,
   WORKSHOP_RECT,
+  NPC_SCHEDULE_SPOTS,
   NPC_SPOTS,
   RIVERBANK_RECT,
   ROOM_RECT,
@@ -84,6 +99,10 @@ import {
   makeWaterTexture,
   makeWaterwheelTexture,
   makeWeedTextures,
+  resolveWeedTex,
+  resolveRockTex,
+  resolveBranchTex,
+  prepareSheetTexture,
 } from './art';
 import { addText, applyRenderScale } from './renderScale';
 import { PALETTE as ENV } from '../data/palette';
@@ -133,9 +152,6 @@ const SWING_MS = 320;
  */
 const CAST_MIN_DIST = 26;
 const CAST_MAX_DIST = 148;
-/** 咬钩前的等待（毫秒）：基础 + 力度系数 + 随机抖动 —— 随机会让「下一竿」有盼头 */
-const BITE_DELAY_BASE = 700;
-const BITE_DELAY_RANGE = 1200;
 
 // 光标色。角色与作物的配色统一在 art.ts 的 PALETTE 里，
 // 那里也说明了「作物状态色不随节气变」的理由。
@@ -254,6 +270,18 @@ export class FarmScene extends Phaser.Scene {
   private npcKeys!: Record<string, string>;
   /** 站位查找表："col,row" → npcId。点击时先查它，命中就是聊天而不是农活 */
   private readonly npcAt = new Map<string, string>();
+  /** 日程移动用的 NPC 可视对象（影子 / 立绘 / hit 区）与当前格 */
+  private readonly npcViews = new Map<
+    string,
+    {
+      img: Phaser.GameObjects.Image;
+      shadow: Phaser.GameObjects.Ellipse;
+      hit: Phaser.GameObjects.Rectangle;
+      cell: { x: number; y: number };
+    }
+  >();
+  /** 日程刷新节流时间戳（毫秒） */
+  private nextNpcScheduleAt = 0;
   /** 左侧那棵树：换季时会染黄，所以需要留引用 */
   private sceneryTree!: Phaser.GameObjects.Image;
 
@@ -341,9 +369,9 @@ export class FarmScene extends Phaser.Scene {
   /** 自上次脚步音以来走过的路程（世界像素）。脚步按路程触发，不按帧 */
   private walked = STEP_DISTANCE;
 
-  // ---- 钓鱼（蓄力抛竿） ----
-  /** 状态机：闲置 / 蓄力中 / 等咬钩 */
-  private fishing: 'idle' | 'charging' | 'waiting' = 'idle';
+  // ---- 钓鱼（两段式：抛准 → 收线张力） ----
+  /** 状态机：闲置 / 蓄力中 / 等咬钩 / 张力小游戏 */
+  private fishing: 'idle' | 'charging' | 'waiting' | 'tension' = 'idle';
   /** 蓄力开始时刻（毫秒） */
   private chargeStart = 0;
   /** 蓄力力度 0..1 —— 它决定抛多远、也决定渔获档位 */
@@ -352,6 +380,22 @@ export class FarmScene extends Phaser.Scene {
   private aimX = 0;
   /** 浮标落点（世界坐标），null = 水里没有东西 */
   private bobber: { x: number; y: number } | null = null;
+  /** 本竿的鱼影位置：落点离它越近，抛准越好（方案 7.1 第一段） */
+  private fishGoal: { x: number; y: number } | null = null;
+  /** 收线张力的纯状态（规则在 fishingSystem，场景只驱动） */
+  private tensionState: TensionState | null = null;
+  private tensionCfg: TensionConfig | null = null;
+  /** 指针在张力条上的归一化位置 0..1（相对张力条宽度，不是整屏） */
+  private tensionPointer = 0.5;
+  /** 上一次绘制时的绿区中心 / 宽度（探针读取用；公开只为跨层只读观测） */
+  lastTensionCenter = 0.5;
+  lastTensionWidth = 0.42;
+  /** 上一轮张力的结果 —— finishTension 会清空状态，探针靠它读到终态 */
+  lastTensionResult: 'success' | 'failed' | null = null;
+  /** 上一次推进张力的时刻（毫秒），用于算 dt */
+  private lastTensionAt = 0;
+  /** 张力条（屏幕固定层，每帧重绘） */
+  private tensionGfx!: Phaser.GameObjects.Graphics;
   /** 抛竿的临时图形（力度条、落点预览），每帧重绘 */
   private castGfx!: Phaser.GameObjects.Graphics;
   /** 水面上的浮标 */
@@ -400,9 +444,22 @@ export class FarmScene extends Phaser.Scene {
     super('FarmScene');
   }
 
+  /**
+   * 加载 Kenney Tiny Farm 图集（批1：草簇 / 石 / 枯枝对位）。
+   *
+   * 先以普通图片载入，create 早期由 `prepareSheetTexture` 离屏把草帧描边
+   * 重着色为深绿，再切回 spritesheet。加载失败不阻断场景：create 时
+   * `textures.exists` 为假，解析层（art/debrisAssets.ts）自动回退程序化纹理。
+   */
+  preload(): void {
+    this.load.image(TINY_FARM_SHEET.key, TINY_FARM_SHEET.url);
+  }
+
   create(): void {
     // 画布后备缓冲是设计尺寸的 RENDER_SCALE 倍，先把相机缩放回设计空间
     applyRenderScale(this);
+    // 图集后处理：草帧描边重着色为深绿（失败/未加载则跳过，解析层回退程序化纹理）
+    prepareSheetTexture(this);
     // 抵达过场：接住开屏的淡出，做一次淡入 —— 两段拼成一次穿黑转场
     // （刻度见 scenes/ui/theme.ts 的 MOTION.arriveMs / splashOutMs）
     this.cameras.main.fadeIn(260, 0, 0, 0);
@@ -465,6 +522,9 @@ export class FarmScene extends Phaser.Scene {
     this.createWeatherOverlay();
     // 抛竿的临时图形层（力度条、落点预览）：只建一次，每帧 clear 后重画
     this.castGfx = this.add.graphics().setDepth(DEPTH_CURSOR + 2);
+    // 张力条画在浮标上方（世界层）。不用 scrollFactor(0)：固定层会被相机 zoom
+    // 放大推出屏幕外，而世界层随缩放一致，玩家视线本来就在浮标上。
+    this.tensionGfx = this.add.graphics().setDepth(DEPTH_CURSOR + 4);
     this.bindFishing();
     this.bindInput();
     this.bindZoomWheel();
@@ -491,6 +551,12 @@ export class FarmScene extends Phaser.Scene {
 
     this.updateCursor();
     this.refreshAllPlots();
+
+    // 第一章「归院」开场：旧信 → 荒院。读档时 StoryState 已有记录，不会重播。
+    if (mode === 'new') {
+      this.advanceStory('n1-letter');
+      this.time.delayedCall(2200, () => this.advanceStory('n2-yard'));
+    }
 
     if (mode === 'loaded') {
       bus.emit('ui:message', { text: `接着第 ${time.currentDay} 日继续`, kind: 'info' });
@@ -562,6 +628,8 @@ export class FarmScene extends Phaser.Scene {
       // 打开时冻结下层输入并暂停自动计时，关闭后恢复（与上面几类同一闸门）
       bus.on('craft:opened', () => this.setFarmInputEnabled(false)),
       bus.on('craft:closed', () => this.setFarmInputEnabled(true)),
+      bus.on('journal:opened', () => this.setFarmInputEnabled(false)),
+      bus.on('journal:closed', () => this.setFarmInputEnabled(true)),
       bus.on('volume:opened', () => this.setFarmInputEnabled(false)),
       bus.on('volume:closed', () => this.setFarmInputEnabled(true)),
       bus.on('slot:opened', () => this.setFarmInputEnabled(false)),
@@ -607,6 +675,11 @@ export class FarmScene extends Phaser.Scene {
     // 手动的「下一天」不走这条 tick，仍由编排层显式推进。
     this.frames += 1;
     if (this.inputGateOpen) time.tick(delta);
+    // NPC 日程：每 800ms 重算一次位置（时段 / 天气 / 篇章变化时邻居会走动）
+    if (this.time.now >= this.nextNpcScheduleAt) {
+      this.nextNpcScheduleAt = this.time.now + 800;
+      this.refreshNpcPositions();
+    }
     // 相机每帧跟随角色（不用 Phaser startFollow 的理由见 followPlayer 注释）
     this.followPlayer();
     // 黑幕跟着角色跑：尺寸虽大，但位置必须每帧对齐，否则传送后相机会把它甩在身后
@@ -657,6 +730,12 @@ export class FarmScene extends Phaser.Scene {
     if (this.fishing === 'charging') {
       this.chargePower = Math.min(1, (this.time.now - this.chargeStart) / CAST_CHARGE_MS);
       this.drawCastPreview();
+      return;
+    }
+
+    // 收线张力中：只推进小游戏（指针位置由鼠标移动决定），冻结移动
+    if (this.fishing === 'tension') {
+      this.tickTension();
       return;
     }
 
@@ -2110,9 +2189,19 @@ export class FarmScene extends Phaser.Scene {
       this.chargeStart = this.time.now;
       this.chargePower = 0;
       this.aimX = w.x;
+      // 每一竿都有一条鱼影：位置在可达水面内随机，玩家靠「方向 + 力度」把落点套进圈
+      this.fishGoal = this.newFishGoal();
     };
 
     const onMove = (e: MouseEvent): void => {
+      if (this.fishing === 'tension') {
+        const rect = canvas.getBoundingClientRect();
+        if (rect.width > 0) {
+          // 指针按整屏横向归一化，条上指针与绿区共用同一坐标
+          this.tensionPointer = Phaser.Math.Clamp((e.clientX - rect.left) / rect.width, 0, 1);
+        }
+        return;
+      }
       if (this.fishing !== 'charging') return;
       const w = toWorld(e);
       if (!w) return;
@@ -2187,7 +2276,25 @@ export class FarmScene extends Phaser.Scene {
     return { x, y };
   }
 
-  /** 蓄力中：力度条 + 落点预览（每帧重画，成本只是几个矩形与圆） */
+  /**
+   * 生成这一竿的鱼影位置。
+   *
+   * 距离取可达范围的 25%–85%，横坐标在指向点左右 ±40 内随机 —— 两个值都落在
+   * 「玩家用 aimX + 力度能覆盖」的区间里，所以每一竿都瞄得到，只是准头不同。
+   */
+  private newFishGoal(): { x: number; y: number } {
+    const shoreY = WATER_RECT.y1 * TILE;
+    const dist = CAST_MIN_DIST + (0.25 + Math.random() * 0.6) * (CAST_MAX_DIST - CAST_MIN_DIST);
+    const x = Phaser.Math.Clamp(
+      this.aimX + (Math.random() * 2 - 1) * 40,
+      (WATER_RECT.x1 + 0.6) * TILE,
+      (WATER_RECT.x2 - 0.6) * TILE,
+    );
+    const y = Phaser.Math.Clamp(shoreY + dist, shoreY + 8, (WATER_RECT.y2 + 1) * TILE - 10);
+    return { x, y };
+  }
+
+  /** 蓄力中：鱼影 + 目标圈 + 落点预览 + 力度条（每帧重画，成本只是几个图形） */
   private drawCastPreview(): void {
     const g = this.castGfx;
     if (!g) return;
@@ -2196,11 +2303,25 @@ export class FarmScene extends Phaser.Scene {
     const power = this.chargePower;
     const spot = this.castSpotFor(power);
 
-    // 落点预览：水面上的两圈圆环，随力度变大 —— 玩家能看着它「推远」
-    g.lineStyle(2, 0x9ed4ea, 0.9);
-    g.strokeCircle(spot.x, spot.y, 9 + power * 6);
-    g.lineStyle(1, 0xdff3ff, 0.45);
-    g.strokeCircle(spot.x, spot.y, 15 + power * 9);
+    // 第一段的核心反馈：水面先有鱼影，再由「方向 + 力度」把落点套进目标圈
+    let quality: CastQuality = 'poor';
+    if (this.fishGoal) {
+      const goal = this.fishGoal;
+      g.fillStyle(0x1c3a44, 0.55);
+      g.fillEllipse(goal.x, goal.y, 20, 10);
+      g.lineStyle(1, 0x9ed4ea, 0.5);
+      g.strokeCircle(goal.x, goal.y, GOOD_RADIUS);
+      g.lineStyle(2, 0x9ed4ea, 0.85);
+      g.strokeCircle(goal.x, goal.y, PERFECT_RADIUS);
+      quality = castQuality(Phaser.Math.Distance.Between(spot.x, spot.y, goal.x, goal.y));
+    }
+
+    // 落点配色即时说明准头：绿=完美、青=良好、红=落空（不再靠事后随机）
+    const color = quality === 'perfect' ? 0x7ee081 : quality === 'good' ? 0x4dd0c1 : 0xff8a8a;
+    g.lineStyle(2, color, 0.95);
+    g.strokeCircle(spot.x, spot.y, 10);
+    g.lineStyle(1, 0xffffff, 0.5);
+    g.strokeCircle(spot.x, spot.y, 4);
 
     // 力度条：跟角色头顶
     const bw = 46;
@@ -2212,32 +2333,39 @@ export class FarmScene extends Phaser.Scene {
 
     // 三档配色 + 档位分隔线：让玩家看得见「还差多远到深水区」
     const zone = castZone(power);
-    const color = zone === 'shallow' ? 0x8ecae6 : zone === 'mid' ? 0x4dd0c1 : 0xffd54f;
-    g.fillStyle(color, 0.95);
+    const zoneColor = zone === 'shallow' ? 0x8ecae6 : zone === 'mid' ? 0x4dd0c1 : 0xffd54f;
+    g.fillStyle(zoneColor, 0.95);
     g.fillRect(bx, by, bw * power, 7);
     g.lineStyle(1, 0xffffff, 0.4);
     g.lineBetween(bx + bw * CAST_MID, by, bx + bw * CAST_MID, by + 7);
     g.lineBetween(bx + bw * CAST_FAR, by, bx + bw * CAST_FAR, by + 7);
   }
 
-  /** 力度 → 档位文案（即时反馈，也解释了为什么渔获会变） */
-  private castZoneLabel(power: number): string {
-    return CAST_ZONE_LABELS[castZone(power)];
-  }
-
-  /** 松手：扣鱼饵、把线抛出去，0.35 秒后入水 */
+  /** 松手：算抛准质量、扣鱼饵、把线抛出去，0.35 秒后入水 */
   private releaseCast(): void {
     const power = this.chargePower;
+    const goal = this.fishGoal;
+    const spot = this.castSpotFor(power);
+    const dist = goal ? Phaser.Math.Distance.Between(spot.x, spot.y, goal.x, goal.y) : Infinity;
+    const quality = castQuality(dist);
     this.fishing = 'idle';
     this.castGfx?.clear();
 
-    if (!inventory.remove(BAIT_ID, 1).ok) return;
+    if (!inventory.remove(BAIT_ID, 1).ok) {
+      this.fishGoal = null;
+      return;
+    }
 
-    const spot = this.castSpotFor(power);
     this.bobber = spot;
     this.showTool('rod');
     bus.emit('fishing:cast', { power });
-    this.floatTextAt(this.player.x, this.player.y - 56, this.castZoneLabel(power), '#dff3ff');
+    const label = quality === 'perfect' ? '完美抛竿！' : quality === 'good' ? '良好 · 有鱼来' : '落空了';
+    this.floatTextAt(
+      this.player.x,
+      this.player.y - 56,
+      label,
+      quality === 'poor' ? '#ff9a9a' : '#dff3ff',
+    );
 
     this.time.delayedCall(350, () => {
       // 这期间可能已经切了地图（cancelFishing 会把 bobber 清掉）
@@ -2246,59 +2374,169 @@ export class FarmScene extends Phaser.Scene {
       this.spawnRipple(this.bobber.x, this.bobber.y);
       this.showBobber();
 
+      // 第一段的结论：落空就是空钩，给明确文案（不再是隐藏概率）
+      if (!castAttractsFish(quality)) {
+        this.fishing = 'waiting';
+        this.biteTimer = this.time.delayedCall(1200, () => {
+          this.floatTextAt(spot.x, spot.y - 16, '没有鱼上钩', '#b9bec4');
+          bus.emit('ui:message', { text: '落点离鱼影太远 —— 靠近目标圈再抛', kind: 'info' });
+          this.clearBobber();
+          this.fishGoal = null;
+        });
+        return;
+      }
+
       this.fishing = 'waiting';
-      const wait = BITE_DELAY_BASE + power * BITE_DELAY_RANGE + Math.random() * 400;
-      this.biteTimer = this.time.delayedCall(wait, () => this.resolveCast(power));
+      this.biteTimer = this.time.delayedCall(biteDelayMs(quality), () => this.resolveCast(quality, power));
     });
   }
 
   /**
-   * 咬钩 → 收竿。
+   * 咬钩 → 进入第二段：收线张力。
    *
-   * 力度决定这一竿的质量：命中率从 45% 提到 87%，深水还有机会双尾。
-   * 「抛得远收获更好」必须能在数值上被验证，不能只是一句文案。
+   * 鱼种先按「水域 + 天气 + 节气」抽好（方案 7.2），张力难度由稀有度决定。
+   * 是否钓上完全取决于玩家能否把指针保持在绿区，不再有隐藏命中概率（方案 7.1 / 7.4）。
    */
-  private resolveCast(power: number): void {
+  private resolveCast(quality: CastQuality, power: number): void {
     const spot = this.bobber;
-    this.fishing = 'idle';
-    if (!spot) return;
+    if (!spot) {
+      this.fishing = 'idle';
+      return;
+    }
 
     bus.emit('fishing:bite', {});
     if (this.bobberSprite) this.bobberSprite.setFillStyle(0xff5252, 1);
-    // 轻微震屏：咬钩那一下要让人「手里一沉」
+    // 轻微震屏 + 感叹号：咬钩那一下要让人「手里一沉」
     this.cameras.main.shake(90, 0.0022);
+    this.floatTextAt(spot.x, spot.y - 24, '咬钩！', '#ffd54f');
 
-    // 收竿动画的窗口。复用 biteTimer 字段 —— 上一个定时器（就是它调用了本方法）
-    // 已经触发完毕，这里存进去后 cancelFishing 仍能把它取消掉
-    this.biteTimer = this.time.delayedCall(420, () => {
-      const hitRate = castHitRate(power);
-      const doubleChance = castDoubleChance(power);
+    const zone = castZone(power);
+    const candidates = fishCandidates(zone, weather.currentWeather, time.currentSeason.id);
+    const fish = pickFish(candidates);
+    const cfg = tensionConfigFor(fish?.rarity ?? 'common');
 
-      if (Math.random() < hitRate) {
-        const qty = Math.random() < doubleChance ? 2 : 1;
-        inventory.add(FISH_ID, qty);
-        bus.emit('fishing:reel', {});
-        this.floatTextAt(
-          spot.x,
-          spot.y - 16,
-          qty > 1 ? `双尾鲜鱼 ×${qty}！` : '钓到鲜鱼！',
-          '#8ecae6',
-        );
+    this.tensionCfg = cfg;
+    this.tensionState = createTension();
+    this.tensionPointer = 0.5;
+    this.lastTensionAt = this.time.now;
+    this.lastTensionResult = null;
+    this.fishing = 'tension';
+
+    bus.emit('ui:message', {
+      text:
+        quality === 'perfect'
+          ? '完美圈里的鱼咬钩了 —— 让指针停在绿区'
+          : '鱼咬钩了 —— 让指针停在绿区',
+      kind: 'info',
+    });
+  }
+
+  /** 每帧推进张力小游戏，并重画张力条 */
+  private tickTension(): void {
+    const cfg = this.tensionCfg;
+    const state = this.tensionState;
+    if (!cfg || !state) return;
+
+    const dt = Math.max(0, this.time.now - this.lastTensionAt);
+    this.lastTensionAt = this.time.now;
+    const next = tensionStep(state, this.tensionPointer, dt, cfg);
+    this.tensionState = next;
+    this.drawTension();
+
+    if (next.status !== 'running') this.finishTension(next.status);
+  }
+
+  /** 张力条的世界几何（浮标上方；绘制与探针共用同一份） */
+  private tensionBarRect(): { x: number; y: number; w: number; h: number } {
+    const spot = this.bobber ?? { x: this.player.x, y: this.player.y - 40 };
+    const w = 90;
+    return { x: spot.x - w / 2, y: spot.y - 52, w, h: 6 };
+  }
+
+  /** 张力条：浮标上方、进度 + 绿区 + 指针 */
+  private drawTension(): void {
+    const g = this.tensionGfx;
+    const cfg = this.tensionCfg;
+    const state = this.tensionState;
+    if (!g || !cfg || !state) return;
+    g.clear();
+
+    const bar = this.tensionBarRect();
+    const barX = bar.x;
+    const barY = bar.y;
+    const barW = bar.w;
+    const barH = bar.h;
+
+    // 底条
+    g.fillStyle(0x11180f, 0.86);
+    g.fillRect(barX - 2, barY - 2, barW + 4, barH + 4);
+
+    // 绿区（随时间移动、收窄）
+    const center = tensionZoneCenter(state.elapsedMs, cfg);
+    const width = tensionZoneWidth(state.elapsedMs, cfg);
+    this.lastTensionCenter = center;
+    this.lastTensionWidth = width;
+    const zoneX = barX + (center - width / 2) * barW;
+    g.fillStyle(0x7ee081, 0.85);
+    g.fillRect(zoneX, barY, width * barW, barH);
+
+    // 进度（条下方一条细线）
+    g.fillStyle(0xffd54f, 0.9);
+    g.fillRect(barX, barY + barH + 2, barW * state.progress, 2);
+
+    // 指针
+    const px = barX + this.tensionPointer * barW;
+    g.fillStyle(0xffffff, 1);
+    g.fillRect(px - 1, barY - 3, 2, barH + 6);
+  }
+
+  /** 收线结束：成功抽鱼并记图鉴 / 失败放走 */
+  private finishTension(status: 'success' | 'failed'): void {
+    const spot = this.bobber;
+    const power = this.chargePower;
+    this.lastTensionResult = status;
+    this.fishing = 'idle';
+    this.tensionGfx?.clear();
+    this.tensionState = null;
+    this.tensionCfg = null;
+    this.biteTimer?.remove();
+    this.biteTimer = undefined;
+
+    if (!spot) {
+      this.clearBobber();
+      this.fishGoal = null;
+      return;
+    }
+
+    if (status === 'success') {
+      const zone = castZone(power);
+      const candidates = fishCandidates(zone, weather.currentWeather, time.currentSeason.id);
+      const fish = pickFish(candidates);
+      // 尺寸只影响图鉴记录，不参与「是否成功」——
+      // 但场景里没有「power→尺寸」的可信映射，这里用固定区间随机，仅用于图鉴展示
+      const size = 18 + Math.round(Math.random() * 30);
+      if (fish) {
+        fishJournal.recordCatch(fish.id, size);
         bus.emit('ui:message', {
-          text:
-            qty > 1
-              ? `一竿双尾！${qty} 条鲜鱼，共 ${qty * 12} 文`
-              : '钓到一条鲜鱼，货郎按 12 文收',
+          text: `钓到${fish.name}（${size} 寸），已记入图鉴`,
           kind: 'success',
         });
+        this.floatTextAt(spot.x, spot.y - 16, `钓到${fish.name}！`, '#8ecae6');
       } else {
-        this.floatTextAt(spot.x, spot.y - 16, '鱼跑了…', '#b9bec4');
-        bus.emit('ui:message', { text: '鱼跑了 —— 再试一竿', kind: 'info' });
+        bus.emit('ui:message', { text: '钓到一条鲜鱼', kind: 'success' });
+        this.floatTextAt(spot.x, spot.y - 16, '钓到鲜鱼！', '#8ecae6');
       }
+      inventory.add(FISH_ID, 1);
+      bus.emit('fishing:reel', {});
+    } else {
+      this.floatTextAt(spot.x, spot.y - 16, '鱼脱钩了…', '#b9bec4');
+      bus.emit('ui:message', { text: '鱼脱钩了 —— 下次把指针稳在绿区', kind: 'info' });
+    }
 
-      this.clearBobber();
-      saveNow();
-    });
+    this.clearBobber();
+    this.fishGoal = null;
+    this.chargePower = 0;
+    saveNow();
   }
 
   /** 收竿 / 取消后把浮标收起来 */
@@ -2320,8 +2558,13 @@ export class FarmScene extends Phaser.Scene {
     this.fishing = 'idle';
     this.chargePower = 0;
     this.castGfx?.clear();
+    this.tensionGfx?.clear();
+    this.tensionState = null;
+    this.tensionCfg = null;
     this.biteTimer?.remove();
     this.biteTimer = undefined;
+    this.lastTensionResult = null;
+    this.fishGoal = null;
     this.clearBobber();
   }
 
@@ -2447,7 +2690,7 @@ export class FarmScene extends Phaser.Scene {
       const y = VILLAGE_HOUSE_BASE_Y - 6;
 
       // 脚下的影子：让 NPC「站」在地上而不是浮在门框里
-      this.add.ellipse(x, y + 14, 20, 7, 0x000000, 0.18).setDepth(DEPTH_NPC - 0.5);
+      const shadow = this.add.ellipse(x, y + 14, 20, 7, 0x000000, 0.18).setDepth(DEPTH_NPC - 0.5);
 
       // 深度沿用 DEPTH_NPC：屋子在 DEPTH_SCENERY(-1)，本来就压不过 NPC，
       // 改成「比屋子高一点」反而会掉到地块/光标下面去
@@ -2473,15 +2716,67 @@ export class FarmScene extends Phaser.Scene {
       hit.setDepth(DEPTH_NPC - 1);
       hit.setInteractive({ useHandCursor: true });
       hit.on('pointerdown', () => {
-        if (Math.abs(spot.x - this.tx) <= 1 && Math.abs(spot.y - this.ty) <= 1) {
+        // 位置随日程变化，距离按「当前格」判定，而不是创建时的静态格
+        const cell = this.npcViews.get(spot.npcId)?.cell ?? { x: spot.x, y: spot.y };
+        if (Math.abs(cell.x - this.tx) <= 1 && Math.abs(cell.y - this.ty) <= 1) {
           bus.emit('npc:interact', { npcId: spot.npcId });
+          // 第一章节点：陈伯登场（第一次与他交谈，一次性）
+          if (spot.npcId === 'N01') this.advanceStory('n4-chenbo');
         } else {
           bus.emit('ui:message', { text: '太远了，走近再聊', kind: 'warn' });
         }
       });
 
+      this.npcViews.set(spot.npcId, { img: npcImg, shadow, hit, cell: { x: spot.x, y: spot.y } });
       this.npcAt.set(`${spot.x},${spot.y}`, spot.npcId);
     });
+
+    // 创建完立刻按当天日程落位（开局多为早/午，可能已经有人在外）
+    this.refreshNpcPositions();
+  }
+
+  /**
+   * 按日程把邻居放到当下该在的位置。
+   *
+   * 自家（n1/n2/n3 等未登记外出点）回门洞；外出地点用 worldMap 的
+   * NPC_SCHEDULE_SPOTS 给出的格子。位置一变，npcAt 与点击判定同步更新，
+   * 玩家看到「人不在门口」时点过去也不会再弹出对话。
+   */
+  private refreshNpcPositions(): void {
+    if (this.npcViews.size === 0) return;
+    const ctx = {
+      day: time.currentDay,
+      weather: weather.currentWeather,
+      act: story.currentAct(),
+      progress: time.dayProgress,
+    };
+    for (const spot of NPC_SPOTS) {
+      const view = this.npcViews.get(spot.npcId);
+      if (!view) continue;
+      const loc = npcSchedule.locationOf(spot.npcId, ctx);
+      const out = loc ? NPC_SCHEDULE_SPOTS[spot.npcId]?.[loc] : undefined;
+      const target = out
+        ? {
+            cellX: out.x,
+            cellY: out.y,
+            px: (out.x + 0.5) * TILE,
+            py: (out.y + 0.5) * TILE,
+          }
+        : {
+            cellX: spot.x,
+            cellY: spot.y,
+            px: (spot.houseX + 0.5) * TILE + 1,
+            py: VILLAGE_HOUSE_BASE_Y - 6,
+          };
+      if (view.cell.x === target.cellX && view.cell.y === target.cellY) continue;
+      this.npcAt.delete(`${view.cell.x},${view.cell.y}`);
+      this.npcAt.set(`${target.cellX},${target.cellY}`, spot.npcId);
+      view.cell = { x: target.cellX, y: target.cellY };
+      view.img.setPosition(target.px, target.py);
+      view.shadow.setPosition(target.px, target.py + 14);
+      view.hit.setPosition(target.px, target.py);
+      bus.emit('npc:locationChanged', { npcId: spot.npcId, locationId: loc ?? 'n1' });
+    }
   }
 
   /**
@@ -2793,16 +3088,25 @@ export class FarmScene extends Phaser.Scene {
 
         const roll = rnd();
         if (roll < 0.46) {
-          const key = weedKeys[Math.floor(rnd() * weedKeys.length)];
+          const idx = Math.floor(rnd() * weedKeys.length);
+          const tex = resolveWeedTex(this, weedKeys, idx);
           this.add
-            .image(x, y, key)
-            .setScale(0.85 + rnd() * 0.35)
+            .image(x, y, tex.key, tex.frame)
+            .setScale(tex.base * (0.85 + rnd() * 0.35))
             .setFlipX(rnd() < 0.5)
             .setDepth(DEPTH_CROP + 1);
         } else if (roll < 0.78) {
-          this.add.image(x, y, rockKey).setScale(0.72).setDepth(DEPTH_CROP + 1);
+          const rockTex = resolveRockTex(this, rockKey);
+          this.add
+            .image(x, y, rockTex.key, rockTex.frame)
+            .setScale(rockTex.base * 0.72)
+            .setDepth(DEPTH_CROP + 1);
         } else {
-          this.add.image(x, y, branchKey).setScale(0.72).setDepth(DEPTH_CROP + 1);
+          const branchTex = resolveBranchTex(this, branchKey);
+          this.add
+            .image(x, y, branchTex.key, branchTex.frame)
+            .setScale(branchTex.base * 0.72)
+            .setDepth(DEPTH_CROP + 1);
         }
       }
     }
@@ -2833,12 +3137,20 @@ export class FarmScene extends Phaser.Scene {
     const cy = this.cellY(row);
 
     if (kind === 'rock') {
-      const rock = this.add.image(cx, cy, rockKey).setDepth(DEPTH_CROP + 1);
+      const tex = resolveRockTex(this, rockKey);
+      const rock = this.add
+        .image(cx, cy, tex.key, tex.frame)
+        .setScale(tex.base)
+        .setDepth(DEPTH_CROP + 1);
       this.debrisSprites.set(`${col},${row}`, [rock]);
       return;
     }
     if (kind === 'branch') {
-      const branch = this.add.image(cx, cy, branchKey).setDepth(DEPTH_CROP + 1);
+      const tex = resolveBranchTex(this, branchKey);
+      const branch = this.add
+        .image(cx, cy, tex.key, tex.frame)
+        .setScale(tex.base)
+        .setDepth(DEPTH_CROP + 1);
       this.debrisSprites.set(`${col},${row}`, [branch]);
       return;
     }
@@ -2847,11 +3159,12 @@ export class FarmScene extends Phaser.Scene {
     const count = 1 + Math.floor(rnd() * 3);
     const group: Phaser.GameObjects.Image[] = [];
     for (let i = 0; i < count; i += 1) {
-      const key = weedKeys[Math.floor(rnd() * weedKeys.length)];
+      const idx = Math.floor(rnd() * weedKeys.length);
+      const tex = resolveWeedTex(this, weedKeys, idx);
       group.push(
         this.add
-          .image(cx + (rnd() - 0.5) * TILE * 0.5, cy + (rnd() - 0.5) * TILE * 0.3, key)
-          .setScale(0.72 + rnd() * 0.4)
+          .image(cx + (rnd() - 0.5) * TILE * 0.5, cy + (rnd() - 0.5) * TILE * 0.3, tex.key, tex.frame)
+          .setScale(tex.base * (0.72 + rnd() * 0.4))
           .setFlipX(rnd() < 0.5)
           .setDepth(DEPTH_CROP + 1 + i * 0.01),
       );
@@ -3176,6 +3489,18 @@ export class FarmScene extends Phaser.Scene {
   // 玩法动作 —— 规则全部在系统层，这里只负责转达结果
   // -------------------------------------------------------------------------
 
+  // -------------------------------------------------------------------------
+  // 剧情节点：一次性、幂等（是否已触发由 StoryState 持久化）
+  // -------------------------------------------------------------------------
+
+  private advanceStory(nodeId: string): void {
+    if (story.hasNode(nodeId)) return;
+    const def = storyNodeById(nodeId);
+    if (!def) return;
+    if (!story.completeNode(nodeId)) return;
+    bus.emit('ui:message', { text: def.text, kind: 'info' });
+  }
+
   private act(col: number, row: number): void {
     // 工具升级（需求 13 水壶 + A8 锄头 / 镰刀）：对应工具升级后，一次覆盖周围 3×3。
     // 放在这里而不是作物系统里 —— 「一次覆盖多大范围」是操作层的事，
@@ -3226,6 +3551,8 @@ export class FarmScene extends Phaser.Scene {
     // 工具闪现：操作时角色旁亮出对应的农具 ——
     // 回应「没有工具」的反馈，但不改一键式操作的低门槛设计
     if (result.ok) {
+      // 第一章节点：首次播种（一次性，StoryState 幂等）
+      if (result.action === 'sow') this.advanceStory('n3-first-sow');
       const tool: Partial<Record<typeof result.action, ToolKind>> = {
         till: 'hoe',
         sow: 'pouch',

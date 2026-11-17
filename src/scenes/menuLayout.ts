@@ -20,7 +20,6 @@ export const MENU_BUTTON_W = 64;
 
 /** 菜单面板尺寸 */
 export const MENU_PANEL_W = 268;
-export const MENU_PANEL_H = 442;
 
 /** 面板内的头部信息区高度（节气 / 距秋分 / 流速 / 待播，共四行） */
 export const MENU_HEAD_H = 96;
@@ -28,6 +27,15 @@ export const MENU_HEAD_H = 96;
 /** 菜单内按钮的行高与起始 y（相对面板顶） */
 export const MENU_ROW_H = 46;
 export const MENU_ROW_TOP = MENU_HEAD_H + 12;
+
+/** 菜单行数（与下面的 MENU_ROWS 一一对应） */
+const MENU_ROW_COUNT = 9;
+
+/**
+ * 面板高度按行数算 —— 之前写死 442 只够 7 行，加到第 9 行时按钮已经压到
+ * 面板外。增删菜单项时改 MENU_ROWS 即可，不用回来手调高度。
+ */
+export const MENU_PANEL_H = MENU_ROW_TOP + MENU_ROW_COUNT * MENU_ROW_H + 12;
 
 /**
  * 面板左上角。
@@ -58,7 +66,7 @@ export const MENU_ROW_CENTER_X = MENU_PANEL_X + MENU_PANEL_W / 2;
  * 2026-10-09：原来的「restart（清档重开）」改为「slots（时空管理）」——
  * 不再删档重来，而是多平行时空存档：在这里切换 / 新建 / 删除时空。
  */
-export const MENU_ROWS = ['day', 'shop', 'craft', 'help', 'volume', 'speed', 'slots'] as const;
+export const MENU_ROWS = ['day', 'shop', 'craft', 'fish', 'help', 'minimap', 'volume', 'speed', 'slots'] as const;
 export type MenuRowId = (typeof MENU_ROWS)[number];
 
 /** 供测试读取的一份纯数据快照（960 基准；点击时另加 modalShift()） */
@@ -73,7 +81,9 @@ export function menuLayout() {
     dayButtonY: y('day'),
     shopButtonY: y('shop'),
     craftButtonY: y('craft'),
+    fishButtonY: y('fish'),
     helpButtonY: y('help'),
+    minimapButtonY: y('minimap'),
     volumeButtonY: y('volume'),
     speedButtonY: y('speed'),
     slotsButtonY: y('slots'),

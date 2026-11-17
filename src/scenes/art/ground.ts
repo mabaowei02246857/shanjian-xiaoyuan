@@ -51,36 +51,38 @@ export function makeGrassTexture(scene: Phaser.Scene): string {
   g.fillStyle(0x579a38);
   g.fillRect(0, 0, size, size);
 
-  // 草叶斑点：暗簇短线 + 亮草尖竖点 + 横向短高光，三层叠出短草簇质感
+  // 草叶斑点：暗簇短线 + 亮草尖竖点 + 横向短高光，三层叠出短草簇质感。
+  // 密度刻意压低、透明度放柔：星露谷草地以整块底色为主，点缀稀疏成簇，
+  // 满屏碎点会显得背景杂乱。
   let seed = 20260921;
   const rnd = () => {
     seed = (seed * 1664525 + 1013904223) % 4294967296;
     return seed / 4294967296;
   };
 
-  // 暗簇：贴地的深绿短叶，成小丛
-  for (let i = 0; i < 38; i += 1) {
+  // 暗簇：贴地的深绿短叶，成小丛（稀疏、半透明，不压过底色）
+  for (let i = 0; i < 16; i += 1) {
     const x = rnd() * size;
     const y = rnd() * size;
-    g.fillStyle(0x356b26, 0.85);
+    g.fillStyle(0x356b26, 0.55);
     g.fillRect(x, y, 2, 3 + rnd() * 2);
     g.fillRect(x + 2, y + 1, 2, 2);
   }
 
-  // 亮草尖：受光的浅绿竖点，零散拔高
-  for (let i = 0; i < 30; i += 1) {
+  // 亮草尖：受光的浅绿竖点，零散拔高（低密度、柔化）
+  for (let i = 0; i < 10; i += 1) {
     const x = rnd() * size;
     const y = rnd() * size;
-    g.fillStyle(0x9ede6f, 0.85);
+    g.fillStyle(0x9ede6f, 0.5);
     g.fillRect(x, y, 1, 3);
     g.fillRect(x, y - 1, 3, 1);
   }
 
-  // 横向短高光：像素风地面纹理，打破纯斑点感
-  for (let i = 0; i < 12; i += 1) {
+  // 横向短高光：像素风地面纹理，打破纯斑点感（少量、淡）
+  for (let i = 0; i < 6; i += 1) {
     const x = rnd() * size;
     const y = rnd() * size;
-    g.fillStyle(0x7cc45a, 0.5);
+    g.fillStyle(0x7cc45a, 0.3);
     g.fillRect(x, y, 4, 1);
   }
 

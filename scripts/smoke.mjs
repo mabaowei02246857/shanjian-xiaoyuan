@@ -834,6 +834,20 @@ async function main() {
         : '无缺失',
   );
 
+  // 图形素材完整性（批0 护栏）：图集没进纹理缓存，或清单帧号取不到帧，
+  // 杂物对位就会落空。探针读的是真实 textures 缓存，与音频探针同一思路。
+  const assetRaw = await evaluate(client, `JSON.stringify(window.__SJY__.debug.assetTextures() ?? null)`);
+  const asset = assetRaw ? JSON.parse(assetRaw) : null;
+  check(
+    '图形素材图集已加载且清单帧号齐全',
+    !!asset && asset.sheetLoaded && Array.isArray(asset.missingFrames) && asset.missingFrames.length === 0,
+    asset === null
+      ? '探针未就绪'
+      : !asset.sheetLoaded
+        ? '图集未加载到纹理缓存'
+        : `缺失帧 ${asset.missingFrames.slice(0, 8).join(', ')}`,
+  );
+
   // ---- 音频链路（2026-10-03「更柔和」的改动是否真的生效）----
   //
   // 「柔和」是听感，无头环境验不了；但**链路**能验，而且必须验：
@@ -939,9 +953,8 @@ async function main() {
   // 只验探针是不够的：探针读的是系统层的纯函数，跟「面板有没有画出来」无关。
   // 这两条是补上来的 —— 曾有一版面板因为 Phaser 场景状态被弄坏而整片空白，
   // 而当时所有基于探针的断言都是绿的。
-  const panelTexts = JSON.parse(await evaluate(client, `JSON.stringify(window.__SJY__.debug.texts())`))
-    .filter((x) => x.scene === 'MetricsScene')
-    .map((x) => x.t);
+  // v2 DOM 试点：指标面板已迁到 DOM 覆盖层，文本改从 DOM 探针读取（不再读 Phaser Text）。
+  const panelTexts = JSON.parse(await evaluate(client, `JSON.stringify(window.__SJY__.debug.domMetricsTexts())`));
   const placeholders = panelTexts.filter((t) => t === '—').length;
   check(
     '面板真的把指标画出来了（不是只剩占位符）',

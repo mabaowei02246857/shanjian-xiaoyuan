@@ -9,6 +9,11 @@ import { RelationSystem } from './systems/relationSystem';
 import { QuestSystem } from './systems/questSystem';
 import { WeatherSystem } from './systems/weatherSystem';
 import { SkillSystem } from './systems/skillSystem';
+import { StorySystem } from './systems/storySystem';
+import { NpcScheduleSystem } from './systems/npcScheduleSystem';
+import { NpcMemorySystem } from './systems/npcMemorySystem';
+import { FishJournalSystem } from './systems/fishJournalSystem';
+import { FestivalStateSystem } from './systems/festivalStateSystem';
 import { SaveSystem } from './systems/saveSystem';
 import { createDefaultStore } from './systems/storage';
 import { TimeSystem } from './systems/timeSystem';
@@ -108,9 +113,20 @@ const weather = new WeatherSystem(bus, time);
 /** 技能（B5）：监听既有玩法事件累计耕种/觅食/钓鱼/社交经验，跨档广播升级 */
 const skill = new SkillSystem(bus);
 
-const world: GameWorld = { bus, time, inventory, economy, relation, hotbar, farm, save, analytics, facility, collection, delivery, quest, weather, skill };
+/** 剧情篇章 / 节点 / 一次性事件（v2 StoryState） */
+const story = new StorySystem(bus);
+/** NPC 日程解析（v2 NpcSchedule，纯派生不持久化） */
+const npcSchedule = new NpcScheduleSystem(bus);
+/** 各 NPC 最近互动记忆（v2 NpcMemory） */
+const npcMemory = new NpcMemorySystem(bus);
+/** 鱼图鉴：发现记录与最佳尺寸（v2 FishJournal） */
+const fishJournal = new FishJournalSystem(bus);
+/** 节气活动 / 宴席状态（v2 FestivalState） */
+const festivalState = new FestivalStateSystem(bus);
 
-export { analytics, audio, bus, collection, craft, delivery, economy, facility, farm, flags, hotbar, inventory, quest, relation, save, store, time, upgrades, weather, skill, world };
+const world: GameWorld = { bus, time, inventory, economy, relation, hotbar, farm, save, analytics, facility, collection, delivery, quest, weather, skill, story, npcSchedule, npcMemory, fishJournal, festivalState };
+
+export { analytics, audio, bus, collection, craft, delivery, economy, facility, farm, flags, hotbar, inventory, quest, relation, save, store, time, upgrades, weather, skill, world, story, npcSchedule, npcMemory, fishJournal, festivalState };
 
 /** 开始新的一局（发放初始种子） */
 export const startNewGame = (): void => sessionStartNewGame(world);

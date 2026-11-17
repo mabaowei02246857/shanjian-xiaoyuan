@@ -12,6 +12,11 @@ import { RelationSystem } from '../src/systems/relationSystem';
 import { QuestSystem } from '../src/systems/questSystem';
 import { WeatherSystem } from '../src/systems/weatherSystem';
 import { SkillSystem } from '../src/systems/skillSystem';
+import { StorySystem } from '../src/systems/storySystem';
+import { NpcScheduleSystem } from '../src/systems/npcScheduleSystem';
+import { NpcMemorySystem } from '../src/systems/npcMemorySystem';
+import { FishJournalSystem } from '../src/systems/fishJournalSystem';
+import { FestivalStateSystem } from '../src/systems/festivalStateSystem';
 import { SaveSystem } from '../src/systems/saveSystem';
 import { createMemoryStore } from '../src/systems/storage';
 import type { KVStore } from '../src/systems/storage';
@@ -67,15 +72,21 @@ export function makeWorld() {
   const quest = new QuestSystem(bus, time);
   const weather = new WeatherSystem(bus, time);
   const skill = new SkillSystem(bus);
+  const story = new StorySystem(bus);
+  const npcSchedule = new NpcScheduleSystem(bus);
+  const npcMemory = new NpcMemorySystem(bus);
+  const fishJournal = new FishJournalSystem(bus);
+  const festivalState = new FestivalStateSystem(bus);
 
   bus.on('inventory:changed', () => hotbar.ensureValid(inventory));
 
   // 与 src/context.ts 装配出来的形状一致，供 session.ts 的编排函数直接使用
   const world: GameWorld = {
     bus, time, inventory, economy, relation, hotbar, farm, save, analytics, facility, collection, delivery, quest, weather, skill,
+    story, npcSchedule, npcMemory, fishJournal, festivalState,
   };
 
-  return { store, bus, time, inventory, economy, relation, hotbar, farm, save, analytics, facility, collection, delivery, quest, weather, skill, world };
+  return { store, bus, time, inventory, economy, relation, hotbar, farm, save, analytics, facility, collection, delivery, quest, weather, skill, story, npcSchedule, npcMemory, fishJournal, festivalState, world };
 }
 
 export type World = ReturnType<typeof makeWorld>;

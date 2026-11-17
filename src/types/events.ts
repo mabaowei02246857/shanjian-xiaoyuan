@@ -277,6 +277,33 @@ export interface GameEventMap {
   /** 玩家在结算界面点了「重开」，交由编排层清档重开 */
   'festival:restart': Record<string, never>;
 
+  // ---- v2 改造：剧情 / 日程 / 记忆 / 鱼图鉴 / 宴席状态 ----
+
+  /** 篇章发生切换（from → to）。系统层只广播，对话演出归界面层 */
+  'story:actChanged': { from: string; to: string };
+  /** 一次性剧情事件被触发（已触发的事件读档不重播） */
+  'story:eventTriggered': { eventId: string; day: number };
+
+  /** 某 NPC 的一条记忆被写入 */
+  'npc:memoryAdded': { npcId: string; kind: string; text: string };
+  /** NPC 所在区域变化（骨架预留，日程条件接入后再由系统广播） */
+  'npc:locationChanged': { npcId: string; locationId: string };
+
+  /** 钓到一条鱼（鱼图鉴与钓鱼线共用信号） */
+  'fish:caught': { fishId: string; size: number };
+  /** 首次发现某鱼种（图鉴里程碑） */
+  'fish:discovered': { fishId: string };
+  /** 鱼图鉴面板开合（界面模态，FarmScene 据此冻结地块输入） */
+  'journal:opened': Record<string, never>;
+  'journal:closed': Record<string, never>;
+
+  /** 宴席邀请了一位村民入席 */
+  'festival:invited': { npcId: string };
+  /** 提交了一份宴席菜品 */
+  'festival:dishSubmitted': { itemId: string; qty: number };
+  /** 宴席结算出最终结果 */
+  'festival:result': { result: string };
+
   /**
    * 玩家通过界面入口请求推进一日（底部工具栏的「下一天」按钮）。
    *

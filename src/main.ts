@@ -6,7 +6,6 @@ import { setCanvasSize } from './layout';
 import { DialogueScene } from './scenes/DialogueScene';
 import { FarmScene } from './scenes/FarmScene';
 import { FestivalScene } from './scenes/FestivalScene';
-import { MetricsScene } from './scenes/MetricsScene';
 import { SfxScene } from './scenes/SfxScene';
 import { ShopScene } from './scenes/ShopScene';
 import { SplashScene } from './scenes/SplashScene';
@@ -73,8 +72,9 @@ const config: Phaser.Types.Core.GameConfig = {
   },
   // 数组里只有第一个会自动启动（SplashScene 开屏动画），它结束后 start
   // FarmScene；其余场景按需由 FarmScene / UIScene launch。
-  // MetricsScene 排在最后 = 需要时画在最上层。
-  scene: [SplashScene, FarmScene, UIScene, SfxScene, ShopScene, DialogueScene, FestivalScene, MetricsScene],
+  // 注：原 MetricsScene（指标面板）已迁到 DOM 覆盖层（src/dom/metricsPanel.ts），
+  // 不再注册为 Phaser 场景；F10 由 UIScene 直接开关 DOM 面板。
+  scene: [SplashScene, FarmScene, UIScene, SfxScene, ShopScene, DialogueScene, FestivalScene],
 };
 
 // 右键是「切地图」的操作键（需求 10/17）：在页面级也拦掉浏览器右键菜单。

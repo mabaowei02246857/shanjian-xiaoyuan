@@ -17,9 +17,11 @@ import { baseCanvasZoom, onViewportChange, viewportCenterX, viewportHeight, view
 import { DOORS, NPC_SPOTS, ORIGIN_X, REGIONS, REGION_BANDS, INTERIOR_REGION_IDS, regionAtPlayer } from '../data/worldMap';
 import { HELP_SECTIONS } from '../data/help';
 import { playerPos } from '../session';
-import { audio, craft, createNewSlot, deleteSlotById, economy, enterSlot, flags, hotbar, inventory, relation, restartGame, save, time, upgrades } from '../context';
+import { domMetricsPanel } from '../dom/metricsPanel';
+import { audio, craft, createNewSlot, deleteSlotById, economy, enterSlot, fishJournal, flags, hotbar, inventory, relation, restartGame, save, time, upgrades } from '../context';
 import type { SlotInfo } from '../systems/saveSystem';
 import { RECIPES } from '../data/recipes';
+import { FISHES, RARITY_COLOR, fishConditionText } from '../data/fish';
 import { AUDIO_CHANNELS, CHANNEL_LABELS, formatVolume } from '../systems/audioSettings';
 import type { AudioChannel } from '../systems/audioSettings';
 import { ITEM_BY_ID } from '../data/items';
@@ -147,6 +149,10 @@ export class UIScene extends Phaser.Scene {
     button: Phaser.GameObjects.Rectangle;
     buttonLabel: Phaser.GameObjects.Text;
   }> = [];
+
+  // ---- 鱼图鉴面板（v2 N16）----
+  private fishPanel?: Phaser.GameObjects.Container;
+  private fishRows: Array<{ state: Phaser.GameObjects.Text }> = [];
 
   // ---- 音量设置面板（需求 9）----
   private volumePanel?: Phaser.GameObjects.Container;
@@ -406,6 +412,7 @@ export class UIScene extends Phaser.Scene {
     this.createMinimap();
     this.createVolumeControl();
     this.createCraftPanel();
+    this.createFishPanel();
     this.createHelpPanel();
     this.createMenuPanel();
     this.createSlotPanel();
@@ -883,6 +890,91 @@ export class UIScene extends Phaser.Scene {
   }
 
   /**
+   * 鱼图鉴面板（v2 N16）：八种鱼出现的条件与自己的收获记录。
+   *
+   * 打开时就地刷新（P 键或菜单「鱼图鉴」）—— 图鉴数据只增不减，
+   * 不需要每帧同步；关闭时广播 journal:closed，FarmScene 恢复地块输入。
+   */
+  private createFishPanel(): void {
+    const panel = this.anchor(this.add.container(0, 0).setVisible(false), 'center');
+    const pw = 430;
+    const rowH = 40;
+    const px = (VIEW_WIDTH - pw) / 2;
+    const py = 64;
+    const ph = 34 + rowH * FISHES.length;
+
+    addPanelFrame(this, panel, px, py, pw, ph, { headerH: 30 });
+    panel.add(
+      addText(this, px + 14, py + 7, '鱼图鉴 · 河边八种', {
+        fontFamily: FONT_FAMILY,
+        fontSize: '13px',
+        color: '#e8d0a8',
+      }),
+    );
+    this.addCloseX(panel, px + pw - 16, py + 15, () => this.toggleFishPanel(false));
+
+    const seasonName = (id: string): string => SEASONS.find((s) => s.id === id)?.name ?? id;
+
+    FISHES.forEach((fish, i) => {
+      const ry = py + 36 + i * rowH;
+      panel.add(
+        this.add.rectangle(px + 10, ry - 6, pw - 20, 1, 0x624631, 0.18).setOrigin(0, 0),
+      );
+      const color = `#${RARITY_COLOR[fish.rarity].toString(16).padStart(6, '0')}`;
+      panel.add(
+        addText(this, px + 14, ry, fish.name, {
+          fontFamily: FONT_FAMILY,
+          fontSize: '13px',
+          color,
+        }),
+      );
+      panel.add(
+        addText(this, px + 14, ry + 18, fishConditionText(fish, seasonName), {
+          fontFamily: FONT_FAMILY,
+          fontSize: '10px',
+          color: '#c99a63',
+        }),
+      );
+      const state = addText(this, px + pw - 16, ry + 4, '', {
+        fontFamily: FONT_FAMILY,
+        fontSize: '11px',
+        color: '#7a6a52',
+      }).setOrigin(1, 0);
+      panel.add(state);
+      this.fishRows.push({ state });
+    });
+
+    this.fishPanel = panel;
+    this.renderFishPanel();
+  }
+
+  /** 传值则显式开关（叉号用），不传则取反 */
+  toggleFishPanel(open?: boolean): void {
+    if (!this.fishPanel) return;
+    const next = open ?? !this.fishPanel.visible;
+    if (next === this.fishPanel.visible) return;
+    if (next) {
+      panelIn(this, this.fishPanel);
+      this.renderFishPanel();
+    } else {
+      this.fishPanel.setVisible(false);
+    }
+    bus.emit(next ? 'journal:opened' : 'journal:closed', {});
+  }
+
+  /** 按当前图鉴数据刷新每行的发现状态与最佳尺寸 */
+  private renderFishPanel(): void {
+    FISHES.forEach((fish, i) => {
+      const row = this.fishRows[i];
+      if (!row) return;
+      const found = fishJournal.has(fish.id);
+      const size = fishJournal.sizeOf(fish.id);
+      row.state.setText(found ? `已发现 · 最佳 ${size ?? '—'} cm` : '未发现');
+      row.state.setColor(found ? '#8ecae6' : '#a3937a');
+    });
+  }
+
+  /**
    * 制造面板（需求 13）：顶栏「制造」按钮（或按 C）打开。
    *
    * 每一行显示配方的材料需求与当前库存，材料够了按钮才亮 —— 玩家一眼知道
@@ -1122,6 +1214,7 @@ export class UIScene extends Phaser.Scene {
       { label: '下一天', onClick: () => bus.emit('ui:dayAdvanceRequested', {}) },
       { label: '货郎 E（买卖）', onClick: () => this.toggleShop() },
       { label: '制造 C', onClick: () => this.toggleCraftPanel() },
+      { label: '鱼图鉴 P', onClick: () => this.toggleFishPanel() },
       { label: '说明 H', onClick: () => this.toggleHelpPanel() },
       {
         label: '小地图 M',
@@ -1930,7 +2023,7 @@ export class UIScene extends Phaser.Scene {
         this.speedDropdown ||
         this.scene.isActive('ShopScene') ||
         this.scene.isActive('DialogueScene') ||
-        this.scene.isActive('MetricsScene') ||
+        domMetricsPanel.isOpen() ||
         this.scene.isActive('FestivalScene'),
     );
   }
@@ -1949,6 +2042,7 @@ export class UIScene extends Phaser.Scene {
     kb.on('keydown-E', () => this.toggleShop());
     // C 打开制造面板（需求 13）
     kb.on('keydown-C', () => this.toggleCraftPanel());
+    kb.on('keydown-P', () => this.toggleFishPanel());
     // H 开合操作说明。界面上原本散落的说明文字都收进了那里（见 data/help.ts）
     kb.on('keydown-H', () => this.toggleHelpPanel());
     // F10 开合埋点指标面板（流程表 5.6）。
@@ -1993,8 +2087,9 @@ export class UIScene extends Phaser.Scene {
    * 免得出现「按钮说开着、面板其实已经关了」这类不一致。
    */
   private toggleMetrics(): void {
-    if (this.scene.isActive('MetricsScene')) this.scene.stop('MetricsScene');
-    else this.scene.launch('MetricsScene');
+    // v2 DOM 试点：指标面板已迁到 DOM 覆盖层（src/dom/metricsPanel.ts），
+    // 不再 launch Phaser 场景；开关仍由它广播 metrics:opened/closed。
+    domMetricsPanel.toggle();
   }
 
   /**

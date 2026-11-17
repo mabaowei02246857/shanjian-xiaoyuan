@@ -48,3 +48,138 @@ export const CAST_ZONE_LABELS: Record<CastZone, string> = {
 function clamp01(v: number): number {
   return Math.max(0, Math.min(1, v));
 }
+
+// ---------------------------------------------------------------------------
+// v2 两段式钓鱼（方案 7.1）：第一段抛准、第二段收线张力
+//
+// 设计红线（方案 7.1 / 7.4）：**随机性只用于鱼种与稀有度，不再决定是否命中**。
+// 于是 castQuality / tensionStep 都是纯函数，相同输入必得相同结果。
+// ---------------------------------------------------------------------------
+
+/** 第一段：抛竿落点质量 */
+export type CastQuality = 'perfect' | 'good' | 'poor';
+
+/** 完美圈 / 良好圈半径（世界像素）。落点与鱼影的距离落在哪一圈 */
+export const PERFECT_RADIUS = 12;
+export const GOOD_RADIUS = 26;
+
+/** 落点距离 → 抛准质量（门槛值归入更优一档） */
+export function castQuality(distPx: number, perfect = PERFECT_RADIUS, good = GOOD_RADIUS): CastQuality {
+  if (distPx <= perfect) return 'perfect';
+  if (distPx <= good) return 'good';
+  return 'poor';
+}
+
+/** 只有完美/良好会吸引鱼；落空就是空钩 —— 不再有隐藏命中概率 */
+export function castAttractsFish(q: CastQuality): boolean {
+  return q !== 'poor';
+}
+
+/** 咬钩等待（毫秒）：进完美圈更快咬钩 */
+export function biteDelayMs(q: CastQuality): number {
+  if (q === 'perfect') return 900;
+  if (q === 'good') return 1500;
+  return 0;
+}
+
+/** 第二段：张力小游戏状态 */
+export interface TensionState {
+  progress: number;
+  elapsedMs: number;
+  status: 'running' | 'success' | 'failed';
+}
+
+/** 张力参数。durationMs 落 3–8 秒；绿区随时间缩小并左右移动 */
+export interface TensionConfig {
+  durationMs: number;
+  baseZone: number;
+  minZone: number;
+  periodMs: number;
+  assist?: boolean;
+}
+
+/** 按稀有度给时长：普通 3.5 秒，少见 5 秒，稀有 7 秒（均在 3–8 秒内） */
+export function tensionConfigFor(rarity: 'common' | 'uncommon' | 'rare', assist = false): TensionConfig {
+  const durationMs = rarity === 'common' ? 3500 : rarity === 'uncommon' ? 5000 : 7000;
+  const base: TensionConfig = {
+    durationMs,
+    baseZone: 0.42,
+    minZone: 0.18,
+    periodMs: 2600,
+  };
+  if (!assist) return base;
+  // 辅助模式只放宽，不改变奖励（方案 7.3）
+  return {
+    durationMs,
+    baseZone: 0.62,
+    minZone: 0.3,
+    periodMs: 3600,
+    assist: true,
+  };
+}
+
+export function createTension(): TensionState {
+  return { progress: 0.35, elapsedMs: 0, status: 'running' };
+}
+
+/** 绿区中心（0..1）：正弦来回移动，由已过时间决定 —— 可复现 */
+export function tensionZoneCenter(elapsedMs: number, cfg: TensionConfig): number {
+  const phase = (Math.PI * 2 * elapsedMs) / cfg.periodMs;
+  return clamp01(0.5 + 0.26 * Math.sin(phase));
+}
+
+/** 绿区宽度（0..1）：随时间线性收窄到最小值 */
+export function tensionZoneWidth(elapsedMs: number, cfg: TensionConfig): number {
+  const t = clamp01(elapsedMs / cfg.durationMs);
+  const width = cfg.baseZone + (cfg.minZone - cfg.baseZone) * t;
+  return clamp01(cfg.assist ? width * 1.35 : width);
+}
+
+/**
+ * 推进一步张力小游戏。
+ *
+ * - 指针在绿区内：进度按 1.4 倍速增长（只要稳住就能在时长内收上来）
+ * - 指针在绿区外：进度倒退（1.6 倍速），给「松手」明确代价
+ * - progress 满 1 = 成功；归零或到时未满 = 失败
+ */
+export function tensionStep(
+  state: TensionState,
+  pointer: number,
+  dtMs: number,
+  cfg: TensionConfig,
+): TensionState {
+  if (state.status !== 'running') return state;
+  const dt = Math.max(0, dtMs);
+  const elapsed = state.elapsedMs + dt;
+  const center = tensionZoneCenter(elapsed, cfg);
+  const width = tensionZoneWidth(elapsed, cfg);
+  const inZone = Math.abs(clamp01(pointer) - center) <= width / 2;
+
+  let progress = state.progress + (inZone ? dt / cfg.durationMs : -dt / (cfg.durationMs * 1.6));
+  progress = clamp01(progress);
+
+  if (progress >= 1) return { progress: 1, elapsedMs: elapsed, status: 'success' };
+  if (progress <= 0) return { progress: 0, elapsedMs: elapsed, status: 'failed' };
+  if (elapsed >= cfg.durationMs) return { progress, elapsedMs: elapsed, status: 'failed' };
+  return { progress, elapsedMs: elapsed, status: 'running' };
+}
+
+// ---------------------------------------------------------------------------
+// 鱼种抽取（稀有度只影响权重）
+// ---------------------------------------------------------------------------
+
+/** 从候选鱼种里按稀有度权重抽一条；rng 可注入以便确定性测试 */
+export function pickFish<T extends { rarity: 'common' | 'uncommon' | 'rare' }>(
+  candidates: readonly T[],
+  rng: () => number = Math.random,
+): T | undefined {
+  if (candidates.length === 0) return undefined;
+  const weights: Record<string, number> = { common: 6, uncommon: 3, rare: 1 };
+  const total = candidates.reduce((n, f) => n + weights[f.rarity], 0);
+  let r = clamp01(rng()) * total;
+  for (const fish of candidates) {
+    r -= weights[fish.rarity];
+    if (r < 0) return fish;
+  }
+  return candidates[candidates.length - 1];
+}

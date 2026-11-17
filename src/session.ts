@@ -18,6 +18,11 @@ import type { RelationSystem } from './systems/relationSystem';
 import type { QuestSystem } from './systems/questSystem';
 import type { WeatherSystem } from './systems/weatherSystem';
 import type { SkillSystem } from './systems/skillSystem';
+import type { StorySystem } from './systems/storySystem';
+import type { NpcScheduleSystem } from './systems/npcScheduleSystem';
+import type { NpcMemorySystem } from './systems/npcMemorySystem';
+import type { FishJournalSystem } from './systems/fishJournalSystem';
+import type { FestivalStateSystem } from './systems/festivalStateSystem';
 import type { SaveSnapshot, SaveSystem } from './systems/saveSystem';
 import type { TimeSystem } from './systems/timeSystem';
 import { DEFAULT_SPEED_MINUTES } from './systems/timeSystem';
@@ -59,6 +64,16 @@ export interface GameWorld {
   weather: WeatherSystem;
   /** 技能等级（B5）：四条线经验累计与升级判定 */
   skill: SkillSystem;
+  /** 剧情篇章 / 节点 / 一次性事件（v2 StoryState） */
+  story: StorySystem;
+  /** NPC 日程解析（v2 NpcSchedule，纯派生不持久化） */
+  npcSchedule: NpcScheduleSystem;
+  /** 各 NPC 最近互动记忆（v2 NpcMemory） */
+  npcMemory: NpcMemorySystem;
+  /** 鱼图鉴：发现记录与最佳尺寸（v2 FishJournal） */
+  fishJournal: FishJournalSystem;
+  /** 节气活动 / 宴席邀请 / 菜品 / 结果（v2 FestivalState） */
+  festivalState: FestivalStateSystem;
 }
 
 /** 开局赠送的种子包数。太少会让玩家一上来就被迫跑商店，太多则经济压力消失 */
@@ -287,6 +302,11 @@ export function startNewGame(world: GameWorld): void {
   world.delivery.reset();
   world.quest.reset();
   world.skill.clear();
+  world.story.reset();
+  world.npcSchedule.reset();
+  world.npcMemory.reset();
+  world.fishJournal.reset();
+  world.festivalState.reset();
   resetPlayerPos();
   flags.waterwheel = false;
   world.farm.autoWater = false;
@@ -323,6 +343,10 @@ export function takeSnapshot(world: GameWorld): SaveSnapshot {
     delivery: world.delivery.toJSON(),
     quest: world.quest.toJSON() ?? undefined,
     skills: world.skill.toJSON(),
+    story: world.story.toJSON(),
+    memories: world.npcMemory.toJSON(),
+    fishJournal: world.fishJournal.toJSON(),
+    festival: world.festivalState.toJSON(),
   };
 }
 
@@ -449,6 +473,14 @@ function loadOrStartNewInner(world: GameWorld): 'loaded' | 'new' {
   world.quest.load(data.quest, world.time.currentDay);
   // 恢复四条技能线累计经验（旧档缺省 = 全 0 级）
   world.skill.load(data.skills);
+  // 恢复剧情篇章 / 节点 / 事件（旧档缺省 = 首幕、空节点空事件）
+  world.story.load(data.story);
+  // 恢复各 NPC 记忆（旧档缺省 = 空记忆）
+  world.npcMemory.load(data.memories);
+  // 恢复鱼图鉴（旧档缺省 = 空图鉴）
+  world.fishJournal.load(data.fishJournal);
+  // 恢复节气活动 / 宴席状态（旧档缺省 = 空）
+  world.festivalState.load(data.festival);
   return 'loaded';
 }
 

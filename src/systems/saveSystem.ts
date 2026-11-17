@@ -77,8 +77,10 @@ export interface SlotInfo extends SlotMeta {
  *     区域划分与全部区域坐标都重排过，旧档里的格坐标在新版面上会落在墙里 ——
  *     与其让玩家一进游戏就被 findStandableNear 挪到莫名其妙的地方，
  *     不如干净地重开一局。
+ * v4：v2 改造新增剧情 / 记忆 / 鱼图鉴 / 宴席四个可选片段。旧 v3 档缺省即各片段
+ *     出厂默认值，无需字段转换；迁移链只把版本号抬到 4（见 migrateSave）。
  */
-export const SAVE_VERSION = 3;
+export const SAVE_VERSION = 4;
 
 /** 存档内容 */
 export interface SaveGame {
@@ -151,6 +153,26 @@ export interface SaveGame {
   };
   /** 四条技能线累计经验（B5）。旧档缺省 = 全 0 级 */
   skills?: Record<string, number>;
+  /** 剧情篇章 / 节点 / 一次性事件（v2 StoryState）。旧档缺省 = 首幕、空节点空事件 */
+  story?: {
+    act?: string;
+    nodes?: string[];
+    events?: string[];
+  };
+  /** 各 NPC 最近记忆（v2 NpcMemory）。旧档缺省 = 空记忆 */
+  memories?: Record<string, Array<{ kind: string; ref?: string; day: number; text: string }>>;
+  /** 鱼图鉴：已发现鱼种 + 最佳尺寸（v2 FishJournal）。旧档缺省 = 空图鉴 */
+  fishJournal?: {
+    discovered?: string[];
+    sizes?: Record<string, number>;
+  };
+  /** 节气活动 / 宴席邀请 / 提交菜品 / 最终结果（v2 FestivalState）。旧档缺省 = 空 */
+  festival?: {
+    events?: string[];
+    invited?: string[];
+    dishes?: Record<string, number>;
+    result?: string;
+  };
 }
 
 /** 一次存档所需的全部数据，由场景层从各系统汇总 */
@@ -535,8 +557,27 @@ export class SaveSystem {
     } catch {
       return null;
     }
-    return validateSave(parsed);
+    const migrated = migrateSave(parsed);
+    if (!migrated) return null;
+    return validateSave(migrated);
   }
+}
+
+/**
+ * 存档版本迁移链。
+ *
+ * 已知旧版本逐段升级到当前 SAVE_VERSION；未知 / 过新版本返回 null（判为损坏重开）。
+ * v3 → v4：新增的四个片段都是可选的，缺省即出厂默认值，无需字段转换，
+ * 这里只把版本号抬到 4，为后续真正需要搬字段的迁移预留链式入口。
+ */
+function migrateSave(raw: unknown): unknown {
+  if (!raw || typeof raw !== 'object') return null;
+  const version = (raw as { version?: unknown }).version;
+  if (version === SAVE_VERSION) return raw;
+  if (version === 3) {
+    return { ...(raw as object), version: SAVE_VERSION };
+  }
+  return null;
 }
 
 /** 存档结构校验：宁可当作没有存档，也不要拿一份半截数据去初始化游戏 */
@@ -594,6 +635,10 @@ function validateSave(parsed: unknown): SaveGame | null {
     delivery: normalizeDelivery(s.delivery),
     quest: normalizeQuest(s.quest),
     skills: normalizeSkills(s.skills),
+    story: normalizeStory(s.story),
+    memories: normalizeMemories(s.memories),
+    fishJournal: normalizeFishJournal(s.fishJournal),
+    festival: normalizeFestival(s.festival),
   };
 }
 
@@ -646,4 +691,81 @@ function normalizeSkills(raw: SaveGame['skills']): Record<string, number> | unde
     out[id] = typeof v === 'number' && Number.isFinite(v) && v >= 0 ? Math.floor(v) : 0;
   }
   return out;
+}
+
+/** 剧情片段容错：篇章 / 节点 / 事件逐项过滤为字符串；全空则不存该字段 */
+function normalizeStory(raw: SaveGame['story']): SaveGame['story'] | undefined {
+  if (!raw || typeof raw !== 'object') return undefined;
+  const act = typeof raw.act === 'string' ? raw.act : undefined;
+  const nodes = Array.isArray(raw.nodes)
+    ? raw.nodes.filter((id): id is string => typeof id === 'string')
+    : undefined;
+  const events = Array.isArray(raw.events)
+    ? raw.events.filter((id): id is string => typeof id === 'string')
+    : undefined;
+  if (!act && !nodes && !events) return undefined;
+  return { act, nodes, events };
+}
+
+/** 记忆片段容错：逐 NPC 过滤合法条目（类别 / 文案 / 日期齐全）；空 NPC 键丢弃 */
+function normalizeMemories(raw: SaveGame['memories']): SaveGame['memories'] | undefined {
+  if (!raw || typeof raw !== 'object') return undefined;
+  const out: SaveGame['memories'] = {};
+  for (const [npcId, list] of Object.entries(raw)) {
+    if (!Array.isArray(list)) continue;
+    const entries = list
+      .filter(
+        (e): e is { kind: string; ref?: string; day: number; text: string } =>
+          !!e &&
+          typeof e === 'object' &&
+          typeof (e as { kind?: unknown }).kind === 'string' &&
+          typeof (e as { text?: unknown }).text === 'string' &&
+          typeof (e as { day?: unknown }).day === 'number' &&
+          Number.isFinite((e as { day: number }).day),
+      )
+      .map((e) => ({
+        kind: e.kind,
+        ref: typeof e.ref === 'string' ? e.ref : undefined,
+        day: Math.floor(e.day),
+        text: e.text,
+      }));
+    if (entries.length > 0) out[npcId] = entries;
+  }
+  return Object.keys(out).length > 0 ? out : undefined;
+}
+
+/** 鱼图鉴片段容错：已发现列表过滤为字符串，尺寸只留非负有限数；全空则不存 */
+function normalizeFishJournal(raw: SaveGame['fishJournal']): SaveGame['fishJournal'] | undefined {
+  if (!raw || typeof raw !== 'object') return undefined;
+  const discovered = Array.isArray(raw.discovered)
+    ? raw.discovered.filter((id): id is string => typeof id === 'string')
+    : undefined;
+  const sizes =
+    raw.sizes && typeof raw.sizes === 'object'
+      ? Object.fromEntries(
+          Object.entries(raw.sizes).filter(([, n]) => typeof n === 'number' && Number.isFinite(n) && n >= 0),
+        )
+      : undefined;
+  if (!discovered && !sizes) return undefined;
+  return { discovered, sizes };
+}
+
+/** 宴席片段容错：活动 / 邀请过滤为字符串，菜品份数只留正整数，结果必须为字符串；全空则不存 */
+function normalizeFestival(raw: SaveGame['festival']): SaveGame['festival'] | undefined {
+  if (!raw || typeof raw !== 'object') return undefined;
+  const events = Array.isArray(raw.events)
+    ? raw.events.filter((id): id is string => typeof id === 'string')
+    : undefined;
+  const invited = Array.isArray(raw.invited)
+    ? raw.invited.filter((id): id is string => typeof id === 'string')
+    : undefined;
+  const dishes =
+    raw.dishes && typeof raw.dishes === 'object'
+      ? Object.fromEntries(
+          Object.entries(raw.dishes).filter(([, n]) => typeof n === 'number' && Number.isInteger(n) && n > 0),
+        )
+      : undefined;
+  const result = typeof raw.result === 'string' ? raw.result : undefined;
+  if (!events && !invited && !dishes && !result) return undefined;
+  return { events, invited, dishes, result };
 }

@@ -147,13 +147,14 @@ describe('埋点约束（约束三）', () => {
     // 允许清单只有两处装配代码：context.ts 负责挂载埋点，session.ts 负责在存/清档时
     // 调用 flush 把记录落盘。二者都是生命周期操作，不是玩法埋点。
     //
-    // 5.6 追加第三处：scenes/MetricsScene.ts。这条规则的目的是「采集行为不侵入玩法」，
+    // 5.6 追加第三处：指标面板。这条规则的目的是「采集行为不侵入玩法」，
     // 而指标面板是**已采集数据的读取方**——它是埋点系统的界面，不是玩法代码。
     // 它既不是玩法场景，也不参与任何游戏规则；把它的读/清空调用挡在门外，
     // 只会逼出一个没有意义的转发层。
     // 5.6 追加的第三、四处：
-    //   scenes/MetricsScene.ts —— 指标面板是**已采集数据的读取方**，
-    //     它是埋点系统的界面而非玩法代码，既不含游戏规则也不参与任何判定；
+    //   dom/metricsPanel.ts —— 指标面板（v2 起由 Phaser 场景迁到 DOM 覆盖层，
+    //     原 scenes/MetricsScene.ts 已删除）。它是**已采集数据的读取方**，
+    //     每半秒 computeMetrics 现算现渲染，不含游戏规则也不参与任何判定；
     //   main.ts —— 入口/装配模块，场景数组、布局钩子与调试探针都在这里。
     //     它调的 analytics 只出现在 __SJY__.debug 下（给端到端测试读的只读探针），
     //     与同一处已经在调的 farm.plotAt / inventory.countOf 是同一类东西。
@@ -164,7 +165,7 @@ describe('埋点约束（约束三）', () => {
       'systems/analyticsSystem.ts',
       'context.ts',
       'session.ts',
-      'scenes/MetricsScene.ts',
+      'dom/metricsPanel.ts',
       'main.ts',
       'debug/probes.ts',
     ]);
