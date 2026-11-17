@@ -1,6 +1,6 @@
 import './gameShell.css';
 
-import { bus, economy, hotbar, inventory, quest, skill, time, weather } from '../context';
+import { bus, economy, hotbar, inventory, quest, skill, store, time, weather } from '../context';
 import { CROPS } from '../data/crops';
 import { ITEM_BY_ID, produceId, seedId } from '../data/items';
 import { LEVEL_THRESHOLDS, MAX_SKILL_LEVEL } from '../data/skills';
@@ -69,6 +69,87 @@ function setModal(name: string, open: boolean): void {
     shell.classList.toggle('is-modal-open', activeModals.size > 0);
   }
 }
+
+/**
+ * 左右面板的收起状态（2026-11-18）。
+ *
+ * 存下来是为了「切区回来 / 刷新页面」不再把玩家刚收起的面板又弹出来 ——
+ * 收起本身是一个持续性的版面选择，不是一次性的动作。
+ * 走 context 的 store（`systems/storage.ts` 的 KVStore 适配器）而不是直接
+ * 摸 localStorage：分层铁律里只有那一个文件允许触碰它，隐私模式下也是
+ * 由它统一退回内存实现，这里不需要再重复一套 try/catch。
+ */
+const PANEL_STATE_KEY = 'sjy-shell-panels';
+type PanelSide = 'left' | 'right';
+
+const panelState: Record<PanelSide, boolean> = (() => {
+  const raw = store.get(PANEL_STATE_KEY);
+  if (raw) {
+    try {
+      const parsed = JSON.parse(raw) as Partial<Record<PanelSide, boolean>>;
+      return { left: parsed.left === true, right: parsed.right === true };
+    } catch {
+      /* 存的是坏 JSON（旧版本残留或手工改过）：当没收起 */
+    }
+  }
+  return { left: false, right: false };
+})();
+
+function savePanelState(): void {
+  store.set(PANEL_STATE_KEY, JSON.stringify(panelState));
+}
+
+const PANEL_TITLES: Record<PanelSide, { open: string; closed: string; expand: string; collapse: string }> = {
+  left: { open: '‹', closed: '›', expand: '展开左侧小院状态', collapse: '收起左侧小院状态' },
+  right: { open: '›', closed: '‹', expand: '展开右侧集市与农事', collapse: '收起右侧集市与农事' },
+};
+
+/**
+ * 版面变化通知的延时句柄。
+ *
+ * 中央画框的 left/right 是 240ms 的过渡动画，点下把手的那一刻 rect 还是
+ * 过渡起点 —— 这时发事件，FarmScene 现算出来的内边距是上一套版面，
+ * 相机 bounds 就会「慢一拍」（实测：连点两次，bounds 依次落后一个状态）。
+ * 所以等动画走完再通知；连点时只保留最后一次。
+ */
+let layoutNotifyTimer = 0;
+
+/**
+ * 应用某一侧面板的收起状态。
+ *
+ * `notify` 为 false 时只改版面、不发事件 —— 首次挂载时场景还没建好，
+ * 发了也没人接，反而让初始化路径多一次无意义的总线调用。
+ */
+function applyPanelState(side: PanelSide, collapsed: boolean, notify = true): void {
+  if (!shell) return;
+  panelState[side] = collapsed;
+  shell.classList.toggle(`is-panel-${side}-collapsed`, collapsed);
+
+  const panel = shell.querySelector<HTMLElement>(`#hs-${side}-panel`);
+  if (panel) {
+    if (collapsed) panel.setAttribute('aria-hidden', 'true');
+    else panel.removeAttribute('aria-hidden');
+  }
+
+  const handle = shell.querySelector<HTMLElement>(`[data-shell-action="toggle-${side}-panel"]`);
+  if (handle) {
+    const copy = PANEL_TITLES[side];
+    handle.textContent = collapsed ? copy.closed : copy.open;
+    handle.title = collapsed ? copy.expand : copy.collapse;
+    handle.setAttribute('aria-expanded', collapsed ? 'false' : 'true');
+  }
+
+  savePanelState();
+  // 中央画框宽度变了 → 相机安全内边距要重算（FarmScene 订阅这条）。
+  // 等过渡动画走完再发，见 layoutNotifyTimer 的注释。
+  if (notify) {
+    window.clearTimeout(layoutNotifyTimer);
+    layoutNotifyTimer = window.setTimeout(() => {
+      bus.emit('shell:layoutChanged', {});
+    }, 280);
+  }
+}
+
 
 function farmingLevel() {
   const farming = skill.progress().find((entry) => entry.skill === 'farming');
@@ -365,6 +446,8 @@ function bindEvents(): void {
     if (action === 'market') callUi('toggleShop');
     if (action === 'menu') callUi('toggleMenuPanel');
     if (action === 'next-day') bus.emit('ui:dayAdvanceRequested', {});
+    if (action === 'toggle-left-panel') applyPanelState('left', !panelState.left);
+    if (action === 'toggle-right-panel') applyPanelState('right', !panelState.right);
   });
 }
 
@@ -407,7 +490,7 @@ export function mountGameShell(): void {
       <span class="hs-time-note" data-shell="time-left">芒种 · 新绿</span>
     </header>
 
-    <aside class="hs-panel hs-left-panel" aria-label="小院状态">
+    <aside class="hs-panel hs-left-panel" id="hs-left-panel" aria-label="小院状态">
       <section class="hs-section">
         <div class="hs-section-heading">
           <span class="hs-kicker">小院等级</span>
@@ -468,7 +551,7 @@ export function mountGameShell(): void {
       <span class="hs-map-corner hs-map-corner--br"></span>
     </div>
 
-    <aside class="hs-panel hs-right-panel" aria-label="集市与农事记录">
+    <aside class="hs-panel hs-right-panel" id="hs-right-panel" aria-label="集市与农事记录">
       <section class="hs-market-teaser">
         <div class="hs-village-scene">
           <span class="hs-village-moon"></span>
@@ -508,6 +591,9 @@ export function mountGameShell(): void {
       </section>
     </aside>
 
+    <button type="button" class="hs-panel-handle hs-panel-handle--left" data-shell-action="toggle-left-panel" aria-controls="hs-left-panel" aria-expanded="true" title="收起左侧小院状态">‹</button>
+    <button type="button" class="hs-panel-handle hs-panel-handle--right" data-shell-action="toggle-right-panel" aria-controls="hs-right-panel" aria-expanded="true" title="收起右侧集市与农事">›</button>
+
     <button type="button" class="hs-next-day" data-shell-action="next-day">
       <span>结束今日</span>
       <small>空格</small>
@@ -517,6 +603,9 @@ export function mountGameShell(): void {
   document.body.append(host);
   shell = host;
   bindEvents();
+  // 先按上次的选择摆好版面，再渲染内容 —— 否则会先闪一下展开态
+  applyPanelState('left', panelState.left, false);
+  applyPanelState('right', panelState.right, false);
   renderAll();
 
   window.setInterval(() => {

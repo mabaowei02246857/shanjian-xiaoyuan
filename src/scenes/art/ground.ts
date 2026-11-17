@@ -3,15 +3,50 @@ import Phaser from 'phaser';
 import { TILE } from '../../config';
 import { offscreen } from './shared';
 
-const KEY_SOIL = 'sjy-soil-grain';
+const KEY_SOIL = 'sjy-soil-grain-32';
+/**
+ * 已锄地的「翻土」纹理。
+ *
+ * 2026-11-18 第二轮：这里改成**透明底 + 颗粒**，底色交给每格矩形按节气与浇水
+ * 状态给（`soilTilled` / `soilWet`）。两个原因：
+ *   1. 原来带一层不透明暖褐底，把矩形上的浇水色整个盖住 —— 浇过的地看不出变化；
+ *   2. 原来是 29×29、四周留 3px 缝，相邻两格拼起来就是「瓷砖格」。
+ *      现在铺满 32×32 一格，接缝交给下层连续的地块矩形，相邻的已锄格才连得起来。
+ * 图上那层极薄的暖色负责把已锄地比未锄的板结地提亮一档，颗粒负责质感。
+ */
 export function makeSoilTexture(scene: Phaser.Scene): string {
   if (scene.textures.exists(KEY_SOIL)) return KEY_SOIL;
 
   const g = offscreen(scene);
-  const size = TILE - 3; // 与地块矩形同尺寸，避免溢出到相邻格子
+  const size = TILE;
 
-  // 纯色地块：避免背景颗粒与大量作物叠加后显得杂乱。
+  // 整层薄暖色：已锄 vs 未锄的底色只差几个色阶，不提亮就分不出「这块翻过了」
+  g.fillStyle(0xd2ad7d, 0.34);
+  g.fillRect(0, 0, size, size);
+
+  let seed = 20261118;
+  const rnd = () => {
+    seed = (seed * 1664525 + 1013904223) % 4294967296;
+    return seed / 4294967296;
+  };
+
+  // 细碎颗粒
+  for (let i = 0; i < 30; i += 1) {
+    const light = rnd() > 0.45;
+    g.fillStyle(light ? 0xb69465 : 0x6f522f, light ? 0.34 : 0.28);
+    g.fillRect(Math.floor(rnd() * (size - 2)), Math.floor(rnd() * (size - 2)), 2, 1);
+  }
+
+  // 几块翻起来的土坷垃：只有 1px 点会读成噪点，2~3px 的小块才像土
+  for (let i = 0; i < 7; i += 1) {
+    g.fillStyle(rnd() > 0.5 ? 0x8a6a42 : 0x9d7c50, 0.3);
+    const w = 2 + Math.floor(rnd() * 2);
+    const h = 1 + Math.floor(rnd() * 2);
+    g.fillRect(Math.floor(rnd() * (size - w)), Math.floor(rnd() * (size - h)), w, h);
+  }
+
   g.generateTexture(KEY_SOIL, size, size);
+  scene.textures.get(KEY_SOIL).setFilter(Phaser.Textures.FilterMode.NEAREST);
   g.destroy();
   return KEY_SOIL;
 }
@@ -25,9 +60,38 @@ export function makeGrassTexture(scene: Phaser.Scene): string {
   const g = offscreen(scene);
   const size = 64;
 
-  // 纯色苔绿草地：不绘制随机草叶、短线和斑点。
+  // 底色保持中绿，避免作物与角色在草面上失去对比。
   g.fillStyle(0x6f8956);
   g.fillRect(0, 0, size, size);
+
+  // 极低对比的草叶层：只做「地面不是一整块塑料」的暗示，不做碎点地毯。
+  // 底色不变，草叶只用同色系深浅两笔，alpha 压在 0.1 上下 ——
+  // 放大 3 倍后是柔和的斑驳，不会在地块与作物之间抢注意力。
+  let seed = 20261118;
+  const rnd = () => {
+    seed = (seed * 1664525 + 1013904223) % 4294967296;
+    return seed / 4294967296;
+  };
+  for (let i = 0; i < 10; i += 1) {
+    const x = 4 + rnd() * (size - 8);
+    const y = 4 + rnd() * (size - 8);
+    const h = 3 + rnd() * 3;
+    const lean = (rnd() - 0.5) * 4;
+    const dark = rnd() > 0.45;
+    g.lineStyle(1, dark ? 0x5f7b48 : 0x7fa063, dark ? 0.34 : 0.26);
+    g.beginPath();
+    g.moveTo(x, y);
+    g.lineTo(x + lean * 0.4, y - h * 0.6);
+    g.lineTo(x + lean, y - h);
+    g.strokePath();
+    if (rnd() > 0.55) {
+      g.lineStyle(1, dark ? 0x5f7b48 : 0x7fa063, 0.1);
+      g.beginPath();
+      g.moveTo(x + 2, y);
+      g.lineTo(x + 2 + lean * 0.6, y - h * 0.8);
+      g.strokePath();
+    }
+  }
 
   g.generateTexture(KEY_GRASS, size, size);
   scene.textures.get(KEY_GRASS).setFilter(Phaser.Textures.FilterMode.NEAREST);

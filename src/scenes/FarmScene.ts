@@ -186,6 +186,8 @@ const DEPTH_BACKDROP = -1.5;
 const DEPTH_GROUND_OVERLAY = -1.75;
 const DEPTH_SOIL = 0;
 const DEPTH_GRAIN = 1;
+/** 已锄地的垄沟与外沿轮廓：压在颗粒之上、作物之下 */
+const DEPTH_SOIL_EDGE = 1.2;
 const DEPTH_CROP = 2;
 const DEPTH_CURSOR = 5;
 const DEPTH_NPC = 8;
@@ -247,6 +249,12 @@ export class FarmScene extends Phaser.Scene {
   private soilRects: Phaser.GameObjects.Rectangle[][] = [];
   /** 叠在底色之上的颗粒质感（不随节气变色，见 art.ts 的说明） */
   private soilGrains: Phaser.GameObjects.Image[][] = [];
+  /**
+   * 已锄地的垄沟与外沿轮廓（整片一张 Graphics，按连通块重绘）。
+   * 逐格各画一圈边框时，相邻两格之间必然留缝、留两道路边 ——
+   * 整片地就成了「一格格瓷砖」；这张图只画块的外沿与跨格的垄沟。
+   */
+  private tilledEdges?: Phaser.GameObjects.Graphics;
   private cropSprites: Phaser.GameObjects.Image[][] = [];
   /** 杂物精灵（杂草/石块），key = "col,row" */
   /** 每格杂物对应的精灵（一格可能叠了多株草，所以是数组） */
@@ -1358,12 +1366,21 @@ export class FarmScene extends Phaser.Scene {
     const bottom = top + REGION_HEIGHT; // 1920
 
     // 贯穿南北的土路：从村屋门前的横街一直铺到村南口
-    g.fillStyle(0xa58a5e, 0.55);
+    // 先压一层深色路肩再铺亮色路面，路的边界才能从草里读出来
     const roadX = 14 * TILE + TILE / 2 - 16;
-    g.fillRect(roadX, top + 4 * TILE, 32, bottom - (top + 4 * TILE));
+    const roadTop = top + 4 * TILE;
+    const roadH = bottom - roadTop;
+    g.fillStyle(0x7f6a44, 0.5);
+    g.fillRect(roadX - 2, roadTop, 36, roadH);
+    g.fillStyle(0xb29664, 0.62);
+    g.fillRect(roadX, roadTop, 32, roadH);
 
     // 村屋门前的一条横街，把三户人家连起来
-    g.fillRect(3 * TILE, VILLAGE_HOUSE_BASE_Y + 10, 24 * TILE, 22);
+    const streetY = VILLAGE_HOUSE_BASE_Y + 8;
+    g.fillStyle(0x7f6a44, 0.5);
+    g.fillRect(3 * TILE - 2, streetY, 24 * TILE + 4, 26);
+    g.fillStyle(0xb29664, 0.62);
+    g.fillRect(3 * TILE, streetY + 2, 24 * TILE, 22);
 
     // 土路泥粒：纵向路带与横街各撒深浅小粒，土路不再是平色块
     let rdSeed = 20261032;
@@ -1382,17 +1399,33 @@ export class FarmScene extends Phaser.Scene {
     }
 
     // 三座小屋：同一结构、不同主色 —— 靠颜色认出「这是谁家」。
-    // x 与各自 NPC 的 houseX 对齐（格中心 = (g+0.5)*TILE），门洞才不会偏
+    // x 与各自 NPC 的 houseX 对齐（格中心 = (g+0.5)*TILE），门洞才不会偏。
+    // 有素材时统一用木屋贴图（门在贴图底部正中，与 NPC 站位基准一致），
+    // 用门垫颜色和门牌区分三家；没有素材时退回程序化彩顶小屋。
     const houseColors: Array<[number, number, number]> = [
       [0x8d5a3e, 0x6d4230, 0xd9c9a3],
       [0x4e6b58, 0x3a5244, 0xcfd8c2],
       [0xa45252, 0x833f3f, 0xe3d2b8],
     ];
+    const hasHouseSprite = this.textures.exists(YARD_TEXTURE.house);
+    const villageFrame = hasHouseSprite ? this.styleFrame(YARD_TEXTURE.house, 'body', 13, 1, 70, 114) : null;
     NPC_SPOTS.forEach((spot, i) => {
       const [roof, roofDark, wall] = houseColors[i] ?? houseColors[0];
+      const houseX = (spot.houseX + 0.5) * TILE;
+      if (hasHouseSprite) {
+        this.add
+          .ellipse(houseX, VILLAGE_HOUSE_BASE_Y + 2, 80, 16, 0x20301a, 0.16)
+          .setDepth(DEPTH_SCENERY - 0.2);
+      }
       this.add
-        .image((spot.houseX + 0.5) * TILE, VILLAGE_HOUSE_BASE_Y, makeHouseVariant(this, spot.npcId.toLowerCase(), roof, roofDark, wall))
+        .image(
+          houseX,
+          VILLAGE_HOUSE_BASE_Y,
+          hasHouseSprite ? YARD_TEXTURE.house : makeHouseVariant(this, spot.npcId.toLowerCase(), roof, roofDark, wall),
+          villageFrame ?? undefined,
+        )
         .setOrigin(0.5, 1)
+        .setScale(hasHouseSprite ? 1.35 : 1)
         .setDepth(DEPTH_SCENERY);
     });
 
@@ -1446,10 +1479,13 @@ export class FarmScene extends Phaser.Scene {
       ridge(x + 170, waterTop - 6, waterTop + 16, 220, ENV.stoneDark, 0.55);
     }
 
-    // 岸线：一条浅色沙石描出「这里可以站」
+    // 岸线：一条浅色沙石描出「这里可以站」。
+    // 之前 0.7 透明度压在深绿上会发灰，看起来像泥沼边而不是沙滩 —— 提亮并分层。
     const g = this.add.graphics().setDepth(DEPTH_SCENERY);
-    g.fillStyle(0xb5a37e, 0.7);
-    g.fillRect(0, waterTop - 10, WORLD_WIDTH, 10);
+    g.fillStyle(0xc9b489, 0.92);
+    g.fillRect(0, waterTop - 14, WORLD_WIDTH, 14);
+    g.fillStyle(0xdfd1ad, 0.95);
+    g.fillRect(0, waterTop - 14, WORLD_WIDTH, 3);
 
     // 岸线沙砾：沿水边线撒深浅小粒，避免一条平色带
     let sgSeed = 20261031;
@@ -1459,9 +1495,37 @@ export class FarmScene extends Phaser.Scene {
     };
     for (let i = 0; i < 100; i += 1) {
       const x = srnd() * WORLD_WIDTH;
-      const y = waterTop - 10 + srnd() * 10;
-      g.fillStyle(srnd() > 0.5 ? 0xc9b88f : 0x9c8a63, 0.6);
+      const y = waterTop - 14 + srnd() * 14;
+      g.fillStyle(srnd() > 0.5 ? 0xe3d6b4 : 0xa8976f, 0.6);
       g.fillRect(x, y, 2, 2);
+    }
+
+    // 岸边杂草与碎石：给「草→沙→水」这条硬切过渡加上可看的层次。
+    // 只在沙带上方 0–30px 范围内撒，密度刻意压低 —— 岸边是钓鱼位，
+    // 铺满了会挡住浮标与咬钩提示。
+    const shoreWeeds = makeWeedTextures(this);
+    const shoreRockKey = makeRockTexture(this);
+    let shoreSeed = 20261118;
+    const shoreRnd = () => {
+      shoreSeed = (shoreSeed * 1664525 + 1013904223) % 4294967296;
+      return shoreSeed / 4294967296;
+    };
+    for (let i = 0; i < 36; i += 1) {
+      const x = shoreRnd() * WORLD_WIDTH;
+      // 避让回村小路（格 4 一带），否则草会踩在路牌与路上
+      if (Math.abs(x - (4 * TILE + 16)) < 64) continue;
+      const y = waterTop - 8 - shoreRnd() * 26;
+      if (shoreRnd() < 0.72) {
+        const t = resolveWeedTex(this, shoreWeeds, Math.floor(shoreRnd() * shoreWeeds.length));
+        this.add
+          .image(x, y, t.key, t.frame)
+          .setScale(t.base * 0.5)
+          .setDepth(DEPTH_SCENERY + 0.5)
+          .setAlpha(0.92);
+      } else {
+        const r = resolveRockTex(this, shoreRockKey);
+        this.add.image(x, y, r.key, r.frame).setScale(r.base * 0.45).setDepth(DEPTH_SCENERY + 0.5);
+      }
     }
 
     // 回村通道：小路通向河顶（与 DOORS 的传送格一致）
@@ -1473,6 +1537,15 @@ export class FarmScene extends Phaser.Scene {
     // 已修的话（读档直接进来的情形）也要开始转
     this.unsubscribers.push(
       bus.on('waterwheel:repaired', () => this.placeWaterwheel()),
+    );
+
+    // 左右面板收起/展开后中央画框变宽，相机安全内边距要跟着重算 ——
+    // 只改 DOM 不改相机 bounds 的话，画面看着空出来了，角色却仍走不过去。
+    this.unsubscribers.push(
+      bus.on('shell:layoutChanged', () => {
+        this.syncCameraRegion();
+        this.followPlayer();
+      }),
     );
   }
 
@@ -1502,13 +1575,16 @@ export class FarmScene extends Phaser.Scene {
       [33, 8], [37, 9], [31, 10],
       [39, 8], [35, 11], [38, 10],
     ];
+    const orchardTree = this.textures.exists(YARD_TEXTURE.oakTree) ? YARD_TEXTURE.oakTree : keys.tree;
+    const orchardFrame = this.textures.exists(YARD_TEXTURE.oakTree) ? this.styleFrame(YARD_TEXTURE.oakTree, 'body', 11, 9, 41, 63) : null;
     for (const [tc, tr] of orchardTrees) {
       const x = (tc + 0.5) * TILE;
       const y = (tr + 1) * TILE;
+      this.add.ellipse(x, y - 1, 52, 13, 0x20301a, 0.14).setDepth(DEPTH_SCENERY - 0.2);
       const img = this.add
-        .image(x, y, keys.tree)
+        .image(x, y, orchardTree, orchardFrame ?? undefined)
         .setOrigin(0.5, 1)
-        .setScale(1.28)
+        .setScale(1.2)
         .setDepth(DEPTH_SCENERY);
       this.occluders.push({ img, hidden: false });
     }
@@ -2647,29 +2723,66 @@ export class FarmScene extends Phaser.Scene {
     }
   }
 
+  /**
+   * 给素材图裁一帧「实体边界」。
+   *
+   * 外部素材（Cute Fantasy 等）原图四周都留了透明边：房屋 96×128 里
+   * 实际墙体只有 x13..82 / y1..114，树 64×80 里只有 x11..51 / y9..71。
+   * 直接用 origin(0.5, 1) 摆放会让透明边参与定位 —— 房子与树都会浮在
+   * 地面之上，NPC 也会站到门框中间。这里按实测边界裁帧，让「底边 = 地面」。
+   */
+  private styleFrame(key: string, frame: string, x: number, y: number, w: number, h: number): string | null {
+    if (!this.textures.exists(key)) return null;
+    const tex = this.textures.get(key);
+    if (!tex.has(frame)) tex.add(frame, 0, x, y, w, h);
+    return frame;
+  }
+
   private createScenery(): void {
     const keys = makeSceneryTextures(this);
+    // 素材图是像素画：放大时必须用最近邻，否则树冠与屋顶的边缘会被双线性插值糊成一片
+    for (const key of Object.values(YARD_TEXTURE)) {
+      if (this.textures.exists(key)) {
+        this.textures.get(key).setFilter(Phaser.Textures.FilterMode.NEAREST);
+      }
+    }
     const bottom = GRID_ORIGIN_Y + farm.height * TILE;
     const hasStyleAssets = this.textures.exists(YARD_TEXTURE.oakTree) && this.textures.exists(YARD_TEXTURE.house);
     const treeKey = hasStyleAssets ? YARD_TEXTURE.oakTree : keys.tree;
+    const trunkFrame = hasStyleAssets ? this.styleFrame(YARD_TEXTURE.oakTree, 'body', 11, 9, 41, 63) : null;
 
+    // 素材树裁掉透明边后 41×63，按 2 倍落地（82×126），并垫一层贴地投影，
+    // 让树从「贴在草面上的贴纸」变成「站在地上的物体」
+    if (hasStyleAssets) {
+      this.add
+        .ellipse(58, bottom - 2, 72, 18, 0x20301a, 0.16)
+        .setDepth(DEPTH_SCENERY - 0.2);
+    }
     this.sceneryTree = this.add
-      .image(58, bottom, treeKey)
+      .image(58, bottom, treeKey, trunkFrame ?? undefined)
       .setOrigin(0.5, 1)
-      .setScale(hasStyleAssets ? 1.86 : 1.5)
+      .setScale(hasStyleAssets ? 2 : 1.5)
       .setDepth(DEPTH_SCENERY);
     this.occluders.push({ img: this.sceneryTree, hidden: false });
     // 我的家：农田正上方居中（用户要求），略缩小以嵌进标题与农田之间的横带。
     // 锚点跟着**农田**而不是视口 —— 世界加宽后视口中心与农田中心不再重合，
     // 用视口中心的话房子会飘到农田左边去，门垫也就对不上了
+    // 房子的贴地投影：房屋底板压在草地上，不垫投影会像被贴上去的
+    if (hasStyleAssets) {
+      this.add
+        .ellipse(ORIGIN_X + GRID_W / 2, GRID_ORIGIN_Y + 34, 96, 18, 0x20301a, 0.16)
+        .setDepth(DEPTH_SCENERY - 0.3);
+    }
+    const homeFrame = hasStyleAssets ? this.styleFrame(YARD_TEXTURE.house, 'body', 13, 1, 70, 114) : null;
     this.add
       .image(
         ORIGIN_X + GRID_W / 2,
         GRID_ORIGIN_Y + (hasStyleAssets ? 32 : 22),
         hasStyleAssets ? YARD_TEXTURE.house : keys.house,
+        homeFrame ?? undefined,
       )
       .setOrigin(0.5, 1)
-      .setScale(hasStyleAssets ? 1.18 : 1.08, hasStyleAssets ? 0.98 : 1.08)
+      .setScale(hasStyleAssets ? 1.15 : 1.08)
       .setDepth(DEPTH_SCENERY);
 
     this.createYardLifestyle(keys);
@@ -2757,13 +2870,17 @@ export class FarmScene extends Phaser.Scene {
 
     const hasOakSprites = this.textures.exists(YARD_TEXTURE.oakTree);
     const hasSmallOakSprite = this.textures.exists(YARD_TEXTURE.oakTreeSmall);
-    const extraTrees: Array<[number, number, number, string]> = [
-      [ORIGIN_X + GRID_W + 74, GRID_ORIGIN_Y + 72, hasOakSprites ? 1.55 : 1.28, hasOakSprites ? YARD_TEXTURE.oakTree : keys.tree],
-      [ORIGIN_X + GRID_W + 132, GRID_ORIGIN_Y + 304, hasSmallOakSprite ? 1.55 : 1.04, hasSmallOakSprite ? YARD_TEXTURE.oakTreeSmall : keys.tree],
+    const extraTrees: Array<[number, number, number, string, string | null]> = [
+      [ORIGIN_X + GRID_W + 74, GRID_ORIGIN_Y + 72, hasOakSprites ? 2 : 1.28, hasOakSprites ? YARD_TEXTURE.oakTree : keys.tree, hasOakSprites ? this.styleFrame(YARD_TEXTURE.oakTree, 'body', 11, 9, 41, 63) : null],
+      [ORIGIN_X + GRID_W + 150, GRID_ORIGIN_Y + 306, hasSmallOakSprite ? 1 : 1.04, hasSmallOakSprite ? YARD_TEXTURE.oakTreeSmall : keys.tree, hasSmallOakSprite ? this.styleFrame(YARD_TEXTURE.oakTreeSmall, 'body', 13, 3, 79, 34) : null],
     ];
-    extraTrees.forEach(([x, y, scale, texture], index) => {
+    extraTrees.forEach(([x, y, scale, texture, frame], index) => {
+      // 贴地投影：与主体分开的椭圆，深浅两层，避免树像浮在草面上
+      this.add
+        .ellipse(x, y - 2, (index === 0 ? 72 : 64), 16, 0x20301a, 0.15)
+        .setDepth(DEPTH_SCENERY - 0.2);
       const tree = this.add
-        .image(x, y, texture)
+        .image(x, y, texture, frame ?? undefined)
         .setOrigin(0.5, 1)
         .setScale(scale)
         .setDepth(DEPTH_SCENERY);
@@ -2831,10 +2948,10 @@ export class FarmScene extends Phaser.Scene {
     NPC_SPOTS.forEach((spot, i) => {
       // 角色本体画在**自家门洞里**（见 worldMap 里 NPC_SPOTS 的注释）；
       // 交互判定仍用 spot.x / spot.y 那一格，玩家走到门前即可交谈。
-      // 门洞的相对位置取自 makeHouseVariant：门在贴图 x 48..66、y 62..92，
-      // 屋子原点在底边中点，因此门中心 ≈ 房屋中心右移 1px、脚底 ≈ 底面往上 6px。
+      // 门洞的相对位置取自 makeHouseVariant：门在贴图底部正中，
+      // 屋子原点在底边中点；换成素材木屋后房门更窄，站位贴到门槛线上
       const x = (spot.houseX + 0.5) * TILE + 1;
-      const y = VILLAGE_HOUSE_BASE_Y - 6;
+      const y = VILLAGE_HOUSE_BASE_Y + 16;
 
       // 脚下的影子：让 NPC「站」在地上而不是浮在门框里
       const shadow = this.add.ellipse(x, y + 14, 20, 7, 0x000000, 0.18).setDepth(DEPTH_NPC - 0.5);
@@ -2913,7 +3030,7 @@ export class FarmScene extends Phaser.Scene {
             cellX: spot.x,
             cellY: spot.y,
             px: (spot.houseX + 0.5) * TILE + 1,
-            py: VILLAGE_HOUSE_BASE_Y - 6,
+            py: VILLAGE_HOUSE_BASE_Y + 16,
           };
       if (view.cell.x === target.cellX && view.cell.y === target.cellY) continue;
       this.npcAt.delete(`${view.cell.x},${view.cell.y}`);
@@ -3025,6 +3142,32 @@ export class FarmScene extends Phaser.Scene {
   private createGrid(): void {
     const soilKey = makeSoilTexture(this);
 
+    // 未开垦的整片「板结地」：不是一块纯色矩形 —— 那样像贴在草地上的棕色卡纸。
+    // 画土色底 + 一道道犁沟横纹 + 四周压暗，读起来才像「一块还没翻的地」。
+    // 2026-11-18：此前未锄格完全隐藏，草地与农田没有色差，玩家找不到可耕区。
+    const bedX = ORIGIN_X;
+    const bedY = GRID_ORIGIN_Y;
+    const bedW = GRID_W;
+    const bedH = farm.height * TILE;
+    const bed = this.add.graphics().setDepth(DEPTH_SOIL - 0.1);
+    bed.fillStyle(0x8d6a3f, 0.62);
+    bed.fillRect(bedX, bedY, bedW, bedH);
+    for (let ly = bedY + 7; ly < bedY + bedH - 2; ly += 9) {
+      bed.lineStyle(1, 0x7a5732, 0.3);
+      bed.lineBetween(bedX + 2, ly, bedX + bedW - 2, ly);
+      bed.lineStyle(1, 0xa4805a, 0.22);
+      bed.lineBetween(bedX + 2, ly + 2, bedX + bedW - 2, ly + 2);
+    }
+    // 四周压暗一圈：地边上的湿土更深，避免土块像浮在草上
+    bed.fillStyle(0x6f5030, 0.35);
+    bed.fillRect(bedX, bedY, bedW, 6);
+    bed.fillRect(bedX, bedY + bedH - 6, bedW, 6);
+    bed.fillRect(bedX, bedY, 6, bedH);
+    bed.fillRect(bedX + bedW - 6, bedY, 6, bedH);
+
+    // 已锄地的垄沟与外沿：整片一张 Graphics，按连通块重绘（见 rebuildTilledEdges）
+    this.tilledEdges = this.add.graphics().setDepth(DEPTH_SOIL_EDGE);
+
     for (let row = 0; row < farm.height; row += 1) {
       this.soilRects[row] = [];
       this.soilGrains[row] = [];
@@ -3034,12 +3177,15 @@ export class FarmScene extends Phaser.Scene {
         const x = this.cellX(col);
         const y = this.cellY(row);
 
-        // 未锄的地：土色矩形与颗粒都隐藏，透出 createGround 铺的全屏草地 ——
-        // 整片农田看起来是一片草地，翻过的地才是草地上的「土块」。
+        // 未锄的地：淡土色底（不是完全隐藏）—— 隐藏会让整片农田在草地上「消失」，
+        // 玩家开局找不到可耕区；留 0.18 透明度的土色，翻过的地才是实土。
         // 注意土色必须是矩形 fill 而不是「颗粒纹理 + tint」：
         // 颗粒纹理只有半透明斑点、没有底色，tint 透明区域等于没上色。
-        const soil = this.add.rectangle(x, y, TILE - 3, TILE - 3, 0xffffff);
-        soil.setStrokeStyle(1, 0x3d3222, 0.6);
+        //
+        // 2026-11-18 第二轮：尺寸给满一格、去掉每格的 1px 描边。
+        // 原先 29×29 + 深色描边，相邻两块已锄地之间永远夹着 3px 缝和两条边线，
+        // 整片地像贴了一地瓷砖；现在的接缝只在外沿画（rebuildTilledEdges）。
+        const soil = this.add.rectangle(x, y, TILE, TILE, 0xffffff);
         soil.setDepth(DEPTH_SOIL);
         soil.setVisible(false);
 
@@ -3058,6 +3204,9 @@ export class FarmScene extends Phaser.Scene {
         const grain = this.add.image(x, y, soilKey);
         grain.setDepth(DEPTH_GRAIN);
         grain.setVisible(false);
+        // 同一张粒子纹理逐格平铺必然看出重复：按格子的奇偶翻四个方向打散
+        grain.setFlipX(((col + row) & 1) === 1);
+        grain.setFlipY((col & 1) === 1);
 
         // 初始纹理只是占位：种子阶段各作物共用形状，取任一作物均可（创建时不可见）
         const crop = this.add.image(x, y, this.cropKeys.C01.seed);
@@ -3071,12 +3220,145 @@ export class FarmScene extends Phaser.Scene {
     }
 
     // 农田外框：未锄的地与草地融为一体后，「哪里能种」变得不可读 ——
-    // 一个浅木色边框把可耕区明确圈出来，草地与农田的边界一眼可辨
+    // 一个木色边框把可耕区明确圈出来，草地与农田的边界一眼可辨。
+    // 2026-11-18：深绿 2px 框在满屏草里几乎看不见，改成土色宽带 + 四角标记。
     const frame = this.add.graphics().setDepth(DEPTH_SOIL - 0.5);
-    frame.lineStyle(2, 0x3f573a, 0.9);
-    frame.strokeRect(ORIGIN_X - 4, GRID_ORIGIN_Y - 4, GRID_W + 8, farm.height * TILE + 8);
-    frame.lineStyle(1, 0xc5b78e, 0.38);
-    frame.strokeRect(ORIGIN_X - 1, GRID_ORIGIN_Y - 1, GRID_W + 2, farm.height * TILE + 2);
+    const fx = ORIGIN_X - 4;
+    const fy = GRID_ORIGIN_Y - 4;
+    const fw = GRID_W + 8;
+    const fh = farm.height * TILE + 8;
+    frame.fillStyle(0xa98c5c, 0.28);
+    frame.fillRect(fx, fy, fw, 3);
+    frame.fillRect(fx, fy + fh - 3, fw, 3);
+    frame.fillRect(fx, fy, 3, fh);
+    frame.fillRect(fx + fw - 3, fy, 3, fh);
+    frame.lineStyle(1, 0x4a3b26, 0.55);
+    frame.strokeRect(fx, fy, fw, fh);
+    // 四角短角标：小尺寸下也比一条 1px 线更容易读成「这是地块」
+    frame.fillStyle(0xd8c49a, 0.85);
+    for (const [cx, cy] of [
+      [fx, fy],
+      [fx + fw - 10, fy],
+      [fx, fy + fh - 10],
+      [fx + fw - 10, fy + fh - 10],
+    ] as Array<[number, number]>) {
+      frame.fillRect(cx, cy, 10, 3);
+      frame.fillRect(cx, cy, 3, 10);
+    }
+
+    // 存档里可能已经有锄好的地：建完格子立刻按当前状态铺一次
+    this.rebuildTilledEdges();
+  }
+
+  /**
+   * 重绘「已锄地」的垄沟与外沿轮廓（2026-11-18）。
+   *
+   * 这个问题不在「格子不好看」，而在「格子被看见了」：逐格画底色、逐格画边框，
+   * 相邻两格之间就永远有缝、有两道边，一整片翻过的地在眼里是一格一格的瓷砖。
+   * 这里改成按**连通块**画：
+   *   - 垄沟按「一行里的连续段」横穿整段，跨格不断；
+   *   - 只在邻格没锄的那条边上描深线、往内压一道阴影，内部接缝什么都不画。
+   * 于是相邻的已锄格连成一整片，而未锄的板结地与它的边界依然清楚。
+   *
+   * 调用时机：整片重建（refreshAllPlots）或单格操作（refreshPlot）之后。
+   * 20×13 最多 260 格、每格四条边判断，一次重建是毫秒级的事，
+   * 不做增量缓存 —— 少一层状态，就少一类「轮廓和地块对不上」的错位。
+   */
+  private rebuildTilledEdges(): void {
+    const g = this.tilledEdges;
+    if (!g) return;
+    g.clear();
+
+    const cols = farm.width;
+    const rows = farm.height;
+    const tilled = (c: number, r: number): boolean =>
+      c >= 0 && r >= 0 && c < cols && r < rows && farm.plotAt(c, r).tilled;
+
+    // 1) 垄沟：每行把连续已锄格并成一段，横线一次画穿整段。
+    //    与未锄板结地共用同一套 9px 节奏，两种地的纹理才能接得上。
+    for (let r = 0; r < rows; r += 1) {
+      let c = 0;
+      while (c < cols) {
+        if (!tilled(c, r)) {
+          c += 1;
+          continue;
+        }
+        let end = c;
+        while (end + 1 < cols && tilled(end + 1, r)) end += 1;
+
+        const x0 = ORIGIN_X + c * TILE + 1;
+        const x1 = ORIGIN_X + (end + 1) * TILE - 1;
+        const rowTop = GRID_ORIGIN_Y + r * TILE;
+        const rowBottom = rowTop + TILE;
+        // 沟纹走全局网格（与未锄板结地同一个 7 + 9k），两种地的纹理才接得上。
+        // 若按「每行 +8」起算，行高 32 不是 9 的整数倍，行与行之间会错 1px，
+        // 已锄与未锄的交界处就看得出两套节奏。
+        let ly = GRID_ORIGIN_Y + 7;
+        while (ly < rowTop) ly += 9;
+        for (; ly < rowBottom; ly += 9) {
+          // 3px：1px 的线在 2.5 倍放大下会被抗锯齿抹成一层薄雾，读不出沟；
+          // 翻过的土比板结地的浅犁沟更深，沟也要更宽一点
+          g.lineStyle(3, 0x64462a, 0.34);
+          g.lineBetween(x0, ly, x1, ly);
+          // 沟下 2px 一道浅色：有明暗，线才像凹进去的沟，不像画上去的格线
+          g.lineStyle(1, 0xc2a172, 0.22);
+          g.lineBetween(x0, ly + 2, x1, ly + 2);
+        }
+        c = end + 1;
+      }
+    }
+
+    // 2) 土块：翻过的土不会平得像一块布。每格按格子坐标生成 3 块确定性的
+    //    小土坷垃（同一格每次重建位置一样，不会闪烁），压在沟纹之上，
+    //    让「翻起来」这件事在 2.5 倍放大下也看得出来。
+    for (let r = 0; r < rows; r += 1) {
+      for (let c = 0; c < cols; c += 1) {
+        if (!tilled(c, r)) continue;
+        let seed = ((c * 73856093) ^ (r * 19349663) ^ 20261118) >>> 0;
+        const rnd = () => {
+          seed = (seed * 1664525 + 1013904223) % 4294967296;
+          return seed / 4294967296;
+        };
+        const x0 = ORIGIN_X + c * TILE;
+        const y0 = GRID_ORIGIN_Y + r * TILE;
+        for (let i = 0; i < 4; i += 1) {
+          const w = 3 + Math.floor(rnd() * 3);
+          const h = 2 + Math.floor(rnd() * 2);
+          const dx = 1 + Math.floor(rnd() * (TILE - w - 2));
+          const dy = 1 + Math.floor(rnd() * (TILE - h - 2));
+          g.fillStyle(rnd() > 0.5 ? 0xb08a5f : 0x77583a, 0.3);
+          g.fillRect(x0 + dx, y0 + dy, w, h);
+        }
+      }
+    }
+
+    // 3) 外沿的内侧阴影：只往「界内」压，内部接缝不压
+    g.fillStyle(0x5a4326, 0.18);
+    for (let r = 0; r < rows; r += 1) {
+      for (let c = 0; c < cols; c += 1) {
+        if (!tilled(c, r)) continue;
+        const x0 = ORIGIN_X + c * TILE;
+        const y0 = GRID_ORIGIN_Y + r * TILE;
+        if (!tilled(c, r - 1)) g.fillRect(x0, y0, TILE, 2);
+        if (!tilled(c, r + 1)) g.fillRect(x0, y0 + TILE - 2, TILE, 2);
+        if (!tilled(c - 1, r)) g.fillRect(x0, y0, 2, TILE);
+        if (!tilled(c + 1, r)) g.fillRect(x0 + TILE - 2, y0, 2, TILE);
+      }
+    }
+
+    // 4) 外沿深线：同理只描外边界，紧贴内侧阴影的外缘
+    g.lineStyle(1, 0x4a3b26, 0.32);
+    for (let r = 0; r < rows; r += 1) {
+      for (let c = 0; c < cols; c += 1) {
+        if (!tilled(c, r)) continue;
+        const x0 = ORIGIN_X + c * TILE;
+        const y0 = GRID_ORIGIN_Y + r * TILE;
+        if (!tilled(c, r - 1)) g.lineBetween(x0, y0 + 0.5, x0 + TILE, y0 + 0.5);
+        if (!tilled(c, r + 1)) g.lineBetween(x0, y0 + TILE - 0.5, x0 + TILE, y0 + TILE - 0.5);
+        if (!tilled(c - 1, r)) g.lineBetween(x0 + 0.5, y0, x0 + 0.5, y0 + TILE);
+        if (!tilled(c + 1, r)) g.lineBetween(x0 + TILE - 0.5, y0, x0 + TILE - 0.5, y0 + TILE);
+      }
+    }
   }
 
   /**
@@ -3242,20 +3524,20 @@ export class FarmScene extends Phaser.Scene {
           const tex = resolveWeedTex(this, weedKeys, idx);
           this.add
             .image(x, y, tex.key, tex.frame)
-            .setScale(tex.base * (0.85 + rnd() * 0.35))
+            .setScale(tex.base * (0.55 + rnd() * 0.28))
             .setFlipX(rnd() < 0.5)
             .setDepth(DEPTH_CROP + 1);
         } else if (roll < 0.78) {
           const rockTex = resolveRockTex(this, rockKey);
           this.add
             .image(x, y, rockTex.key, rockTex.frame)
-            .setScale(rockTex.base * 0.72)
+            .setScale(rockTex.base * 0.5)
             .setDepth(DEPTH_CROP + 1);
         } else {
           const branchTex = resolveBranchTex(this, branchKey);
           this.add
             .image(x, y, branchTex.key, branchTex.frame)
-            .setScale(branchTex.base * 0.72)
+            .setScale(branchTex.base * 0.52)
             .setDepth(DEPTH_CROP + 1);
         }
       }
@@ -3290,7 +3572,7 @@ export class FarmScene extends Phaser.Scene {
       const tex = resolveRockTex(this, rockKey);
       const rock = this.add
         .image(cx, cy, tex.key, tex.frame)
-        .setScale(tex.base)
+        .setScale(tex.base * 0.7)
         .setDepth(DEPTH_CROP + 1);
       this.debrisSprites.set(`${col},${row}`, [rock]);
       return;
@@ -3299,7 +3581,7 @@ export class FarmScene extends Phaser.Scene {
       const tex = resolveBranchTex(this, branchKey);
       const branch = this.add
         .image(cx, cy, tex.key, tex.frame)
-        .setScale(tex.base)
+        .setScale(tex.base * 0.66)
         .setDepth(DEPTH_CROP + 1);
       this.debrisSprites.set(`${col},${row}`, [branch]);
       return;
@@ -3314,7 +3596,7 @@ export class FarmScene extends Phaser.Scene {
       group.push(
         this.add
           .image(cx + (rnd() - 0.5) * TILE * 0.5, cy + (rnd() - 0.5) * TILE * 0.3, tex.key, tex.frame)
-          .setScale(tex.base * (0.72 + rnd() * 0.4))
+          .setScale(tex.base * (0.55 + rnd() * 0.3))
           .setFlipX(rnd() < 0.5)
           .setDepth(DEPTH_CROP + 1 + i * 0.01),
       );
@@ -3675,6 +3957,9 @@ export class FarmScene extends Phaser.Scene {
         bus.emit('ui:message', { text: `一次${verb}了 ${acted} 块地`, kind: 'success' });
         this.floatText(col, row, `${verb}了 ${acted} 块`, '#8ecae6');
         if (this.tool === 'can') this.waterSplash(col, row);
+        // 3×3 一次改了九格：只有单格路径会 refreshPlot，
+        // 这里不补一次整片刷新，翻过的九块地会停在旧画面上
+        this.refreshAllPlots();
       }
       saveNow();
       return;
@@ -3975,17 +4260,18 @@ export class FarmScene extends Phaser.Scene {
     return '今天也是打理小院的好天气';
   }
 
-  private refreshPlot(col: number, row: number): void {
+  private refreshPlot(col: number, row: number, rebuild: boolean = true): void {
     const plot = farm.plotAt(col, row);
     const soil = this.soilRects[row][col];
     const colors = this.mixedColors();
 
     if (!plot.tilled) {
-      // 未锄：整块土色矩形隐藏，露出底下的草地
+      // 未锄：格子隐藏，露出 createGrid 铺的那一整片淡土色板结地
       soil.setVisible(false);
       this.soilGrains[row][col].setVisible(false);
     } else {
       soil.setVisible(true);
+      soil.setAlpha(1);
       if (plot.wateredDays.includes(time.currentDay)) {
         soil.setFillStyle(colors.soilWet);
       } else {
@@ -3996,14 +4282,18 @@ export class FarmScene extends Phaser.Scene {
     }
 
     this.renderCrop(col, row);
+    // 单格变化也会改变「哪些格是连着的」：整片的垄沟与外沿要跟着重画。
+    // 批量刷新走 refreshAllPlots 的 false，避免 260 格各重建一次。
+    if (rebuild) this.rebuildTilledEdges();
   }
 
   private refreshAllPlots(): void {
     for (let row = 0; row < farm.height; row += 1) {
       for (let col = 0; col < farm.width; col += 1) {
-        this.refreshPlot(col, row);
+        this.refreshPlot(col, row, false);
       }
     }
+    this.rebuildTilledEdges();
   }
 
   private renderCrop(col: number, row: number): void {

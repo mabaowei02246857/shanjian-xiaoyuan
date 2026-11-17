@@ -313,7 +313,8 @@
   scrollbar-width: thin;
   transition:
     opacity 150ms ease,
-    visibility 150ms ease;
+    visibility 150ms ease,
+    transform 240ms cubic-bezier(0.2, 0.7, 0.3, 1);
 }
 
 .hs-left-panel {
@@ -607,7 +608,9 @@ button.hs-crop-row {
   pointer-events: none;
   transition:
     opacity 150ms ease,
-    visibility 150ms ease;
+    visibility 150ms ease,
+    left 240ms cubic-bezier(0.2, 0.7, 0.3, 1),
+    right 240ms cubic-bezier(0.2, 0.7, 0.3, 1);
 }
 
 .hs-center-frame::after {
@@ -997,6 +1000,7 @@ button.hs-crop-row {
 
 #homestead-shell.is-modal-open .hs-topbar,
 #homestead-shell.is-modal-open .hs-panel,
+#homestead-shell.is-modal-open .hs-panel-handle,
 #homestead-shell.is-modal-open .hs-center-frame,
 #homestead-shell.is-modal-open .hs-next-day {
   display: none;
@@ -1189,3 +1193,104 @@ button.hs-crop-row {
     transition-duration: 0.01ms !important;
   }
 }
+
+/* ------------------------------------------------------------------
+   左右面板收起 / 展开（2026-11-18）
+
+   面板是固定定位的纸卡，收起的做法不是改宽度（那样内部排版会被挤成
+   一堆省略号），而是整张卡沿水平方向滑出屏幕，中央画框顺势吃掉让出
+   来的那一段。画框宽度变了以后相机安全内边距要重算，这部分由
+   gameShell 发 shell:layoutChanged、FarmScene 自己算。
+   ------------------------------------------------------------------ */
+
+#homestead-shell.is-panel-left-collapsed .hs-left-panel {
+  opacity: 0;
+  transform: translateX(calc(-100% - 24px));
+  pointer-events: none;
+}
+
+#homestead-shell.is-panel-left-collapsed .hs-center-frame {
+  left: 14px;
+}
+
+#homestead-shell.is-panel-right-collapsed .hs-right-panel {
+  opacity: 0;
+  transform: translateX(calc(100% + 24px));
+  pointer-events: none;
+}
+
+#homestead-shell.is-panel-right-collapsed .hs-center-frame {
+  right: 14px;
+}
+
+/* 「结束今日」是固定在右下的独立按钮，右栏收起后它会悬在画面中间 */
+#homestead-shell.is-panel-right-collapsed .hs-next-day {
+  right: 30px;
+}
+
+/* 抽屉把手：贴在屏幕左右边缘的窄条，不随面板一起滑走，
+   收起后它就是唯一的「再打开」入口 */
+.hs-panel-handle {
+  position: fixed;
+  top: 50%;
+  z-index: 4;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  box-sizing: border-box;
+  width: 17px;
+  height: 76px;
+  margin-top: -38px;
+  padding: 0;
+  color: #4a3a24;
+  font-family: inherit;
+  font-size: 15px;
+  line-height: 1;
+  border: 1px solid #b9a879;
+  border-radius: 4px;
+  background: linear-gradient(180deg, #f3e9cb, #e1d3a6);
+  box-shadow:
+    0 3px 0 rgba(13, 21, 15, 0.24),
+    inset 0 0 0 1px rgba(255, 252, 236, 0.62);
+  cursor: pointer;
+  transition:
+    background 150ms ease,
+    box-shadow 150ms ease;
+}
+
+.hs-panel-handle:hover {
+  background: linear-gradient(180deg, #fbf3d9, #eaddb4);
+}
+
+.hs-panel-handle:active {
+  box-shadow:
+    0 1px 0 rgba(13, 21, 15, 0.24),
+    inset 0 0 0 1px rgba(255, 252, 236, 0.62);
+}
+
+.hs-panel-handle:focus-visible {
+  outline: 2px solid #7d6a31;
+  outline-offset: 1px;
+}
+
+.hs-panel-handle--left {
+  left: 1px;
+}
+
+.hs-panel-handle--right {
+  right: 1px;
+}
+
+/* 窄屏下面板本身已隐藏，把手就没有意义了，跟着一起收掉 */
+@media (max-width: 1080px) {
+  .hs-panel-handle--right {
+    display: none;
+  }
+}
+
+@media (max-width: 900px) {
+  .hs-panel-handle--left {
+    display: none;
+  }
+}
+

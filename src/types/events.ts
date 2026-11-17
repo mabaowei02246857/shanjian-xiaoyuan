@@ -314,6 +314,16 @@ export interface GameEventMap {
   'ui:dayAdvanceRequested': Record<string, never>;
 
   /**
+   * 左右两侧面板收起/展开（DOM 经营台 → 场景层）。
+   *
+   * 收起后中央画框会变宽（左 280→14、右 318→14），而相机 bounds 的
+   * 安全内边距是按画框 rect 现算的 —— 不同步就会留下「画面能扩张、
+   * 角色却仍被旧内边距挡在中间」的错位。DOM 层不直接改场景状态，
+   * 只发一条「版面变了」，由 FarmScene 自己去重算。
+   */
+  'shell:layoutChanged': Record<string, never>;
+
+  /**
    * 埋点指标面板的开合（流程表 5.6）。
    *
    * 与 shop:opened / dialogue:opened 同一类：面板是模态的，
