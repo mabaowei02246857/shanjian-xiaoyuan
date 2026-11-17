@@ -33,7 +33,7 @@ import { currentGuide, firstActionReward, type Milestone } from '../systems/onbo
 import { FARM_COLS, FARM_ROWS } from '../systems/farmSystem';
 import { INVENTORY_SLOTS } from '../systems/inventorySystem';
 import { SPEED_OPTIONS } from '../systems/timeSystem';
-import { makeToolTextures } from './art';
+import { makeToolTextures, TOOL_ICON, TOOL_ICON_SOURCE_SIZE } from './art';
 import {
   BUTTON_W,
   HOTBAR_WIDTH,
@@ -867,7 +867,7 @@ export class UIScene extends Phaser.Scene {
       });
       rect.on('pointerout', () => this.renderToolSelection());
 
-      const icon = this.add.image(centerX(), cy, icons[tool.id]).setScale(1.05);
+      const icon = this.makeToolIcon(tool.id, centerX(), cy, icons[tool.id]);
 
       // 快捷键角标：让「按数字键换工具」可被发现，而不是藏在说明书里
       const badge = addText(
@@ -894,6 +894,23 @@ export class UIScene extends Phaser.Scene {
     });
 
     this.renderToolSelection();
+  }
+
+  /**
+   * 工具格里的图标：优先用插画素材（豆包生成的 160px 透明底卡通图），
+   * 纹理缺失时回退 `makeToolTextures` 的 22×22 程序化小图。
+   *
+   * 插画是「画」不是「像素格」，过滤方式要 LINEAR，否则缩到 32px 后描边
+   * 会起锯齿；尺寸按源图边长等比缩，不用 setDisplaySize 硬拉。
+   */
+  private makeToolIcon(tool: ToolId, x: number, y: number, fallbackKey: string): Phaser.GameObjects.Image {
+    const asset = TOOL_ICON[tool];
+    if (asset && this.textures.exists(asset.key)) {
+      this.textures.get(asset.key).setFilter(Phaser.Textures.FilterMode.LINEAR);
+      const size = Math.round(TOOL_SLOT * 0.76);
+      return this.add.image(x, y, asset.key).setScale(size / TOOL_ICON_SOURCE_SIZE);
+    }
+    return this.add.image(x, y, fallbackKey).setScale(1.05);
   }
 
   /**

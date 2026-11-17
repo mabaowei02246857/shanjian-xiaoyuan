@@ -117,6 +117,7 @@ import bridgeStyleUrl from '../assets/style/bridge.png?inline';
 import chickenStyleUrl from '../assets/style/chicken.png?inline';
 import cowStyleUrl from '../assets/style/cow.png?inline';
 import pigStyleUrl from '../assets/style/pig.png?inline';
+import { TOOL_ICON_LIST } from './art/toolIcons';
 
 // ---------------------------------------------------------------------------
 // 绘制参数
@@ -497,6 +498,8 @@ export class FarmScene extends Phaser.Scene {
     this.load.spritesheet(YARD_TEXTURE.chicken, chickenStyleUrl, { frameWidth: 16, frameHeight: 16 });
     this.load.spritesheet(YARD_TEXTURE.cow, cowStyleUrl, { frameWidth: 16, frameHeight: 16 });
     this.load.spritesheet(YARD_TEXTURE.pig, pigStyleUrl, { frameWidth: 16, frameHeight: 16 });
+    // 工具栏插画图标（UIScene 建底栏时取用；本场景 preload 早于 UIScene，纹理此时已全局可用）
+    for (const icon of TOOL_ICON_LIST) this.load.image(icon.key, icon.url);
   }
 
   create(): void {
