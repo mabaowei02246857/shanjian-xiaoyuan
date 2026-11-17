@@ -1252,6 +1252,10 @@ button.hs-crop-row {
   box-shadow:
     0 3px 0 rgba(13, 21, 15, 0.24),
     inset 0 0 0 1px rgba(255, 252, 236, 0.62);
+  /* 外层 #homestead-shell 是 pointer-events:none（整层不该挡住画布），
+     而 pointer-events 会被子元素继承 —— 这里必须显式打开，
+     否则点击穿透到画布，游戏把这一下当成锄地/浇水，面板永远收不起来 */
+  pointer-events: auto;
   cursor: pointer;
   transition:
     background 150ms ease,
