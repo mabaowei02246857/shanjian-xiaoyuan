@@ -3,6 +3,7 @@ import Phaser from 'phaser';
 import { FONT_FAMILY, RENDER_SCALE } from '../config';
 import { PALETTE } from '../data/palette';
 import { addText } from './renderScale';
+import { UI } from './ui/theme';
 
 /**
  * 开屏（Splash）：进入游戏前的短暂品牌动画。
@@ -173,11 +174,11 @@ export class SplashScene extends Phaser.Scene {
     const board = this.add.container(cx, boardY).setDepth(20).setAlpha(0);
     const g = this.add.graphics();
     // 外深棕框 + 内木底 + 板缝
-    g.fillStyle(PALETTE.woodDark, 1);
+    g.fillStyle(UI.colors.ink, 1);
     g.fillRoundedRect(-boardW / 2 - 11, -boardH / 2 - 11, boardW + 22, boardH + 22, 14);
-    g.fillStyle(0xc99a63, 1);
+    g.fillStyle(UI.colors.panel, 1);
     g.fillRoundedRect(-boardW / 2, -boardH / 2, boardW, boardH, 12);
-    g.fillStyle(0xa87a4a, 1);
+    g.fillStyle(UI.colors.paperLine, 1);
     g.fillRect(-boardW / 2, -boardH / 5, boardW, 3);
     g.fillRect(-boardW / 2, boardH / 5, boardW, 3);
     board.add(g);
@@ -186,13 +187,13 @@ export class SplashScene extends Phaser.Scene {
       fontFamily: FONT_FAMILY,
       fontSize: '68px',
       fontStyle: 'bold',
-      color: '#3a2716',
+      color: UI.font.text,
       resolution: RENDER_SCALE,
     }).setOrigin(0.5).setPosition(0, -26);
     const sub = addText(this, 0, 0, '一方田舍 · 四季耕作', {
       fontFamily: FONT_FAMILY,
       fontSize: '24px',
-      color: '#4a3220',
+      color: UI.font.dim,
       resolution: RENDER_SCALE,
     }).setOrigin(0.5).setPosition(0, 36);
     board.add([title, sub]);
@@ -212,8 +213,8 @@ export class SplashScene extends Phaser.Scene {
     const hint = addText(this, cx, this.H * 0.955, '点击任意处开始', {
       fontFamily: FONT_FAMILY,
       fontSize: '22px',
-      color: '#f0e2c8',
-      stroke: '#3a2716',
+      color: UI.font.onDark,
+      stroke: '#172119',
       strokeThickness: 5,
       resolution: RENDER_SCALE,
     }).setOrigin(0.5).setDepth(22).setAlpha(0.8);

@@ -97,56 +97,56 @@ function drawTree(g: Phaser.GameObjects.Graphics): void {
 
 function drawHouse(g: Phaser.GameObjects.Graphics): void {
   // 木板墙：暖木底 + 水平板缝 + 竖向板条，左受光、右墙角压暗，做出墙的体积
-  g.fillStyle(0xc99a63);
+  g.fillStyle(0xe9dfc7);
   g.fillRect(16, 46, 80, 46);
   // 左受光板
-  g.fillStyle(0xd8b078);
+  g.fillStyle(0xf8efd8);
   g.fillRect(16, 46, 80, 4);
-  g.fillStyle(0xd2a268, 0.6);
+  g.fillStyle(0xf0e5cc, 0.75);
   g.fillRect(16, 46, 6, 46);
   // 右墙角暗边
-  g.fillStyle(0xa87a48, 0.7);
+  g.fillStyle(0xc9b994, 0.8);
   g.fillRect(90, 46, 6, 46);
   // 水平板缝（每 8px 一条暗线）
-  g.fillStyle(0xa87a48, 0.8);
+  g.fillStyle(0xc9b994, 0.8);
   for (let y = 54; y < 92; y += 8) g.fillRect(16, y, 80, 1);
   // 竖向板条（隔 13px 一条，弱化在水平缝之上）
-  g.fillStyle(0xb8895a, 0.55);
+  g.fillStyle(0xd8c9a7, 0.62);
   for (let x = 29; x < 92; x += 13) g.fillRect(x, 46, 1, 46);
 
   // 红瓦台阶式屋顶（逐层收窄横条，不用三角），明暗交替出瓦垄，檐口下压一道阴影
-  g.fillStyle(0x96452e);
+  g.fillStyle(0x48676a);
   g.fillRect(6, 47, 100, 6); // 挑檐
-  g.fillStyle(0x6e2f20, 0.85);
+  g.fillStyle(0x30484c, 0.9);
   g.fillRect(6, 51, 100, 2); // 檐口投影
-  g.fillStyle(0xb0563a);
+  g.fillStyle(0x66878a);
   g.fillRect(14, 41, 84, 6);
-  g.fillStyle(0x96452e);
+  g.fillStyle(0x48676a);
   g.fillRect(22, 35, 68, 6);
-  g.fillStyle(0xb0563a);
+  g.fillStyle(0x66878a);
   g.fillRect(30, 29, 52, 6);
-  g.fillStyle(0x7a3524);
+  g.fillStyle(0x283f43);
   g.fillRect(40, 23, 32, 6); // 屋脊
   // 瓦垄：每条瓦带上点几处暗缝，像一片片瓦而不是纯色横条
-  g.fillStyle(0x7a3524, 0.7);
+  g.fillStyle(0x283f43, 0.7);
   for (const [rx, rw] of [[14, 84], [22, 68], [30, 52]] as const) {
     for (let x = rx + 6; x < rx + rw - 4; x += 14) g.fillRect(x, 41, 1, 6);
   }
 
   // 烟囱（砖红方块 + 两道砖缝）
-  g.fillStyle(0xa8563e);
+  g.fillStyle(0x6f5a43);
   g.fillRect(78, 20, 12, 20);
-  g.fillStyle(0x86422e);
+  g.fillStyle(0x544432);
   g.fillRect(78, 20, 12, 4);
   g.fillRect(78, 28, 12, 2);
   g.fillRect(78, 34, 12, 2);
 
   // 门（深木框 + 暖门板 + 竖缝 + 门环 + 门槛）
-  g.fillStyle(0x5b3d26);
+  g.fillStyle(0x4c3b2b);
   g.fillRect(48, 62, 18, 30);
-  g.fillStyle(0x8a5a36);
+  g.fillStyle(0x9f6846);
   g.fillRect(50, 64, 14, 26);
-  g.fillStyle(0x6f4528);
+  g.fillStyle(0x7a4c34);
   g.fillRect(56, 64, 2, 26); // 门板竖缝
   g.fillStyle(0xd8b871);
   g.fillRect(58, 77, 3, 3); // 门把
@@ -154,16 +154,16 @@ function drawHouse(g: Phaser.GameObjects.Graphics): void {
   g.fillRect(47, 90, 20, 3); // 门槛
 
   // 门前两级台阶（浅木），让门「落地」
-  g.fillStyle(0xa87a48);
+  g.fillStyle(0xbfa873);
   g.fillRect(46, 92, 22, 3);
-  g.fillStyle(0xc09358);
+  g.fillStyle(0xe1d0a8);
   g.fillRect(44, 95, 26, 3);
 
   // 两扇窗：深框 + 暖玻璃（左上高光）+ 窗棂
   for (const wx of [26, 74]) {
-    g.fillStyle(0x5b3d26);
+    g.fillStyle(0x4c3b2b);
     g.fillRect(wx - 2, 54, 18, 16);
-    g.fillStyle(0xf0d78a);
+    g.fillStyle(0xf1d27d);
     g.fillRect(wx, 56, 14, 12);
     g.fillStyle(0xfff0c0, 0.9);
     g.fillRect(wx + 1, 57, 5, 3); // 玻璃左上受光

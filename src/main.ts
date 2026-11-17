@@ -11,6 +11,7 @@ import { ShopScene } from './scenes/ShopScene';
 import { SplashScene } from './scenes/SplashScene';
 import { UIScene } from './scenes/UIScene';
 import { buildProbes } from './debug/probes';
+import { mountGameShell } from './dom/gameShell';
 
 /**
  * 入口：装配 Phaser 游戏实例。
@@ -63,7 +64,7 @@ const config: Phaser.Types.Core.GameConfig = {
   roundPixels: true,
   width: Math.round(initialSize.w * RENDER_SCALE),
   height: Math.round(initialSize.h * RENDER_SCALE),
-  backgroundColor: '#22301f',
+  backgroundColor: '#1f2a21',
   scale: {
     mode: Phaser.Scale.NONE,
     autoCenter: Phaser.Scale.NO_CENTER,
@@ -83,6 +84,7 @@ const config: Phaser.Types.Core.GameConfig = {
 document.addEventListener('contextmenu', (e) => e.preventDefault());
 
 const game = new Phaser.Game(config);
+mountGameShell();
 
 /**
  * 把画布重新铺满窗口。

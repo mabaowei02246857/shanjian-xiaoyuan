@@ -7,6 +7,7 @@ import { CROPS, CROP_BY_ID } from '../data/crops';
 import { ITEM_BY_ID, seedId } from '../data/items';
 import { requireNpc } from '../data/npcs';
 import { addText, applyModalScale } from './renderScale';
+import { UI } from './ui/theme';
 
 /**
  * 货郎摊位 —— 流程表任务 2.7 的界面部分。
@@ -33,11 +34,11 @@ const MAX_ROWS = 6;
 const ROW_BTN_W = 54;
 const ROW_BTN_H = Math.max(BUTTON_MIN_HEIGHT - 6, 34);
 
-const COLOR_PANEL = 0x1a2417;
-const COLOR_ROW = 0x22301f;
-const COLOR_STROKE = 0x4a6347;
-const COLOR_BTN_BUY = 0x2f5d34;
-const COLOR_BTN_SELL = 0x7a5a1e;
+const COLOR_PANEL = UI.colors.panel;
+const COLOR_ROW = UI.colors.panelSoft;
+const COLOR_STROKE = UI.colors.stroke;
+const COLOR_BTN_BUY = UI.colors.good;
+const COLOR_BTN_SELL = UI.colors.terracotta;
 
 export class ShopScene extends Phaser.Scene {
   private dynamic!: Phaser.GameObjects.Container;
@@ -68,24 +69,24 @@ export class ShopScene extends Phaser.Scene {
     this.add
       .rectangle(PANEL.x - 3, PANEL.y - 3, PANEL.w + 6, PANEL.h + 6, 0x000000, 0)
       .setOrigin(0, 0)
-      .setStrokeStyle(2, 0x140c06, 1);
+      .setStrokeStyle(2, UI.colors.ink, 1);
 
     const npc = requireNpc('N02');
     addText(this, PANEL.x + 24, PANEL.y + 16, `${npc.name}的摊子`, {
       fontFamily: FONT_FAMILY,
       fontSize: '19px',
-      color: '#e8f5e9',
+      color: UI.font.text,
     });
     addText(this, PANEL.x + 24, PANEL.y + 44, '只卖当季种得活的种子，也只收当季的菜', {
       fontFamily: FONT_FAMILY,
       fontSize: '12px',
-      color: '#9ccc9c',
+      color: UI.font.dim,
     });
 
     this.hintText = addText(this, VIEW_WIDTH / 2, PANEL.y + PANEL.h - 24, '', {
       fontFamily: FONT_FAMILY,
       fontSize: '13px',
-      color: '#9ccc9c',
+      color: UI.font.dim,
     }).setOrigin(0.5, 0.5);
 
     this.createCloseButton();
@@ -119,12 +120,12 @@ export class ShopScene extends Phaser.Scene {
     addText(this, LEFT_X, HEADER_Y, '买种子', {
       fontFamily: FONT_FAMILY,
       fontSize: '15px',
-      color: '#a5d6a7',
+      color: UI.font.greenInk,
     });
     addText(this, RIGHT_X, HEADER_Y, '卖收成', {
       fontFamily: FONT_FAMILY,
       fontSize: '15px',
-      color: '#ffd54f',
+      color: UI.font.goldInk,
     });
   }
 
@@ -146,19 +147,19 @@ export class ShopScene extends Phaser.Scene {
     const glyph = addText(this, cx, cy, '×', {
       fontFamily: FONT_FAMILY,
       fontSize: '18px',
-      color: '#cfe3cd',
+      color: UI.font.text,
     }).setOrigin(0.5, 0.5);
 
     const hit = this.add.rectangle(cx, cy, 30, 30, 0xffffff, 0.001);
     hit.setInteractive({ useHandCursor: true });
     hit.on('pointerdown', () => this.close());
     hit.on('pointerover', () => {
-      bg.setFillStyle(0x3d5233, 1);
-      glyph.setColor('#ffd54f');
+      bg.setFillStyle(UI.colors.terracotta, 1);
+      glyph.setColor(UI.font.onDark);
     });
     hit.on('pointerout', () => {
       bg.setFillStyle(COLOR_ROW, 0.98);
-      glyph.setColor('#cfe3cd');
+      glyph.setColor(UI.font.text);
     });
   }
 
@@ -191,7 +192,7 @@ export class ShopScene extends Phaser.Scene {
 
   private renderBuyColumn(itemIds: readonly string[]): void {
     if (itemIds.length === 0) {
-      this.addRowText(LEFT_X, 0, `${time.currentSeason.name}没有能下种的菜`, '#9ccc9c');
+      this.addRowText(LEFT_X, 0, `${time.currentSeason.name}没有能下种的菜`, UI.font.dim);
       return;
     }
 
@@ -202,20 +203,20 @@ export class ShopScene extends Phaser.Scene {
 
       const rowY = ROW_TOP + i * ROW_H;
       this.addRowBackground(LEFT_X, rowY);
-      this.addRowText(LEFT_X + 10, rowY, item.name, '#dfeedd');
+      this.addRowText(LEFT_X + 10, rowY, item.name, UI.font.text);
       this.addRowPrice(LEFT_X + COL_W - 200, rowY, `${item.price} 文`);
 
       this.addRowButton(LEFT_X + COL_W - 128, rowY, '买 1', COLOR_BTN_BUY, () => this.buy(itemId, 1));
       this.addRowButton(LEFT_X + COL_W - 66, rowY, '买 5', COLOR_BTN_BUY, () => this.buy(itemId, 5));
 
       // 顺手标一句生长天数，让「买哪个」这件事有依据
-      this.addRowSubText(LEFT_X + 10, rowY, `${crop.growDays} 日成熟`, '#8fae86');
+      this.addRowSubText(LEFT_X + 10, rowY, `${crop.growDays} 日成熟`, UI.font.greenInk);
     });
   }
 
   private renderSellColumn(itemIds: readonly string[]): void {
     if (itemIds.length === 0) {
-      this.addRowText(RIGHT_X, 0, '背包里还没有收成', '#9ccc9c');
+      this.addRowText(RIGHT_X, 0, '背包里还没有收成', UI.font.dim);
       return;
     }
 
@@ -226,9 +227,9 @@ export class ShopScene extends Phaser.Scene {
       const have = inventory.countOf(itemId);
       const rowY = ROW_TOP + i * ROW_H;
       this.addRowBackground(RIGHT_X, rowY);
-      this.addRowText(RIGHT_X + 10, rowY, item.name, '#dfeedd');
+      this.addRowText(RIGHT_X + 10, rowY, item.name, UI.font.text);
       this.addRowPrice(RIGHT_X + COL_W - 200, rowY, `${item.price} 文`);
-      this.addRowSubText(RIGHT_X + 10, rowY, `有 ${have} 份`, '#c8b071');
+      this.addRowSubText(RIGHT_X + 10, rowY, `有 ${have} 份`, UI.font.goldInk);
 
       this.addRowButton(RIGHT_X + COL_W - 128, rowY, '卖 1', COLOR_BTN_SELL, () => this.sell(itemId, 1));
       this.addRowButton(RIGHT_X + COL_W - 66, rowY, '全卖', COLOR_BTN_SELL, () => this.sell(itemId, have));
@@ -264,7 +265,7 @@ export class ShopScene extends Phaser.Scene {
       addText(this, x, rowY + 12, text, {
         fontFamily: FONT_FAMILY,
         fontSize: '14px',
-        color: '#ffd54f',
+        color: UI.font.goldInk,
       }),
     );
   }
@@ -277,13 +278,13 @@ export class ShopScene extends Phaser.Scene {
     rect.setInteractive({ useHandCursor: true });
     rect.on('pointerdown', onClick);
     // 悬停提亮：买/卖按钮小，若没有 hover 反馈，快速操作时很难确认指针落在哪颗按钮上
-    rect.on('pointerover', () => rect.setFillStyle(fill === COLOR_BTN_BUY ? 0x3f7a46 : 0x9a7428, 1));
+    rect.on('pointerover', () => rect.setFillStyle(fill === COLOR_BTN_BUY ? 0x5f7749 : 0xc8734d, 1));
     rect.on('pointerout', () => rect.setFillStyle(fill, 0.95));
 
     const text = addText(this, x + ROW_BTN_W / 2, rowY + (ROW_H - 6) / 2, label, {
       fontFamily: FONT_FAMILY,
       fontSize: '13px',
-      color: '#ffffff',
+      color: UI.font.onDark,
     }).setOrigin(0.5, 0.5);
 
     this.dynamic.add(rect);

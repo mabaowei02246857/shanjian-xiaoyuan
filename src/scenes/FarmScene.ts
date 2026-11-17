@@ -12,6 +12,7 @@ import {
   currentZoom,
   onViewportChange,
   stepZoom,
+  viewportHeight,
   viewportWidth,
 } from '../layout';
 import { advanceOneDay, facility, farm, fishJournal, hotbar, inventory, npcSchedule, startupBoot, saveNow, story, time, weather } from '../context';
@@ -98,6 +99,9 @@ import {
   makeToolTextures,
   makeWaterTexture,
   makeWaterwheelTexture,
+  makeYardStyleTextures,
+  YARD_POND_H,
+  YARD_POND_W,
   makeWeedTextures,
   resolveWeedTex,
   resolveRockTex,
@@ -106,6 +110,13 @@ import {
 } from './art';
 import { addText, applyRenderScale } from './renderScale';
 import { PALETTE as ENV } from '../data/palette';
+import houseStyleUrl from '../assets/style/house.png?inline';
+import oakTreeStyleUrl from '../assets/style/oak-tree.png?inline';
+import oakTreeSmallStyleUrl from '../assets/style/oak-tree-small.png?inline';
+import bridgeStyleUrl from '../assets/style/bridge.png?inline';
+import chickenStyleUrl from '../assets/style/chicken.png?inline';
+import cowStyleUrl from '../assets/style/cow.png?inline';
+import pigStyleUrl from '../assets/style/pig.png?inline';
 
 // ---------------------------------------------------------------------------
 // 绘制参数
@@ -115,6 +126,16 @@ const GRID_W = farm.width * TILE;
 // 农田在世界里的位置由 worldMap 定义（不再随视口居中）—— 世界加宽后
 // 「视口居中」与「世界坐标」已经不是一回事，两者混用会让农田跟着窗口漂移
 const ORIGIN_X = FARM_ORIGIN_X;
+
+const YARD_TEXTURE = {
+  house: 'sjy-style-house',
+  oakTree: 'sjy-style-oak-tree',
+  oakTreeSmall: 'sjy-style-oak-tree-small',
+  bridge: 'sjy-style-bridge',
+  chicken: 'sjy-style-chicken',
+  cow: 'sjy-style-cow',
+  pig: 'sjy-style-pig',
+} as const;
 
 /**
  * 大地图的分区（世界格坐标，一格 = TILE 像素）。
@@ -284,6 +305,12 @@ export class FarmScene extends Phaser.Scene {
   private nextNpcScheduleAt = 0;
   /** 左侧那棵树：换季时会染黄，所以需要留引用 */
   private sceneryTree!: Phaser.GameObjects.Image;
+  /** 院东新装饰树：与主树一起随节气换色 */
+  private yardDecorTrees: Phaser.GameObjects.Image[] = [];
+  /** 院东池塘的脚底碰撞区，避免角色直接走进水面 */
+  private yardPondRect?: Phaser.Geom.Rectangle;
+  /** DOM 经营台中央画框换算到 Phaser 设计坐标后的安全内边距 */
+  private cameraSafeInsets = { left: 0, right: 0, top: 0, bottom: 0 };
 
   /**
    * 走到树冠「后方」时变半透明的静态树（果园果树 + 左侧主树）。
@@ -453,6 +480,14 @@ export class FarmScene extends Phaser.Scene {
    */
   preload(): void {
     this.load.image(TINY_FARM_SHEET.key, TINY_FARM_SHEET.url);
+    // 小院主体改用正式像素 Sprite；?inline 让开发版与单文件离线版使用同一份资源。
+    this.load.image(YARD_TEXTURE.house, houseStyleUrl);
+    this.load.image(YARD_TEXTURE.oakTree, oakTreeStyleUrl);
+    this.load.image(YARD_TEXTURE.oakTreeSmall, oakTreeSmallStyleUrl);
+    this.load.image(YARD_TEXTURE.bridge, bridgeStyleUrl);
+    this.load.spritesheet(YARD_TEXTURE.chicken, chickenStyleUrl, { frameWidth: 16, frameHeight: 16 });
+    this.load.spritesheet(YARD_TEXTURE.cow, cowStyleUrl, { frameWidth: 16, frameHeight: 16 });
+    this.load.spritesheet(YARD_TEXTURE.pig, pigStyleUrl, { frameWidth: 16, frameHeight: 16 });
   }
 
   create(): void {
@@ -897,6 +932,7 @@ export class FarmScene extends Phaser.Scene {
    * 矩形判定下，站在两块地砖交界处、斜着蹭墙都不会卡住。
    */
   private canStand(px: number, py: number): boolean {
+    if (this.regionId === 'yard' && this.yardPondRect?.contains(px, py)) return false;
     const halfW = 10;
     const top = py - 4;
     const bottom = py + 8;
@@ -2613,21 +2649,29 @@ export class FarmScene extends Phaser.Scene {
   private createScenery(): void {
     const keys = makeSceneryTextures(this);
     const bottom = GRID_ORIGIN_Y + farm.height * TILE;
+    const hasStyleAssets = this.textures.exists(YARD_TEXTURE.oakTree) && this.textures.exists(YARD_TEXTURE.house);
+    const treeKey = hasStyleAssets ? YARD_TEXTURE.oakTree : keys.tree;
 
     this.sceneryTree = this.add
-      .image(58, bottom, keys.tree)
+      .image(58, bottom, treeKey)
       .setOrigin(0.5, 1)
-      .setScale(1.5)
+      .setScale(hasStyleAssets ? 1.86 : 1.5)
       .setDepth(DEPTH_SCENERY);
     this.occluders.push({ img: this.sceneryTree, hidden: false });
     // 我的家：农田正上方居中（用户要求），略缩小以嵌进标题与农田之间的横带。
     // 锚点跟着**农田**而不是视口 —— 世界加宽后视口中心与农田中心不再重合，
     // 用视口中心的话房子会飘到农田左边去，门垫也就对不上了
     this.add
-      .image(ORIGIN_X + GRID_W / 2, GRID_ORIGIN_Y + 22, keys.house)
+      .image(
+        ORIGIN_X + GRID_W / 2,
+        GRID_ORIGIN_Y + (hasStyleAssets ? 32 : 22),
+        hasStyleAssets ? YARD_TEXTURE.house : keys.house,
+      )
       .setOrigin(0.5, 1)
-      .setScale(1.08)
+      .setScale(hasStyleAssets ? 1.18 : 1.08, hasStyleAssets ? 0.98 : 1.08)
       .setDepth(DEPTH_SCENERY);
+
+    this.createYardLifestyle(keys);
 
     this.applyTreeTint();
     this.applyWeedTint();
@@ -2635,9 +2679,111 @@ export class FarmScene extends Phaser.Scene {
     this.applyGroundOverlay();
   }
 
+  /**
+   * 院子的生活化装饰层：池水、木桥、树冠和一小群动物。
+   *
+   * 这些对象只改变可见画面，不参与地块状态。池塘单独提供脚底碰撞，
+   * 其余树与动物作为环境层次，避免为了“看起来好看”去重写农田坐标系。
+   */
+  private createYardLifestyle(keys: { tree: string; house: string }): void {
+    const style = makeYardStyleTextures(this);
+    const pondX = ORIGIN_X + GRID_W - 40;
+    const pondY = GRID_ORIGIN_Y + 470;
+
+    this.yardPondRect = new Phaser.Geom.Rectangle(
+      pondX - YARD_POND_W / 2 + 14,
+      pondY - YARD_POND_H / 2 + 12,
+      YARD_POND_W - 28,
+      YARD_POND_H - 24,
+    );
+
+    const pond = this.add
+      .image(pondX, pondY, style.pond)
+      .setOrigin(0.5, 0.5)
+      .setDepth(DEPTH_SCENERY - 0.8);
+    const hasBridgeSprite = this.textures.exists(YARD_TEXTURE.bridge);
+    this.add
+      .image(pondX + 4, pondY + 22, hasBridgeSprite ? YARD_TEXTURE.bridge : style.bridge)
+      .setOrigin(0.5, 0.5)
+      .setScale(hasBridgeSprite ? 0.68 : 1.02)
+      .setDepth(DEPTH_SCENERY - 0.55);
+    this.tweens.add({
+      targets: pond,
+      alpha: 0.94,
+      duration: 3200,
+      yoyo: true,
+      repeat: -1,
+      ease: 'Sine.easeInOut',
+    });
+
+    const animals = [
+      { key: YARD_TEXTURE.cow, fallback: style.cow, x: pondX - 112, y: pondY + 45, scale: 2.7, fallbackScale: 1.1 },
+      { key: YARD_TEXTURE.pig, fallback: style.pig, x: pondX + 116, y: pondY + 42, scale: 2.45, fallbackScale: 1.05 },
+      { key: YARD_TEXTURE.chicken, fallback: style.chicken, x: pondX - 148, y: pondY + 8, scale: 1.55, fallbackScale: 1.1 },
+      { key: YARD_TEXTURE.chicken, fallback: style.chicken, x: pondX - 112, y: pondY + 38, scale: 1.3, fallbackScale: 0.92 },
+    ];
+    animals.forEach((animal, index) => {
+      const styled = this.textures.exists(animal.key);
+      const sprite = (styled
+        ? this.add.image(animal.x, animal.y, animal.key, 0)
+        : this.add.image(animal.x, animal.y, animal.fallback))
+        .setOrigin(0.5, 1)
+        .setScale(styled ? animal.scale : animal.fallbackScale)
+        .setDepth(DEPTH_SCENERY + 0.3);
+      this.tweens.add({
+        targets: sprite,
+        y: animal.y - 3,
+        duration: 1500 + index * 260,
+        delay: index * 180,
+        yoyo: true,
+        repeat: -1,
+        ease: 'Sine.easeInOut',
+      });
+    });
+
+    for (const [x, y] of [
+      [pondX - 116, pondY + 86],
+      [pondX + 92, pondY + 92],
+      [pondX - 176, pondY + 54],
+      [pondX + 146, pondY + 60],
+    ] as const) {
+      this.add
+        .image(x, y, style.flowers)
+        .setOrigin(0.5, 1)
+        .setScale(1.1)
+        .setDepth(DEPTH_SCENERY + 0.15);
+    }
+
+    const hasOakSprites = this.textures.exists(YARD_TEXTURE.oakTree);
+    const hasSmallOakSprite = this.textures.exists(YARD_TEXTURE.oakTreeSmall);
+    const extraTrees: Array<[number, number, number, string]> = [
+      [ORIGIN_X + GRID_W + 74, GRID_ORIGIN_Y + 72, hasOakSprites ? 1.55 : 1.28, hasOakSprites ? YARD_TEXTURE.oakTree : keys.tree],
+      [ORIGIN_X + GRID_W + 132, GRID_ORIGIN_Y + 304, hasSmallOakSprite ? 1.55 : 1.04, hasSmallOakSprite ? YARD_TEXTURE.oakTreeSmall : keys.tree],
+    ];
+    extraTrees.forEach(([x, y, scale, texture], index) => {
+      const tree = this.add
+        .image(x, y, texture)
+        .setOrigin(0.5, 1)
+        .setScale(scale)
+        .setDepth(DEPTH_SCENERY);
+      this.yardDecorTrees.push(tree);
+      this.occluders.push({ img: tree, hidden: false });
+      this.tweens.add({
+        targets: tree,
+        angle: index === 0 ? 0.8 : -0.6,
+        duration: 3600 + index * 700,
+        yoyo: true,
+        repeat: -1,
+        ease: 'Sine.easeInOut',
+      });
+    });
+  }
+
   /** 树的染色跟着节气走（见 TREE_TINTS 的说明） */
   private applyTreeTint(): void {
-    if (this.sceneryTree) this.sceneryTree.setTint(TREE_TINTS[time.currentSeasonIndex]);
+    const tint = TREE_TINTS[time.currentSeasonIndex];
+    if (this.sceneryTree) this.sceneryTree.setTint(tint);
+    for (const tree of this.yardDecorTrees) tree.setTint(tint);
   }
 
   /** 杂草跟草地基底套同一层季节 tint，避免秋黄地上长一丛鲜绿野草 */
@@ -2926,8 +3072,10 @@ export class FarmScene extends Phaser.Scene {
     // 农田外框：未锄的地与草地融为一体后，「哪里能种」变得不可读 ——
     // 一个浅木色边框把可耕区明确圈出来，草地与农田的边界一眼可辨
     const frame = this.add.graphics().setDepth(DEPTH_SOIL - 0.5);
-    frame.lineStyle(2, 0x5b4632, 0.85);
+    frame.lineStyle(2, 0x3f573a, 0.9);
     frame.strokeRect(ORIGIN_X - 4, GRID_ORIGIN_Y - 4, GRID_W + 8, farm.height * TILE + 8);
+    frame.lineStyle(1, 0xc5b78e, 0.38);
+    frame.strokeRect(ORIGIN_X - 1, GRID_ORIGIN_Y - 1, GRID_W + 2, farm.height * TILE + 2);
   }
 
   /**
@@ -3049,7 +3197,8 @@ export class FarmScene extends Phaser.Scene {
     const inPlot = (x: number, y: number): boolean =>
       x >= fx1 && x <= fx2 && y >= fy1 && y <= fy2;
     const nearAvoid = (x: number, y: number): boolean =>
-      avoid.some(([ax, ay, r]) => Math.abs(x - ax) < r && Math.abs(y - ay) < r);
+      avoid.some(([ax, ay, r]) => Math.abs(x - ax) < r && Math.abs(y - ay) < r) ||
+      Boolean(this.yardPondRect?.contains(x, y));
     // 避让已有固定物：果园果树、鸡舍/鸡窝/蛋、晒场酱缸与晒匾 ——
     // 随机但要符合常理，草石枝不能长到树、鸡蛋上或落进酱缸
     const facilityRects = [ORCHARD_RECT, COOP_RECT, WORKSHOP_RECT];
@@ -4322,16 +4471,43 @@ export class FarmScene extends Phaser.Scene {
    * 按视口高度贴底，不依赖相机外探让位。
    */
   private syncCameraRegion(): void {
+    this.updateCameraSafeInsets();
     // 按区封死：bounds 高度=区高，相机不外探到相邻区。配合删除边界遮罩，
     // 既消除「纯绿盖住全屋」，也消除「本区顶部露出上一区绿带 / 院底漏出门字」。
     // 底部工具栏是 UIScene 独立叠加层，按视口贴底，不依赖相机外探让位。
     this.cameras.main.setBounds(
-      0,
-      regionTop(this.regionId),
-      WORLD_WIDTH,
-      REGION_HEIGHT,
+      -this.cameraSafeInsets.left,
+      regionTop(this.regionId) - this.cameraSafeInsets.top,
+      WORLD_WIDTH + this.cameraSafeInsets.left + this.cameraSafeInsets.right,
+      REGION_HEIGHT + this.cameraSafeInsets.top + this.cameraSafeInsets.bottom,
     );
     this.snapCamera();
+  }
+
+  /**
+   * 把 DOM 经营台中央可见框换算成设计坐标内边距。
+   *
+   * 画布仍铺满窗口；多出来的相机滚动余量让角色在最左、最右、最上、最下
+   * 时停在中央画框内，而不是钻到侧栏、顶栏或底栏后面。
+   * 这里只扩大相机 bounds，不修改世界格、碰撞或传送坐标。
+   */
+  private updateCameraSafeInsets(): void {
+    if (typeof document === 'undefined' || window.innerHeight <= 0) return;
+    const frame = document.querySelector<HTMLElement>('.hs-center-frame');
+    if (!frame) return;
+    const rect = frame.getBoundingClientRect();
+    if (rect.width <= 0 || rect.height <= 0) return;
+
+    const designPerCss = viewportHeight() / window.innerHeight;
+    this.cameraSafeInsets = {
+      left: Math.max(0, rect.left * designPerCss),
+      right: Math.max(0, (window.innerWidth - rect.right) * designPerCss),
+      top: Math.max(0, (rect.top + 40) * designPerCss),
+      bottom: Math.max(
+        0,
+        (window.innerHeight - rect.bottom) * designPerCss + HUD_BOTTOM_H,
+      ),
+    };
   }
 
   /** 相机立即对准角色（跟随的 lerp 平时负责平滑，这里用于传送后的确定性落位） */

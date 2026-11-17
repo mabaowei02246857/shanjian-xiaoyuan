@@ -1,0 +1,525 @@
+import './gameShell.css';
+
+import { bus, economy, hotbar, inventory, quest, skill, time, weather } from '../context';
+import { CROPS } from '../data/crops';
+import { ITEM_BY_ID, produceId, seedId } from '../data/items';
+import { LEVEL_THRESHOLDS, MAX_SKILL_LEVEL } from '../data/skills';
+import { WEATHER_LABEL, type WeatherType } from '../data/weather';
+
+interface ShellLogEntry {
+  day: number;
+  text: string;
+}
+
+interface UISceneBridge {
+  toggleMenuPanel?: () => void;
+  toggleShop?: () => void;
+}
+
+const LEVEL_TITLES = ['初到山间', '山居人家', '种春好手', '南坡熟人', '小院主人'];
+const WEATHER_NOTES: Record<WeatherType, string> = {
+  sunny: '微风',
+  cloudy: '云影',
+  rain: '檐声',
+};
+
+const logEntries: ShellLogEntry[] = [];
+const activeModals = new Set<string>();
+let shell: HTMLElement | null = null;
+
+function escapeHtml(value: string): string {
+  return value
+    .replaceAll('&', '&amp;')
+    .replaceAll('<', '&lt;')
+    .replaceAll('>', '&gt;')
+    .replaceAll('"', '&quot;')
+    .replaceAll("'", '&#039;');
+}
+
+function uiScene(): UISceneBridge | null {
+  const probe = (window as unknown as {
+    __SJY__?: {
+      game?: {
+        scene?: {
+          getScene?: (key: string) => unknown;
+        };
+      };
+    };
+  }).__SJY__;
+  return (probe?.game?.scene?.getScene?.('UIScene') as UISceneBridge | undefined) ?? null;
+}
+
+function callUi(method: keyof UISceneBridge): void {
+  const scene = uiScene();
+  scene?.[method]?.();
+}
+
+function addLog(text: string, day = time.currentDay): void {
+  const last = logEntries[0];
+  if (last?.day === day && last.text === text) return;
+  logEntries.unshift({ day, text });
+  if (logEntries.length > 6) logEntries.length = 6;
+  renderDiary();
+}
+
+function setModal(name: string, open: boolean): void {
+  if (open) activeModals.add(name);
+  else activeModals.delete(name);
+  if (shell) {
+    shell.classList.toggle('is-modal-open', activeModals.size > 0);
+  }
+}
+
+function farmingLevel() {
+  const farming = skill.progress().find((entry) => entry.skill === 'farming');
+  if (!farming) {
+    return { level: 0, xp: 0, toNext: 0, maxed: false, progress: 0 };
+  }
+  const currentFloor = LEVEL_THRESHOLDS[farming.level] ?? 0;
+  const nextFloor = LEVEL_THRESHOLDS[farming.level + 1] ?? currentFloor;
+  const span = Math.max(1, nextFloor - currentFloor);
+  return {
+    ...farming,
+    progress: farming.maxed ? 100 : Math.max(0, Math.min(100, ((farming.xp - currentFloor) / span) * 100)),
+  };
+}
+
+function renderTopbar(): void {
+  if (!shell) return;
+  const season = time.currentSeason;
+  const currentWeather = weather.currentWeather;
+  const day = shell.querySelector<HTMLElement>('[data-shell="day"]');
+  const weatherText = shell.querySelector<HTMLElement>('[data-shell="weather"]');
+  const seasonSeal = shell.querySelector<HTMLElement>('[data-shell="season-seal"]');
+  const money = shell.querySelector<HTMLElement>('[data-shell="money"]');
+  const basket = shell.querySelector<HTMLElement>('[data-shell="basket"]');
+  const progress = shell.querySelector<HTMLElement>('[data-shell="day-progress"]');
+  const timeLeft = shell.querySelector<HTMLElement>('[data-shell="time-left"]');
+
+  if (day) day.textContent = `第 ${time.currentDay} 日`;
+  if (weatherText) {
+    weatherText.textContent = `${WEATHER_LABEL[currentWeather]} · ${WEATHER_NOTES[currentWeather]}`;
+  }
+  if (seasonSeal) seasonSeal.textContent = season.name.slice(0, 1);
+  if (money) money.textContent = `${economy.money}`;
+  if (basket) basket.textContent = `${inventory.usedSlots}/${inventory.capacity}`;
+  if (progress) progress.style.width = `${Math.round(time.dayProgress * 100)}%`;
+  if (timeLeft) {
+    const minutes = Math.max(1, Math.ceil(time.msUntilNextDay / 60_000));
+    timeLeft.textContent = `${season.name} · ${season.palette} · 约剩 ${minutes} 分`;
+  }
+  shell.dataset.weather = currentWeather;
+}
+
+function renderLevel(): void {
+  if (!shell) return;
+  const farming = farmingLevel();
+  const displayLevel = farming.level + 1;
+  const badge = shell.querySelector<HTMLElement>('[data-shell="level-badge"]');
+  const title = shell.querySelector<HTMLElement>('[data-shell="level-title"]');
+  const progress = shell.querySelector<HTMLElement>('[data-shell="level-progress"]');
+  const note = shell.querySelector<HTMLElement>('[data-shell="level-note"]');
+  if (badge) badge.textContent = `Lv. ${displayLevel}`;
+  if (title) title.textContent = LEVEL_TITLES[farming.level] ?? '小院主人';
+  if (progress) progress.style.width = `${farming.progress}%`;
+  if (note) {
+    note.textContent = farming.level >= MAX_SKILL_LEVEL || farming.toNext <= 0
+      ? '耕作手艺已经纯熟'
+      : `再获得 ${farming.toNext} 点耕种经验即可升级`;
+  }
+}
+
+function renderQuest(): void {
+  if (!shell) return;
+  const current = quest.currentQuest();
+  const title = shell.querySelector<HTMLElement>('[data-shell="quest-title"]');
+  const copy = shell.querySelector<HTMLElement>('[data-shell="quest-copy"]');
+  const progress = shell.querySelector<HTMLElement>('[data-shell="quest-progress"]');
+  const count = shell.querySelector<HTMLElement>('[data-shell="quest-count"]');
+  const reward = shell.querySelector<HTMLElement>('[data-shell="quest-reward"]');
+
+  if (!current) {
+    if (title) title.textContent = '今日无事';
+    if (copy) copy.textContent = '告示板空着，正好照看田垄。';
+    if (progress) progress.style.width = '0%';
+    if (count) count.textContent = '空闲';
+    if (reward) reward.textContent = '慢慢过一天';
+    return;
+  }
+
+  const item = ITEM_BY_ID.get(current.template.itemId);
+  const have = inventory.countOf(current.template.itemId);
+  const percent = Math.min(100, (have / current.template.qty) * 100);
+  if (title) title.textContent = current.done ? '委托已交付' : '今日委托';
+  if (copy) copy.textContent = current.template.brief;
+  if (progress) progress.style.width = `${current.done ? 100 : percent}%`;
+  if (count) {
+    count.textContent = current.done
+      ? '已经办好'
+      : `${item?.name ?? '所需物品'} ${Math.min(have, current.template.qty)} / ${current.template.qty}`;
+  }
+  if (reward) reward.textContent = `报酬 ${current.template.rewardMoney} 文`;
+}
+
+function cropMonogram(kind: string): string {
+  if (kind === 'seed') return '种';
+  if (kind === 'material') return '材';
+  return '收';
+}
+
+function seasonalSeedIds(): string[] {
+  const season = time.currentSeason.id;
+  const seasonal = CROPS
+    .filter((crop) => crop.sowSeason === season || crop.lateSeasons?.includes(season))
+    .map((crop) => seedId(crop.id));
+  const seasonalSet = new Set(seasonal);
+  const remaining = CROPS
+    .map((crop) => seedId(crop.id))
+    .filter((itemId) => !seasonalSet.has(itemId));
+  return [...seasonal, ...remaining];
+}
+
+function renderCrops(): void {
+  if (!shell) return;
+  const target = shell.querySelector<HTMLElement>('[data-shell="crops"]');
+  const summary = shell.querySelector<HTMLElement>('[data-shell="basket-summary"]');
+  if (!target) return;
+
+  const rows: Array<{ itemId: string; count: number }> = [
+    ...inventory.seeds().slice(0, 3),
+    ...inventory.produces().slice(0, 2),
+  ];
+  const seen = new Set(rows.map((slot) => slot.itemId));
+  for (const itemId of seasonalSeedIds()) {
+    if (rows.length >= 5) break;
+    if (seen.has(itemId)) continue;
+    seen.add(itemId);
+    rows.push({ itemId, count: inventory.countOf(itemId) });
+  }
+  if (summary) summary.textContent = `${inventory.usedSlots} / ${inventory.capacity} 格`;
+
+  if (rows.length === 0) {
+    target.innerHTML = '<p class="hs-empty">竹篮还是空的。</p>';
+    return;
+  }
+
+  target.innerHTML = rows.map((slot) => {
+    const item = ITEM_BY_ID.get(slot.itemId);
+    if (!item) return '';
+    const selected = item.kind === 'seed' && hotbar.selectedSeedItemId === item.id;
+    const canSelect = item.kind === 'seed' && slot.count > 0;
+    const tag = canSelect ? 'button' : 'div';
+    const typeAttr = canSelect ? ' type="button"' : '';
+    const action = canSelect ? ` data-select-seed="${escapeHtml(item.id)}"` : '';
+    return `
+      <${tag}
+        class="hs-crop-row${selected ? ' is-selected' : ''}${slot.count === 0 ? ' is-empty' : ''}"
+        ${typeAttr}${action}
+      >
+        <span class="hs-crop-icon hs-crop-icon--${item.kind}" aria-hidden="true">${cropMonogram(item.kind)}</span>
+        <span class="hs-crop-copy">
+          <strong>${escapeHtml(item.name)}</strong>
+          <small>${slot.count === 0 ? '尚未持有' : item.kind === 'seed' ? '可播种' : '可出售'} · ${item.price} 文</small>
+        </span>
+        <b class="hs-crop-count">${slot.count}</b>
+      </${tag}>
+    `;
+  }).join('');
+}
+
+function renderPrices(): void {
+  if (!shell) return;
+  const target = shell.querySelector<HTMLElement>('[data-shell="prices"]');
+  if (!target) return;
+  const rows: Array<{ itemId: string; count: number }> = [...inventory.seeds()];
+  const seen = new Set(rows.map((slot) => slot.itemId));
+  for (const itemId of seasonalSeedIds()) {
+    if (rows.length >= 4) break;
+    if (seen.has(itemId)) continue;
+    seen.add(itemId);
+    rows.push({ itemId, count: inventory.countOf(itemId) });
+  }
+  const visible = rows.slice(0, 4);
+  if (visible.length === 0) {
+    target.innerHTML = '<p class="hs-empty">货郎还没有摆出今日种子。</p>';
+    return;
+  }
+  target.innerHTML = visible.map((slot) => {
+    const item = ITEM_BY_ID.get(slot.itemId);
+    if (!item) return '';
+    return `
+      <div class="hs-price-row">
+        <span>${escapeHtml(item.name)}</span>
+        <small>存 ${slot.count}</small>
+        <b>${item.price}<i>文</i></b>
+      </div>
+    `;
+  }).join('');
+}
+
+function renderDiary(): void {
+  if (!shell) return;
+  const target = shell.querySelector<HTMLElement>('[data-shell="log"]');
+  if (!target) return;
+  if (logEntries.length === 0) {
+    target.innerHTML = `
+      <div class="hs-log-entry">
+        <span>第 ${time.currentDay} 日 · ${escapeHtml(time.currentSeason.name)}</span>
+        <p>晨雾从南坡慢慢退下去，院子里的叶子还带着水光。</p>
+      </div>
+      <div class="hs-log-entry">
+        <span>天气 · ${WEATHER_LABEL[weather.currentWeather]}</span>
+        <p>${weather.currentWeather === 'rain' ? '檐下积着雨水，今天的地不必再浇。' : '沿田垄走一圈，看看哪块地先成熟。'}</p>
+      </div>
+    `;
+    return;
+  }
+  target.innerHTML = logEntries.slice(0, 4).map((entry) => `
+    <div class="hs-log-entry">
+      <span>第 ${entry.day} 日</span>
+      <p>${escapeHtml(entry.text)}</p>
+    </div>
+  `).join('');
+}
+
+function renderAll(): void {
+  renderTopbar();
+  renderLevel();
+  renderQuest();
+  renderCrops();
+  renderPrices();
+  renderDiary();
+}
+
+function bindEvents(): void {
+  bus.on('time:changed', () => {
+    addLog(`天色翻到了新的一页，${time.currentSeason.name}的风从山坳里吹过来。`);
+    renderAll();
+  });
+  bus.on('weather:changed', () => renderAll());
+  bus.on('money:changed', () => renderTopbar());
+  bus.on('inventory:changed', () => {
+    renderTopbar();
+    renderCrops();
+    renderQuest();
+    renderPrices();
+  });
+  bus.on('selection:changed', () => renderCrops());
+  bus.on('skill:leveledUp', () => renderLevel());
+  bus.on('quest:posted', (payload) => {
+    addLog(payload.brief, payload.day);
+    renderQuest();
+  });
+  bus.on('quest:fulfilled', (payload) => {
+    const item = ITEM_BY_ID.get(payload.itemId);
+    addLog(`${item?.name ?? '委托物品'}送到了邻居手里，换回 ${payload.rewardMoney} 文。`);
+    renderQuest();
+  });
+  bus.on('quest:expired', (payload) => {
+    addLog(`昨日的委托没有赶上，第 ${payload.day} 日换了新的事。`);
+    renderQuest();
+  });
+  bus.on('crop:harvested', (payload) => {
+    const item = ITEM_BY_ID.get(produceId(payload.cropId));
+    addLog(`收下${item?.name ?? '一份作物'}，竹篮里又沉了一点。`, payload.day);
+  });
+  bus.on('trade:bought', (payload) => {
+    const item = ITEM_BY_ID.get(payload.itemId);
+    addLog(`从货郎那里添了${item?.name ?? '一份货'}，花去 ${payload.total} 文。`);
+  });
+  bus.on('trade:sold', (payload) => {
+    addLog(`把${payload.qty}份${ITEM_BY_ID.get(payload.itemId)?.name ?? '收成'}交给货郎，得 ${payload.total} 文。`);
+  });
+  bus.on('day:end', (payload) => {
+    addLog(`第 ${payload.day} 日收了尾，屋里的灯还亮着。`, payload.day);
+  });
+
+  bus.on('menu:opened', () => setModal('menu', true));
+  bus.on('menu:closed', () => setModal('menu', false));
+  bus.on('shop:opened', () => setModal('shop', true));
+  bus.on('shop:closed', () => setModal('shop', false));
+  bus.on('dialogue:opened', () => setModal('dialogue', true));
+  bus.on('dialogue:closed', () => setModal('dialogue', false));
+  bus.on('journal:opened', () => setModal('journal', true));
+  bus.on('journal:closed', () => setModal('journal', false));
+  bus.on('help:opened', () => setModal('help', true));
+  bus.on('help:closed', () => setModal('help', false));
+  bus.on('craft:opened', () => setModal('craft', true));
+  bus.on('craft:closed', () => setModal('craft', false));
+  bus.on('volume:opened', () => setModal('volume', true));
+  bus.on('volume:closed', () => setModal('volume', false));
+  bus.on('slot:opened', () => setModal('slot', true));
+  bus.on('slot:closed', () => setModal('slot', false));
+  bus.on('speed:opened', () => setModal('speed', true));
+  bus.on('speed:closed', () => setModal('speed', false));
+
+  shell?.addEventListener('click', (event) => {
+    const seedButton = (event.target as Element).closest<HTMLElement>('[data-select-seed]');
+    if (seedButton?.dataset.selectSeed) {
+      hotbar.select(seedButton.dataset.selectSeed);
+      return;
+    }
+
+    const action = (event.target as Element).closest<HTMLElement>('[data-shell-action]')?.dataset.shellAction;
+    if (!action) return;
+    if (action === 'market') callUi('toggleShop');
+    if (action === 'menu') callUi('toggleMenuPanel');
+    if (action === 'next-day') bus.emit('ui:dayAdvanceRequested', {});
+  });
+}
+
+export function mountGameShell(): void {
+  if (document.querySelector('#homestead-shell')) return;
+
+  const host = document.createElement('div');
+  host.id = 'homestead-shell';
+  host.innerHTML = `
+    <header class="hs-topbar">
+      <div class="hs-brand">
+        <span class="hs-brand-mark" aria-hidden="true"><i></i><i></i><i></i></span>
+        <div>
+          <h1>山间小院</h1>
+          <p>SHANJIAN HOMESTEAD</p>
+        </div>
+      </div>
+      <div class="hs-day-plaque">
+        <span class="hs-season-seal" data-shell="season-seal">芒</span>
+        <div>
+          <strong data-shell="day">第 1 日</strong>
+          <span data-shell="weather">晴 · 微风</span>
+        </div>
+      </div>
+      <div class="hs-top-actions">
+        <div class="hs-resource">
+          <i class="hs-coin-dot" aria-hidden="true"></i>
+          <strong data-shell="money">0</strong>
+          <small>铜钱</small>
+        </div>
+        <div class="hs-resource hs-resource-basket">
+          <i class="hs-basket-dot" aria-hidden="true"></i>
+          <strong data-shell="basket">0/8</strong>
+          <small>竹篮</small>
+        </div>
+        <button type="button" class="hs-text-action" data-shell-action="market">赶集</button>
+        <button type="button" class="hs-text-action hs-text-action--solid" data-shell-action="menu">菜单</button>
+      </div>
+      <div class="hs-day-track" aria-hidden="true"><span data-shell="day-progress"></span></div>
+      <span class="hs-time-note" data-shell="time-left">芒种 · 新绿</span>
+    </header>
+
+    <aside class="hs-panel hs-left-panel" aria-label="小院状态">
+      <section class="hs-section">
+        <div class="hs-section-heading">
+          <span class="hs-kicker">小院等级</span>
+          <span class="hs-level-badge" data-shell="level-badge">Lv. 1</span>
+        </div>
+        <div class="hs-level-title-row">
+          <div>
+            <h2 data-shell="level-title">初到山间</h2>
+            <p>一方田舍，四季耕作</p>
+          </div>
+          <span class="hs-level-emblem" aria-hidden="true">耕</span>
+        </div>
+        <div class="hs-progress"><span data-shell="level-progress"></span></div>
+        <p class="hs-note" data-shell="level-note">再积累一些耕种经验</p>
+      </section>
+
+      <section class="hs-section hs-quest-section">
+        <div class="hs-section-heading">
+          <span class="hs-kicker">今日手记</span>
+          <span class="hs-ink-mark" aria-hidden="true">记</span>
+        </div>
+        <h2 data-shell="quest-title">今日委托</h2>
+        <p class="hs-quest-copy" data-shell="quest-copy">去告示板看看邻里今天需要什么。</p>
+        <div class="hs-progress hs-progress--quest"><span data-shell="quest-progress"></span></div>
+        <div class="hs-quest-meta">
+          <span data-shell="quest-count">待查看</span>
+          <b data-shell="quest-reward">慢慢过一天</b>
+        </div>
+      </section>
+
+      <section class="hs-section hs-basket-section">
+        <div class="hs-section-heading">
+          <div>
+            <span class="hs-kicker">竹篮清单</span>
+            <h2>种子与收成</h2>
+          </div>
+          <span class="hs-basket-summary" data-shell="basket-summary">0 / 8 格</span>
+        </div>
+        <div class="hs-crop-list" data-shell="crops"></div>
+      </section>
+    </aside>
+
+    <div class="hs-center-frame" aria-hidden="true">
+      <div class="hs-map-heading">
+        <div>
+          <i></i>
+          <strong>南坡梯田</strong>
+          <span>· 山间小院</span>
+        </div>
+        <div class="hs-legend">
+          <span><i class="is-ready"></i>可收获</span>
+          <span><i class="is-watered"></i>待浇水</span>
+        </div>
+      </div>
+      <span class="hs-map-corner hs-map-corner--tl"></span>
+      <span class="hs-map-corner hs-map-corner--tr"></span>
+      <span class="hs-map-corner hs-map-corner--bl"></span>
+      <span class="hs-map-corner hs-map-corner--br"></span>
+    </div>
+
+    <aside class="hs-panel hs-right-panel" aria-label="集市与农事记录">
+      <section class="hs-market-teaser">
+        <div class="hs-village-scene">
+          <span class="hs-village-moon"></span>
+          <span class="hs-village-hill hs-village-hill--back"></span>
+          <span class="hs-village-hill hs-village-hill--front"></span>
+          <span class="hs-village-house"><i></i><b></b></span>
+          <span class="hs-scene-label">山下 · 旧集镇</span>
+        </div>
+        <div class="hs-market-copy">
+          <span class="hs-kicker">远方来客</span>
+          <h2>旧集镇开市了</h2>
+          <p>货郎收走当季的菜，也带来新的种子。</p>
+          <button type="button" class="hs-market-button" data-shell-action="market">去集市看看</button>
+        </div>
+      </section>
+
+      <section class="hs-section">
+        <div class="hs-section-heading">
+          <div>
+            <span class="hs-kicker">今日行价</span>
+            <h2>小院行情</h2>
+          </div>
+          <span class="hs-market-change">逢集</span>
+        </div>
+        <div class="hs-price-list" data-shell="prices"></div>
+      </section>
+
+      <section class="hs-section hs-diary-section">
+        <div class="hs-section-heading">
+          <div>
+            <span class="hs-kicker">农事手记</span>
+            <h2>这几日</h2>
+          </div>
+          <span class="hs-page-count">笺 03</span>
+        </div>
+        <div class="hs-log-list" data-shell="log"></div>
+      </section>
+    </aside>
+
+    <button type="button" class="hs-next-day" data-shell-action="next-day">
+      <span>结束今日</span>
+      <small>空格</small>
+    </button>
+  `;
+
+  document.body.append(host);
+  shell = host;
+  bindEvents();
+  renderAll();
+
+  window.setInterval(() => {
+    renderTopbar();
+  }, 500);
+}

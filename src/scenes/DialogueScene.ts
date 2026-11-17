@@ -8,6 +8,7 @@ import { BAIT_BUY_QTY, NPC_SERVICES, BUYBACK_MULTIPLIER, todayBuybackCrop } from
 import { requireNpc } from '../data/npcs';
 import { makeNpcTextures } from './art';
 import { addText, applyModalScale } from './renderScale';
+import { UI } from './ui/theme';
 
 /**
  * 邻居对话 —— 流程表任务 4.2「好感五级与解锁内容」的界面部分。
@@ -25,10 +26,10 @@ import { addText, applyModalScale } from './renderScale';
 
 const PANEL = { x: 110, y: 352, w: 740, h: 216 };
 // 星露谷式暖棕木：深棕底、中棕行、浅木描边、深木外框
-const COLOR_PANEL = 0x3a2716;
-const COLOR_ROW = 0x4a2f18;
-const COLOR_STROKE = 0xc99a63;
-const COLOR_FRAME = 0x6b4426;
+const COLOR_PANEL = UI.colors.panel;
+const COLOR_ROW = UI.colors.panelMuted;
+const COLOR_STROKE = UI.colors.stroke;
+const COLOR_FRAME = UI.colors.ink;
 // 右侧方形头像框尺寸与位置（相对面板左上角）
 const AVATAR = { dx: PANEL.w - 128, dy: 22, size: 104 };
 
@@ -93,7 +94,7 @@ export class DialogueScene extends Phaser.Scene {
       addText(this, PANEL.x + 24, PANEL.y + PANEL.h - 62, `（你们之间近了一些：${fromName} → ${result.stageName}）`, {
         fontFamily: FONT_FAMILY,
         fontSize: '13px',
-        color: '#ffd54f',
+        color: UI.font.goldInk,
       });
     }
 
@@ -124,7 +125,7 @@ export class DialogueScene extends Phaser.Scene {
     // 木框外深棕、内浅木底
     this.add.rectangle(ax, ay, s, s, COLOR_FRAME, 1).setOrigin(0, 0);
     this.add
-      .rectangle(ax + 5, ay + 5, s - 10, s - 10, 0xe8d0a8, 1)
+      .rectangle(ax + 5, ay + 5, s - 10, s - 10, UI.colors.panelSoft, 1)
       .setOrigin(0, 0)
       .setStrokeStyle(1, COLOR_STROKE, 0.8);
 
@@ -147,26 +148,26 @@ export class DialogueScene extends Phaser.Scene {
     const ax = PANEL.x + AVATAR.dx;
     const ay = PANEL.y + AVATAR.dy;
     this.add
-      .rectangle(ax, ay - 26, AVATAR.size, 22, 0xe8d0a8, 1)
+      .rectangle(ax, ay - 26, AVATAR.size, 22, UI.colors.panelMuted, 1)
       .setOrigin(0, 0)
       .setStrokeStyle(1, COLOR_FRAME, 1);
     addText(this, ax + AVATAR.size / 2, ay - 15, name, {
       fontFamily: FONT_FAMILY,
       fontSize: '17px',
-      color: '#3a2716',
+      color: UI.font.text,
     }).setOrigin(0.5, 0.5);
 
     addText(this, PANEL.x + 24, PANEL.y + 18, role, {
       fontFamily: FONT_FAMILY,
       fontSize: '13px',
-      color: '#f0e2c8',
+      color: UI.font.text,
     });
 
     // 阶段标签在职业下方，用金色区分于一般信息
     addText(this, PANEL.x + 24, PANEL.y + 40, stageName, {
       fontFamily: FONT_FAMILY,
       fontSize: '14px',
-      color: '#ffd54f',
+      color: UI.font.goldInk,
     });
 
     // 分隔线收窄到头像左侧，不压到头像
@@ -186,7 +187,7 @@ export class DialogueScene extends Phaser.Scene {
     addText(this, x, y, line, {
       fontFamily: FONT_FAMILY,
       fontSize: '16px',
-      color: '#f0e2c8',
+      color: UI.font.text,
       wordWrap: { width: AVATAR.dx - 72 },
       lineSpacing: 8,
     });
@@ -221,8 +222,14 @@ export class DialogueScene extends Phaser.Scene {
             : svc.label;
 
       const rect = this.add.rectangle(x + w / 2, y, w, 34, COLOR_ROW, 0.98);
-      rect.setStrokeStyle(1, done ? 0x6a8a4a : COLOR_STROKE, 0.9);
+      rect.setStrokeStyle(1, done ? UI.colors.good : COLOR_STROKE, 0.9);
       rect.setInteractive({ useHandCursor: !done });
+      rect.on('pointerover', () => {
+        if (!done) rect.setFillStyle(UI.colors.panelSoft, 1);
+      });
+      rect.on('pointerout', () => {
+        if (!done) rect.setFillStyle(COLOR_ROW, 0.98);
+      });
       rect.on('pointerdown', () => {
         if (done) return;
         const r = this.runService(svc.id);
@@ -233,14 +240,14 @@ export class DialogueScene extends Phaser.Scene {
       addText(this, x + w / 2, y, label, {
         fontFamily: FONT_FAMILY,
         fontSize: '12px',
-        color: done ? '#c8e6a0' : '#f0e2c8',
+        color: done ? UI.font.greenInk : UI.font.text,
       }).setOrigin(0.5, 0.5);
     });
 
     resultText = addText(this, PANEL.x + 24, PANEL.y + PANEL.h - 58, '', {
       fontFamily: FONT_FAMILY,
       fontSize: '12px',
-      color: '#ffd54f',
+      color: UI.font.goldInk,
     });
 
     this.createCloseButton();
@@ -272,15 +279,17 @@ export class DialogueScene extends Phaser.Scene {
     const cx = PANEL.x + PANEL.w - 24 - w / 2;
     const cy = PANEL.y + PANEL.h - 30;
 
-    const rect = this.add.rectangle(cx, cy, w, h, COLOR_ROW, 0.98);
-    rect.setStrokeStyle(1, COLOR_STROKE, 0.9);
+    const rect = this.add.rectangle(cx, cy, w, h, UI.colors.terracotta, 0.98);
+    rect.setStrokeStyle(1, UI.colors.strokeGold, 0.9);
     rect.setInteractive({ useHandCursor: true });
     rect.on('pointerdown', () => this.close());
+    rect.on('pointerover', () => rect.setFillStyle(0xc8734d, 1));
+    rect.on('pointerout', () => rect.setFillStyle(UI.colors.terracotta, 0.98));
 
     addText(this, cx, cy, '聊到这儿（Esc）', {
       fontFamily: FONT_FAMILY,
       fontSize: '13px',
-      color: '#f0e2c8',
+      color: UI.font.onDark,
     }).setOrigin(0.5, 0.5);
   }
 

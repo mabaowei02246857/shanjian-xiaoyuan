@@ -17,36 +17,48 @@ import type Phaser from 'phaser';
 export const UI = {
   colors: {
     /** 最深的描边与投影（近乎黑的暖棕） */
-    ink: 0x140c06,
+    ink: 0x172119,
     /** 顶栏 / 底栏底 */
-    barBg: 0x2e1e10,
+    barBg: 0x1f2a21,
+    /** 次级 HUD 底板 */
+    barSoft: 0x283c2e,
     /** 面板底 */
-    panel: 0x3a2716,
+    panel: 0xefe3c2,
     /** 面板内的次级底（行、槽位空态） */
-    panelSoft: 0x4a2f18,
+    panelSoft: 0xf8efd8,
+    /** 纸面板中的低对比区域 */
+    panelMuted: 0xdfd0a8,
     /** 槽位 / 木槽 */
-    slot: 0x6b4426,
-    slotEmpty: 0x4a2f18,
+    slot: 0x354a3b,
+    slotEmpty: 0x293a30,
     /** 槽位选中底 */
-    slotSelected: 0x7a5230,
+    slotSelected: 0x5b724c,
     /** 常规描边（浅木） */
-    stroke: 0xc99a63,
+    stroke: 0xb9a879,
     /** 选中 / 强调描边（金） */
-    strokeGold: 0xffd54f,
+    strokeGold: 0xe1b852,
     /** 面板外圈深色描边 */
-    strokeDark: 0x1a110a,
+    strokeDark: 0x172119,
     /** 可执行 / 可用的绿 */
-    good: 0x5f7a36,
-    coin: 0xffd54f,
-    progressBg: 0x000000,
-    progress: 0xd9a63f,
-    shadow: 0x000000,
+    good: 0x6f8b55,
+    terracotta: 0xb96340,
+    terracottaDark: 0x82462f,
+    coin: 0xd6a53d,
+    progressBg: 0x263029,
+    progress: 0xd1a24b,
+    water: 0x6d9baa,
+    paperLine: 0xc5b78e,
+    shadow: 0x0d150f,
   },
   font: {
-    text: '#f0e2c8',
-    dim: '#c9b08a',
-    gold: '#ffd54f',
-    green: '#a5d6a7',
+    text: '#2b3127',
+    dim: '#6f6850',
+    onDark: '#f5ead0',
+    onDarkDim: '#a9b6a1',
+    gold: '#e1b852',
+    goldInk: '#98691f',
+    green: '#dbe7c7',
+    greenInk: '#5e784a',
     warn: '#ffcc80',
     bad: '#e0a3a3',
   },
@@ -76,19 +88,23 @@ export function addPanelFrame(
   h: number,
   opts: PanelFrameOptions = {},
 ): Phaser.GameObjects.Rectangle {
-  const shadow = scene.add.rectangle(x + 3, y + 4, w, h, UI.colors.shadow, 0.35).setOrigin(0, 0);
+  const shadow = scene.add.rectangle(x + 4, y + 5, w, h, UI.colors.shadow, 0.38).setOrigin(0, 0);
   const bg = scene.add
     .rectangle(x, y, w, h, opts.fill ?? UI.colors.panel, opts.alpha ?? 0.97)
     .setOrigin(0, 0);
-  bg.setStrokeStyle(1, UI.colors.stroke, 0.9);
+  bg.setStrokeStyle(1, UI.colors.stroke, 1);
   const outer = scene.add.rectangle(x - 3, y - 3, w + 6, h + 6, 0x000000, 0).setOrigin(0, 0);
   outer.setStrokeStyle(2, UI.colors.ink, 1);
-  panel.add([shadow, bg, outer]);
+  const inner = scene.add.rectangle(x + 4, y + 4, w - 8, h - 8, 0xffffff, 0).setOrigin(0, 0);
+  inner.setStrokeStyle(1, UI.colors.panelSoft, 0.45);
+  panel.add([shadow, bg, outer, inner]);
 
   if (opts.headerH) {
-    const band = scene.add.rectangle(x, y, w, opts.headerH, UI.colors.barBg, 0.55).setOrigin(0, 0);
+    const band = scene.add
+      .rectangle(x + 2, y + 2, w - 4, opts.headerH - 2, UI.colors.barSoft, 0.16)
+      .setOrigin(0, 0);
     const line = scene.add
-      .rectangle(x + 8, y + opts.headerH, w - 16, 1, UI.colors.stroke, 0.45)
+      .rectangle(x + 10, y + opts.headerH, w - 20, 1, UI.colors.paperLine, 0.8)
       .setOrigin(0, 0);
     panel.add([band, line]);
   }
@@ -106,7 +122,7 @@ export function addPill(
   const r = scene.add
     .rectangle(opts.x, opts.y, opts.w, opts.h, opts.fill ?? UI.colors.barBg, opts.alpha ?? 0.92)
     .setOrigin(0, 0);
-  r.setStrokeStyle(1, UI.colors.stroke, 0.9);
+  r.setStrokeStyle(1, UI.colors.stroke, 0.82);
   return r;
 }
 /**

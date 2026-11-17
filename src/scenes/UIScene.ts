@@ -77,8 +77,8 @@ const SLOT_BG = UI.colors.slot;
 const SLOT_BG_EMPTY = UI.colors.slotEmpty;
 const SLOT_STROKE = UI.colors.stroke;
 const SLOT_STROKE_SELECTED = UI.colors.strokeGold;
-const SWATCH_SEED = 0x2e7d32;
-const SWATCH_PRODUCE = 0xf9a825;
+const SWATCH_SEED = 0x9ab779;
+const SWATCH_PRODUCE = 0xd6a53d;
 
 
 /**
@@ -288,19 +288,19 @@ export class UIScene extends Phaser.Scene {
     const x1 = this.add.text(x, y, '×', {
       fontFamily: FONT_FAMILY,
       fontSize: '18px',
-      color: '#f0e2c8',
+      color: UI.font.onDark,
     }).setOrigin(0.5, 0.5);
     const hit = this.add.rectangle(x, y, 30, 30, 0xffffff, 0.001).setOrigin(0.5, 0.5);
     hit.setInteractive({ useHandCursor: true });
     hit.on('pointerdown', () => onClose());
     // 悬停变亮：这是「这个真的能点」的最便宜的可供性提示
     hit.on('pointerover', () => {
-      bg.setFillStyle(0x8a5a36, 1);
-      x1.setColor('#ffd54f');
+      bg.setFillStyle(UI.colors.terracotta, 1);
+      x1.setColor(UI.font.onDark);
     });
     hit.on('pointerout', () => {
       bg.setFillStyle(SLOT_BG, 0.95);
-      x1.setColor('#f0e2c8');
+      x1.setColor(UI.font.onDark);
     });
     panel.add(bg);
     panel.add(x1);
@@ -558,31 +558,38 @@ export class UIScene extends Phaser.Scene {
   private createTopBar(): void {
     // 顶栏三段胶囊 —— 3A HUD 的经典三区：情境（左）/ 目标与时间（中）/ 资源（右）。
     // 底条保持半透明：角色走到屏幕顶行时仍透得出来（「已到边界」必须可读）。
-    this.stretch(this.add.rectangle(0, 0, VIEW_WIDTH, HUD_BAR_HEIGHT, BAR_BG, 0.72).setOrigin(0, 0));
+    this.stretch(this.add.rectangle(0, 0, VIEW_WIDTH, HUD_BAR_HEIGHT, BAR_BG, 0.96).setOrigin(0, 0));
+    this.stretch(
+      this.add
+        .rectangle(0, HUD_BAR_HEIGHT - 1, VIEW_WIDTH, 1, UI.colors.strokeGold, 0.48)
+        .setOrigin(0, 0),
+    );
 
-    // 左：节气胶囊（现在是什么时节）
-    addPill(this, { x: 12, y: 6, w: 164, h: 28 });
-    this.seasonText = addText(this, 26, 14, '', {
+    // 左：小院题签 + 节气，一眼先认出“这是山间小院”，再看时令。
+    addPill(this, { x: 12, y: 6, w: 214, h: 30 });
+    this.add.rectangle(24, 21, 6, 15, UI.colors.good, 1).setAngle(-28);
+    this.add.rectangle(31, 18, 5, 12, UI.colors.strokeGold, 0.9).setAngle(26);
+    this.seasonText = addText(this, 42, 13, '', {
       fontFamily: FONT_FAMILY,
-      fontSize: '16px',
+      fontSize: '14px',
       color: UI.font.green,
     });
 
     // 中：当日进度胶囊（第几天 · 过了几成 · 还剩几分钟）
-    const dayW = 320;
-    this.anchor(addPill(this, { x: VIEW_WIDTH / 2 - dayW / 2, y: 7, w: dayW, h: 26 }), 'center');
+    const dayW = 306;
+    this.anchor(addPill(this, { x: VIEW_WIDTH / 2 - dayW / 2, y: 7, w: dayW, h: 27 }), 'center');
     this.dayTimeText = this.anchor(
       addText(this, VIEW_WIDTH / 2, 13, '', {
         fontFamily: FONT_FAMILY,
         fontSize: '12px',
-        color: UI.font.text,
+        color: UI.font.onDark,
       }).setOrigin(0.5, 0),
       'center',
     );
 
     // 右：金钱胶囊（金币点 + 数值）
     const moneyW = 112;
-    this.anchor(addPill(this, { x: VIEW_WIDTH - 20 - moneyW, y: 6, w: moneyW, h: 28 }), 'right');
+    this.anchor(addPill(this, { x: VIEW_WIDTH - 20 - moneyW, y: 6, w: moneyW, h: 30 }), 'right');
     const coin = this.anchor(
       this.add.circle(VIEW_WIDTH - 20 - moneyW + 14, 20, 4.5, UI.colors.coin, 1),
       'right',
@@ -627,9 +634,9 @@ export class UIScene extends Phaser.Scene {
       addText(this, VIEW_WIDTH / 2, MESSAGE_Y, '', {
         fontFamily: FONT_FAMILY,
         fontSize: '15px',
-        color: '#fff6e0',
-        backgroundColor: '#3d2b1acc',
-        padding: { x: 14, y: 7 },
+        color: UI.font.onDark,
+        backgroundColor: '#24352ae6',
+        padding: { x: 15, y: 8 },
       }).setOrigin(0.5, 0),
       'center',
     );
@@ -648,8 +655,8 @@ export class UIScene extends Phaser.Scene {
       addText(this, VIEW_WIDTH / 2, HUD_BAR_HEIGHT + 8, '', {
         fontFamily: FONT_FAMILY,
         fontSize: '14px',
-        color: '#fff8e1',
-        backgroundColor: '#3d2b1ab0',
+        color: UI.font.onDark,
+        backgroundColor: '#24352acc',
         padding: { x: 12, y: 6 },
       }).setOrigin(0.5, 0),
       'center',
@@ -715,14 +722,14 @@ export class UIScene extends Phaser.Scene {
     // 底板深度 -1：画在所有 HUD 元素**下面**（工具格/背包格都是默认 0），
     // 否则它会把格子盖掉
     const base = this.stretch(
-      this.add.rectangle(0, 0, VIEW_WIDTH, h, BAR_BG, 0.98).setOrigin(0, 1).setDepth(-1),
+      this.add.rectangle(0, 0, VIEW_WIDTH, h, BAR_BG, 0.99).setOrigin(0, 1).setDepth(-1),
     );
     this.hudBase = base;
     // 登记成「要跟着视口高度重算」：画布铺满窗口后视口高会变，
     // 写死 y 会让底板离底或离顶（这正是之前「底部栏飘到半空中」的同类问题）
     // 顶部一条浅木压边：让底板与世界的交界是一条明确的线，而不是渐变
     this.stretch(
-      this.add.rectangle(0, 0, VIEW_WIDTH, 1, UI.colors.stroke, 0.4).setOrigin(0, 0).setDepth(-1),
+      this.add.rectangle(0, 0, VIEW_WIDTH, 1, UI.colors.strokeGold, 0.36).setOrigin(0, 0).setDepth(-1),
     );
   }
 
@@ -747,7 +754,7 @@ export class UIScene extends Phaser.Scene {
 
     // 背包组背板：8 个格子收进一块带描边的面板，而不是 8 个漂浮的方格
     const bagPlate = this.respace1(
-      this.add.rectangle(slotCenterX(0) - HOTBAR_SLOT / 2 - 8, SLOT_CENTER_Y(), HOTBAR_WIDTH + 16, HOTBAR_SLOT + 12, UI.colors.ink, 0.35),
+      this.add.rectangle(slotCenterX(0) - HOTBAR_SLOT / 2 - 8, SLOT_CENTER_Y(), HOTBAR_WIDTH + 16, HOTBAR_SLOT + 12, UI.colors.barSoft, 0.9),
       () => slotCenterX(0) - HOTBAR_SLOT / 2 - 8,
     );
     bagPlate.setStrokeStyle(1, UI.colors.strokeDark, 0.8);
@@ -784,7 +791,7 @@ export class UIScene extends Phaser.Scene {
         addText(this, cx, SLOT_CENTER_Y() + 2 * k, '', {
           fontFamily: FONT_FAMILY,
           fontSize: `${labelSize}px`,
-          color: '#f0e2c8',
+          color: UI.font.onDark,
           align: 'center',
         }).setOrigin(0.5, 0.5),
         () => slotCenterX(i),
@@ -794,7 +801,7 @@ export class UIScene extends Phaser.Scene {
         addText(this, cx + HOTBAR_SLOT / 2 - countDx, SLOT_CENTER_Y() + countDy, '', {
           fontFamily: FONT_FAMILY,
           fontSize: `${countSize}px`,
-          color: '#ffd54f',
+          color: UI.font.gold,
         }).setOrigin(1, 0.5),
         () => slotCenterX(i) + HOTBAR_SLOT / 2 - countDx,
       );
@@ -838,7 +845,7 @@ export class UIScene extends Phaser.Scene {
     // 那两个字只是画面上的噪声（判据见 data/help.ts「看一次就够的信息进面板」）。
     // 工具组背板：与背包组同规格的一块面板，两段并排才像一整条
     const toolPlate = this.respace1(
-      this.add.rectangle(toolCenterX(0) - TOOL_SLOT / 2 - 8, SLOT_CENTER_Y(), TOOL_STRIP_W + 16, TOOL_SLOT + 12, UI.colors.ink, 0.35),
+      this.add.rectangle(toolCenterX(0) - TOOL_SLOT / 2 - 8, SLOT_CENTER_Y(), TOOL_STRIP_W + 16, TOOL_SLOT + 12, UI.colors.barSoft, 0.9),
       () => toolCenterX(0) - TOOL_SLOT / 2 - 8,
     );
     toolPlate.setStrokeStyle(1, UI.colors.strokeDark, 0.8);
@@ -871,7 +878,7 @@ export class UIScene extends Phaser.Scene {
         {
           fontFamily: FONT_FAMILY,
           fontSize: '10px',
-          color: '#ffd54f',
+          color: UI.font.gold,
         },
       ).setOrigin(0.5, 0.5);
 
@@ -908,7 +915,7 @@ export class UIScene extends Phaser.Scene {
       addText(this, px + 14, py + 7, '鱼图鉴 · 河边八种', {
         fontFamily: FONT_FAMILY,
         fontSize: '13px',
-        color: '#e8d0a8',
+        color: UI.font.text,
       }),
     );
     this.addCloseX(panel, px + pw - 16, py + 15, () => this.toggleFishPanel(false));
@@ -918,7 +925,7 @@ export class UIScene extends Phaser.Scene {
     FISHES.forEach((fish, i) => {
       const ry = py + 36 + i * rowH;
       panel.add(
-        this.add.rectangle(px + 10, ry - 6, pw - 20, 1, 0x624631, 0.18).setOrigin(0, 0),
+        this.add.rectangle(px + 10, ry - 6, pw - 20, 1, UI.colors.paperLine, 0.7).setOrigin(0, 0),
       );
       const color = `#${RARITY_COLOR[fish.rarity].toString(16).padStart(6, '0')}`;
       panel.add(
@@ -932,13 +939,13 @@ export class UIScene extends Phaser.Scene {
         addText(this, px + 14, ry + 18, fishConditionText(fish, seasonName), {
           fontFamily: FONT_FAMILY,
           fontSize: '10px',
-          color: '#c99a63',
+          color: UI.font.dim,
         }),
       );
       const state = addText(this, px + pw - 16, ry + 4, '', {
         fontFamily: FONT_FAMILY,
         fontSize: '11px',
-        color: '#7a6a52',
+        color: UI.font.dim,
       }).setOrigin(1, 0);
       panel.add(state);
       this.fishRows.push({ state });
@@ -970,7 +977,7 @@ export class UIScene extends Phaser.Scene {
       const found = fishJournal.has(fish.id);
       const size = fishJournal.sizeOf(fish.id);
       row.state.setText(found ? `已发现 · 最佳 ${size ?? '—'} cm` : '未发现');
-      row.state.setColor(found ? '#8ecae6' : '#a3937a');
+      row.state.setColor(found ? '#4f7f8d' : UI.font.dim);
     });
   }
 
@@ -996,7 +1003,7 @@ export class UIScene extends Phaser.Scene {
     panel.add(addText(this, px + 12, py + 6, '制造 · 杂物材料与农产品加工', {
       fontFamily: FONT_FAMILY,
       fontSize: '11px',
-      color: '#e8d0a8',
+      color: UI.font.text,
     }));
     this.closeButtonOwner = 'craft';
     this.addCloseX(panel, px + pw - 14, py + 12, () => this.toggleCraftPanel(false));
@@ -1006,18 +1013,18 @@ export class UIScene extends Phaser.Scene {
       panel.add(addText(this, px + 12, ry, recipe.name, {
         fontFamily: FONT_FAMILY,
         fontSize: '13px',
-        color: '#ffe9a8',
+        color: UI.font.goldInk,
       }));
       panel.add(addText(this, px + 12, ry + 17, recipe.desc, {
         fontFamily: FONT_FAMILY,
         fontSize: '10px',
-        color: '#c99a63',
+        color: UI.font.dim,
       }));
 
       const cost = addText(this, px + 12, ry + 32, '', {
         fontFamily: FONT_FAMILY,
         fontSize: '11px',
-        color: '#f0e2c8',
+        color: UI.font.dim,
       });
       panel.add(cost);
 
@@ -1033,7 +1040,7 @@ export class UIScene extends Phaser.Scene {
       const buttonLabel = addText(this, bx, by, '制造', {
         fontFamily: FONT_FAMILY,
         fontSize: '12px',
-        color: '#f0e2c8',
+        color: UI.font.dim,
       }).setOrigin(0.5, 0.5);
       panel.add(buttonLabel);
 
@@ -1104,7 +1111,7 @@ export class UIScene extends Phaser.Scene {
       addText(this, px + 16, py + 8, '操作说明', {
         fontFamily: FONT_FAMILY,
         fontSize: '15px',
-        color: '#e8f5e9',
+        color: UI.font.text,
       }),
     );
     this.closeButtonOwner = 'help';
@@ -1118,7 +1125,7 @@ export class UIScene extends Phaser.Scene {
       const titleText = addText(this, px + 16, y, isFestival ? this.festivalProgressLabel() : sec.title, {
         fontFamily: FONT_FAMILY,
         fontSize: '13px',
-        color: '#a5d6a7',
+        color: UI.font.greenInk,
       });
       panel.add(titleText);
       if (isFestival) this.festivalTitleText = titleText;
@@ -1129,14 +1136,14 @@ export class UIScene extends Phaser.Scene {
           addText(this, px + 22, y, row.keys, {
             fontFamily: FONT_FAMILY,
             fontSize: '12px',
-            color: '#ffe9a8',
+            color: UI.font.goldInk,
           }),
         );
         panel.add(
           addText(this, px + 150, y, row.what, {
             fontFamily: FONT_FAMILY,
             fontSize: '12px',
-            color: '#f0e2c8',
+            color: UI.font.dim,
           }),
         );
         y += lineH;
@@ -1177,8 +1184,9 @@ export class UIScene extends Phaser.Scene {
     panel.add(
       addText(this, px + 16, py + 10, '菜单', {
         fontFamily: FONT_FAMILY,
-        fontSize: '14px',
-        color: '#e8f5e9',
+        fontSize: '15px',
+        color: UI.font.text,
+        fontStyle: 'bold',
       }),
     );
     this.closeButtonOwner = 'menu';
@@ -1191,7 +1199,7 @@ export class UIScene extends Phaser.Scene {
       const t = addText(this, px + 16, infoY + i * 14, '', {
         fontFamily: FONT_FAMILY,
         fontSize: '11px',
-        color: '#f0e2c8',
+        color: UI.font.dim,
       });
       panel.add(t);
       this.menuInfoTexts.push(t);
@@ -1243,8 +1251,8 @@ export class UIScene extends Phaser.Scene {
       const cx = MENU_ROW_CENTER_X;
       const w = MENU_PANEL_W - 32;
 
-      const rect = this.add.rectangle(cx, cy, w, 34, SLOT_BG, 0.95);
-      rect.setStrokeStyle(1, SLOT_STROKE, 0.9);
+      const rect = this.add.rectangle(cx, cy, w, 34, UI.colors.panelSoft, 0.96);
+      rect.setStrokeStyle(1, UI.colors.paperLine, 0.9);
       rect.setInteractive({ useHandCursor: true });
       rect.on('pointerdown', () => {
         // 先收菜单再执行动作：openXxx() 里可能同步 setVisible，
@@ -1254,14 +1262,20 @@ export class UIScene extends Phaser.Scene {
         row.onClick();
       });
       // 行悬停：列表型按钮必须有 hover，否则鼠标用户没有「指到了」的确认感
-      rect.on('pointerover', () => rect.setFillStyle(0x7a5230, 1));
-      rect.on('pointerout', () => rect.setFillStyle(SLOT_BG, 0.95));
+      rect.on('pointerover', () => {
+        rect.setFillStyle(UI.colors.panelMuted, 1);
+        rect.setStrokeStyle(2, UI.colors.strokeGold, 0.9);
+      });
+      rect.on('pointerout', () => {
+        rect.setFillStyle(UI.colors.panelSoft, 0.96);
+        rect.setStrokeStyle(1, UI.colors.paperLine, 0.9);
+      });
       panel.add(rect);
 
       const label = addText(this, cx, cy, row.label, {
         fontFamily: FONT_FAMILY,
         fontSize: '12px',
-        color: '#f0e2c8',
+        color: UI.font.text,
       }).setOrigin(0.5, 0.5);
       panel.add(label);
       if (row.label.startsWith('流速')) this.menuSpeedLabel = label;
@@ -1305,14 +1319,14 @@ export class UIScene extends Phaser.Scene {
 
     const h = itemH * SPEED_OPTIONS.length + 8;
     const w = MENU_PANEL_W - 32;
-    const bg = this.add.rectangle(cx, cy, w, h, 0x3a2716, 0.98).setOrigin(0.5, 0.5);
+    const bg = this.add.rectangle(cx, cy, w, h, UI.colors.barBg, 0.99).setOrigin(0.5, 0.5);
     bg.setStrokeStyle(1, SLOT_STROKE_SELECTED, 0.95);
     box.add(bg);
 
     SPEED_OPTIONS.forEach((opt, i) => {
       const y = cy - h / 2 + 4 + itemH * (i + 0.5);
       const on = opt === time.speed;
-      const r = this.add.rectangle(cx, y, w - 8, itemH - 4, on ? 0x8a5a36 : 0x4a2f18, 0.98);
+      const r = this.add.rectangle(cx, y, w - 8, itemH - 4, on ? UI.colors.slotSelected : UI.colors.slotEmpty, 0.98);
       r.setStrokeStyle(1, on ? SLOT_STROKE_SELECTED : SLOT_STROKE, on ? 1 : 0.6);
       r.setInteractive({ useHandCursor: true });
       r.on('pointerdown', () => {
@@ -1329,7 +1343,7 @@ export class UIScene extends Phaser.Scene {
         addText(this, cx, y, `${opt} 分钟 / 游戏日${on ? '  ✓' : ''}`, {
           fontFamily: FONT_FAMILY,
           fontSize: '12px',
-          color: on ? '#ffe9a8' : '#f0e2c8',
+          color: UI.font.onDark,
         }).setOrigin(0.5, 0.5),
       );
     });
@@ -1376,7 +1390,7 @@ export class UIScene extends Phaser.Scene {
       addText(this, px + 16, py + 12, '选择一个时空', {
         fontFamily: FONT_FAMILY,
         fontSize: '14px',
-        color: '#e8f5e9',
+        color: UI.font.text,
       }),
     );
     this.closeButtonOwner = 'slots';
@@ -1402,7 +1416,7 @@ export class UIScene extends Phaser.Scene {
       addText(this, px + w / 2, py + h - 30, '＋ 创建新时空', {
         fontFamily: FONT_FAMILY,
         fontSize: '12px',
-        color: '#f0e2c8',
+        color: UI.font.onDark,
       }).setOrigin(0.5, 0.5),
     );
 
@@ -1410,12 +1424,12 @@ export class UIScene extends Phaser.Scene {
     this.slotInputText = addText(this, px + 16, py + h - 82, '', {
       fontFamily: FONT_FAMILY,
       fontSize: '12px',
-      color: '#ffd54f',
+      color: UI.font.goldInk,
     }).setVisible(false);
     this.slotHintText = addText(this, px + 16, py + h - 64, '', {
       fontFamily: FONT_FAMILY,
       fontSize: '10px',
-      color: '#9fb8a4',
+      color: UI.font.dim,
     }).setVisible(false);
     this.slotPanel.add(this.slotInputText);
     this.slotPanel.add(this.slotHintText);
@@ -1430,17 +1444,19 @@ export class UIScene extends Phaser.Scene {
 
     save.listSlots().forEach((slot, i) => {
       const y = i * 40;
-      const row = this.add.rectangle(138, y, 276, 36, SLOT_BG_EMPTY, 0.9);
-      row.setStrokeStyle(1, SLOT_STROKE, 0.9);
+      const row = this.add.rectangle(138, y, 276, 36, UI.colors.panelSoft, 0.94);
+      row.setStrokeStyle(1, UI.colors.paperLine, 0.9);
       row.setInteractive({ useHandCursor: true });
       row.on('pointerdown', () => this.enterChosenSlot(slot));
+      row.on('pointerover', () => row.setFillStyle(UI.colors.panelMuted, 1));
+      row.on('pointerout', () => row.setFillStyle(UI.colors.panelSoft, 0.94));
       this.slotRowsHolder!.add(row);
 
       this.slotRowsHolder!.add(
         addText(this, 10, y - 8, `${slot.name} · 第 ${slot.day ?? 1} 天`, {
           fontFamily: FONT_FAMILY,
           fontSize: '12px',
-          color: '#e8f5e9',
+          color: UI.font.text,
         }),
       );
       const sub = slot.savedAt
@@ -1450,7 +1466,7 @@ export class UIScene extends Phaser.Scene {
         addText(this, 10, y + 6, sub, {
           fontFamily: FONT_FAMILY,
           fontSize: '10px',
-          color: '#9fb8a4',
+          color: UI.font.dim,
         }),
       );
 
@@ -1458,7 +1474,7 @@ export class UIScene extends Phaser.Scene {
       const del = this.add.text(256, y, '✕', {
         fontFamily: FONT_FAMILY,
         fontSize: '12px',
-        color: '#d98c8c',
+        color: '#a74e3f',
       }).setOrigin(0.5, 0.5);
       del.setInteractive({ useHandCursor: true });
       del.on('pointerdown', (p: Phaser.Input.Pointer) => {
@@ -1696,13 +1712,13 @@ export class UIScene extends Phaser.Scene {
           })
           .join('  '),
       );
-      row.cost.setColor(check.ok ? '#a5d6a7' : '#e8a87c');
+      row.cost.setColor(check.ok ? UI.font.greenInk : '#a04e3b');
 
       const usable = check.ok && !done;
-      row.button.setFillStyle(usable ? 0x5f7a36 : SLOT_BG_EMPTY, usable ? 1 : 0.6);
-      row.button.setStrokeStyle(1, usable ? 0xffd54f : SLOT_STROKE, usable ? 1 : 0.6);
+      row.button.setFillStyle(usable ? UI.colors.good : SLOT_BG_EMPTY, usable ? 1 : 0.6);
+      row.button.setStrokeStyle(1, usable ? UI.colors.strokeGold : SLOT_STROKE, usable ? 1 : 0.6);
       row.buttonLabel.setText(done ? '已完成' : '制造');
-      row.buttonLabel.setColor(usable ? '#f0e2c8' : '#8a7a63');
+      row.buttonLabel.setColor(usable ? UI.font.onDark : UI.font.dim);
     }
   }
 
@@ -1741,7 +1757,7 @@ export class UIScene extends Phaser.Scene {
     panel.add(addText(this, px + 12, py + 5, '音量', {
       fontFamily: FONT_FAMILY,
       fontSize: '11px',
-      color: '#e8d0a8',
+      color: UI.font.text,
     }));
     this.closeButtonOwner = 'volume';
     this.addCloseX(panel, px + pw - 14, py + 12, () => this.toggleVolumePanel(false));
@@ -1751,7 +1767,7 @@ export class UIScene extends Phaser.Scene {
       panel.add(addText(this, px + 14, y - 7, CHANNEL_LABELS[ch], {
         fontFamily: FONT_FAMILY,
         fontSize: '12px',
-        color: '#f0e2c8',
+        color: UI.font.text,
       }));
 
       const mkBtn = (bx: number, label: string, delta: number) => {
@@ -1770,7 +1786,7 @@ export class UIScene extends Phaser.Scene {
         panel.add(addText(this, bx, y, label, {
           fontFamily: FONT_FAMILY,
           fontSize: '13px',
-          color: '#f0e2c8',
+          color: UI.font.onDark,
         }).setOrigin(0.5, 0.5));
       };
 
@@ -1780,7 +1796,7 @@ export class UIScene extends Phaser.Scene {
       const val = addText(this, px + pw - 46, y - 7, '', {
         fontFamily: FONT_FAMILY,
         fontSize: '12px',
-        color: '#ffd54f',
+        color: UI.font.goldInk,
       });
       panel.add(val);
       this.volumeTexts.set(ch, val);
@@ -1789,7 +1805,7 @@ export class UIScene extends Phaser.Scene {
     panel.add(addText(this, px + 14, py + 14 + rowH * AUDIO_CHANNELS.length - 4, '改动即时生效', {
       fontFamily: FONT_FAMILY,
       fontSize: '10px',
-      color: '#7d9a76',
+      color: UI.font.greenInk,
     }));
 
     this.volumePanel = panel;
@@ -1834,9 +1850,9 @@ export class UIScene extends Phaser.Scene {
     box.add(g);
 
     // 底板与边框
-    g.fillStyle(0x3a2716, 0.72);
+    g.fillStyle(UI.colors.panel, 0.94);
     g.fillRect(-3, -3, w + 6, h + 6);
-    g.lineStyle(1, 0xc99a63, 0.7);
+    g.lineStyle(1, UI.colors.ink, 0.9);
     g.strokeRect(-0.5, -0.5, w + 1, h + 1);
 
     // 四个区域的色带。**用 REGION_BANDS 而不是手写数字** ——
@@ -1882,7 +1898,7 @@ export class UIScene extends Phaser.Scene {
     this.regionText = addText(this, w, -16, '', {
       fontFamily: FONT_FAMILY,
       fontSize: '10px',
-      color: '#f0e2c8',
+      color: UI.font.onDark,
     }).setOrigin(1, 0);
     box.add(this.regionText);
 
@@ -1981,20 +1997,20 @@ export class UIScene extends Phaser.Scene {
 
     // 主按钮：底部唯一的动作入口用「金色主按钮」与槽位拉开层级（3A 的 CTA 规范）
     const rect = this.respace1(
-      this.add.rectangle(centerX(), SLOT_CENTER_Y(), BUTTON_W, HOTBAR_SLOT, 0x8a5a36, 0.98),
+      this.add.rectangle(centerX(), SLOT_CENTER_Y(), BUTTON_W, HOTBAR_SLOT, UI.colors.terracotta, 0.98),
       centerX,
     );
     rect.setStrokeStyle(2, SLOT_STROKE_SELECTED, 1);
     rect.setInteractive({ useHandCursor: true });
     rect.on('pointerdown', onClick);
-    rect.on('pointerover', () => rect.setFillStyle(0xa06a40, 1));
-    rect.on('pointerout', () => rect.setFillStyle(0x8a5a36, 0.98));
+    rect.on('pointerover', () => rect.setFillStyle(0xc8734d, 1));
+    rect.on('pointerout', () => rect.setFillStyle(UI.colors.terracotta, 0.98));
 
     this.respace1(
       addText(this, centerX(), SLOT_CENTER_Y(), label, {
         fontFamily: FONT_FAMILY,
         fontSize: '13px',
-        color: '#ffe9a8',
+        color: UI.font.onDark,
         fontStyle: 'bold',
       }).setOrigin(0.5, 0.5),
       centerX,
@@ -2133,7 +2149,7 @@ export class UIScene extends Phaser.Scene {
 
   private renderTime(_day: number, seasonIndex: number): void {
     const season = SEASONS[seasonIndex];
-    this.seasonText.setText(`${season.name} · ${season.palette}`);
+    this.seasonText.setText(`山间小院 · ${season.name} · ${season.palette}`);
     // 日期不再画在顶栏（顶栏只留季节与钱）—— 它在菜单头部显示。
     // 菜单开着时同步刷新，避免「菜单里还是昨天的日期」
     if (this.menuPanel?.visible) this.renderMenuInfo();

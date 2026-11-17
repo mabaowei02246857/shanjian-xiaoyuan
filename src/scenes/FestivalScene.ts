@@ -6,6 +6,7 @@ import { flags, inventory, relation } from '../context';
 import { NPCS } from '../data/npcs';
 import { judgeFestival } from '../systems/festivalSystem';
 import { addText, applyModalScale } from './renderScale';
+import { UI } from './ui/theme';
 
 /**
  * 丰收宴结算 —— 秋分（第 40 日）后弹出的终局界面。
@@ -40,15 +41,15 @@ export class FestivalScene extends Phaser.Scene {
     const cy = VIEW_HEIGHT / 2 - 10;
 
     // 统一面板框架：偏移投影 + 外圈深色描边
-    this.add.rectangle(cx + 4, cy + 5, PANEL.w, PANEL.h, 0x000000, 0.4).setOrigin(0.5);
+    this.add.rectangle(cx + 4, cy + 5, PANEL.w, PANEL.h, UI.colors.shadow, 0.4).setOrigin(0.5);
     const panel = this.add
-      .rectangle(cx, cy, PANEL.w, PANEL.h, 0x1a2417, 0.99)
+      .rectangle(cx, cy, PANEL.w, PANEL.h, UI.colors.panel, 0.99)
       .setOrigin(0.5);
-    panel.setStrokeStyle(2, 0x8a6a45, 0.9);
+    panel.setStrokeStyle(2, UI.colors.stroke, 0.9);
     this.add
       .rectangle(cx, cy, PANEL.w + 8, PANEL.h + 8, 0x000000, 0)
       .setOrigin(0.5)
-      .setStrokeStyle(2, 0x140c06, 1);
+      .setStrokeStyle(2, UI.colors.ink, 1);
 
     const result = judgeFestival(inventory, relation, flags.waterwheel, NPCS.map((n) => n.id));
 
@@ -56,11 +57,11 @@ export class FestivalScene extends Phaser.Scene {
     addText(this, cx, cy - PANEL.h / 2 + 40, '秋分 · 丰收宴', {
       fontFamily: FONT_FAMILY,
       fontSize: '26px',
-      color: '#ffd54f',
+      color: UI.font.goldInk,
     }).setOrigin(0.5);
 
     const verdict = result.won ? '丰收宴，办成了。' : '今年，还差一点。';
-    const verdictColor = result.won ? '#8bc34a' : '#e0a3a3';
+    const verdictColor = result.won ? UI.font.greenInk : '#a74e3f';
     addText(this, cx, cy - PANEL.h / 2 + 78, verdict, {
       fontFamily: FONT_FAMILY,
       fontSize: '18px',
@@ -71,7 +72,7 @@ export class FestivalScene extends Phaser.Scene {
     let y = cy - PANEL.h / 2 + 120;
     for (const req of result.requirements) {
       const mark = req.met ? '✓' : '✗';
-      const markColor = req.met ? '#8bc34a' : '#e0a3a3';
+      const markColor = req.met ? UI.font.greenInk : '#a74e3f';
 
       addText(this, cx - PANEL.w / 2 + 40, y, mark, {
         fontFamily: FONT_FAMILY,
@@ -82,13 +83,13 @@ export class FestivalScene extends Phaser.Scene {
       addText(this, cx - PANEL.w / 2 + 64, y, req.label, {
         fontFamily: FONT_FAMILY,
         fontSize: '15px',
-        color: '#e8f5e9',
+        color: UI.font.text,
       });
 
       addText(this, cx + PANEL.w / 2 - 36, y, req.progress, {
         fontFamily: FONT_FAMILY,
         fontSize: '14px',
-        color: req.met ? '#a5d6a7' : '#9ccc9c',
+        color: req.met ? UI.font.greenInk : UI.font.dim,
       }).setOrigin(1, 0);
 
       y += 34;
@@ -101,7 +102,7 @@ export class FestivalScene extends Phaser.Scene {
     addText(this, cx, cy + 40, ending, {
       fontFamily: FONT_FAMILY,
       fontSize: '15px',
-      color: '#dfeedd',
+      color: UI.font.text,
       align: 'center',
       lineSpacing: 8,
     }).setOrigin(0.5, 0);
@@ -110,17 +111,19 @@ export class FestivalScene extends Phaser.Scene {
     const btnW = 180;
     const btnH = 40;
     const btnY = cy + PANEL.h / 2 - 40;
-    const btn = this.add.rectangle(cx, btnY, btnW, btnH, 0x2f5d2a, 0.98);
-    btn.setStrokeStyle(1, 0x59a03f, 0.9);
+    const btn = this.add.rectangle(cx, btnY, btnW, btnH, UI.colors.terracotta, 0.98);
+    btn.setStrokeStyle(1, UI.colors.strokeGold, 0.9);
     btn.setInteractive({ useHandCursor: true });
     btn.on('pointerdown', () => {
       bus.emit('festival:restart', {});
     });
+    btn.on('pointerover', () => btn.setFillStyle(0xc8734d, 1));
+    btn.on('pointerout', () => btn.setFillStyle(UI.colors.terracotta, 0.98));
 
     addText(this, cx, btnY, result.won ? '再办一场（重开）' : '明年再来（重开）', {
       fontFamily: FONT_FAMILY,
       fontSize: '15px',
-      color: '#ffffff',
+      color: UI.font.onDark,
     }).setOrigin(0.5);
   }
 }
