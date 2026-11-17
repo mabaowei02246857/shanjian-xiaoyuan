@@ -64,7 +64,7 @@ const config: Phaser.Types.Core.GameConfig = {
   roundPixels: true,
   width: Math.round(initialSize.w * RENDER_SCALE),
   height: Math.round(initialSize.h * RENDER_SCALE),
-  backgroundColor: '#1f2a21',
+  backgroundColor: '#6f8956',
   scale: {
     mode: Phaser.Scale.NONE,
     autoCenter: Phaser.Scale.NO_CENTER,

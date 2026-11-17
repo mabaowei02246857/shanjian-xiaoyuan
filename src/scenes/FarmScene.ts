@@ -126,6 +126,7 @@ const GRID_W = farm.width * TILE;
 // 农田在世界里的位置由 worldMap 定义（不再随视口居中）—— 世界加宽后
 // 「视口居中」与「世界坐标」已经不是一回事，两者混用会让农田跟着窗口漂移
 const ORIGIN_X = FARM_ORIGIN_X;
+const GAME_BACKGROUND = 0x6f8956;
 
 const YARD_TEXTURE = {
   house: 'sjy-style-house',
@@ -527,7 +528,7 @@ export class FarmScene extends Phaser.Scene {
     // 节气色彩系统：背景与土壤色由当前节气决定（读档开局直接落到该节气色）
     this.colorFrom = time.currentSeasonIndex;
     this.colorTo = time.currentSeasonIndex;
-    this.cameras.main.setBackgroundColor(SEASONS[time.currentSeasonIndex].colors.sky);
+    this.cameras.main.setBackgroundColor(GAME_BACKGROUND);
 
     // 程序化生成角色与作物的纹理（幂等：已存在则直接复用，重复进场景不会重复生成）
     // 角色纹理在 createPlayer 里由 makeFarmerParts 生成（部件化，见那里的注释）
@@ -3110,7 +3111,7 @@ export class FarmScene extends Phaser.Scene {
     this.colorFrom = time.currentSeasonIndex;
     this.colorTo = time.currentSeasonIndex;
     this.colorMix = 1;
-    this.cameras.main.setBackgroundColor(SEASONS[time.currentSeasonIndex].colors.sky);
+    this.cameras.main.setBackgroundColor(GAME_BACKGROUND);
     this.applyTreeTint();
     this.applyWeedTint();
     this.applyGroundTint();
@@ -3886,7 +3887,7 @@ export class FarmScene extends Phaser.Scene {
       ease: 'Sine.easeInOut',
       onUpdate: () => {
         this.colorMix = driver.t;
-        this.cameras.main.setBackgroundColor(this.mixedColors().sky);
+        this.cameras.main.setBackgroundColor(GAME_BACKGROUND);
         this.refreshGroundOverlayMix();
         this.refreshAllPlots();
       },

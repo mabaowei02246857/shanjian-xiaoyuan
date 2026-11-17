@@ -10,29 +10,7 @@ export function makeSoilTexture(scene: Phaser.Scene): string {
   const g = offscreen(scene);
   const size = TILE - 3; // 与地块矩形同尺寸，避免溢出到相邻格子
 
-  // 线性同余伪随机：固定种子 → 每次生成的斑点布局完全相同
-  let seed = 20260920;
-  const rnd = () => {
-    seed = (seed * 1664525 + 1013904223) % 4294967296;
-    return seed / 4294967296;
-  };
-
-  for (let i = 0; i < 14; i += 1) {
-    const x = 2 + rnd() * (size - 4);
-    const y = 2 + rnd() * (size - 4);
-    // 一半深色颗粒、一半浅色颗粒，形成「翻过的土」的颗粒感（方块点）
-    const dark = rnd() > 0.45;
-    g.fillStyle(dark ? 0x000000 : 0xffffff, dark ? 0.1 : 0.06);
-    g.fillRect(x - 1, y - 1, 2, 2);
-  }
-
-  // 四角稍暗：让地块有轻微的体积感，边界更清楚
-  g.fillStyle(0x000000, 0.05);
-  g.fillRect(0, 0, size, 2);
-  g.fillRect(0, size - 2, size, 2);
-  g.fillRect(0, 0, 2, size);
-  g.fillRect(size - 2, 0, 2, size);
-
+  // 纯色地块：避免背景颗粒与大量作物叠加后显得杂乱。
   g.generateTexture(KEY_SOIL, size, size);
   g.destroy();
   return KEY_SOIL;
@@ -47,44 +25,9 @@ export function makeGrassTexture(scene: Phaser.Scene): string {
   const g = offscreen(scene);
   const size = 64;
 
-  // 底色：鲜亮中绿（星露谷草地），比作物绿浅、比土壤冷，一眼是草地
+  // 纯色苔绿草地：不绘制随机草叶、短线和斑点。
   g.fillStyle(0x6f8956);
   g.fillRect(0, 0, size, size);
-
-  // 草叶斑点：暗簇短线 + 亮草尖竖点 + 横向短高光，三层叠出短草簇质感。
-  // 密度刻意压低、透明度放柔：星露谷草地以整块底色为主，点缀稀疏成簇，
-  // 满屏碎点会显得背景杂乱。
-  let seed = 20260921;
-  const rnd = () => {
-    seed = (seed * 1664525 + 1013904223) % 4294967296;
-    return seed / 4294967296;
-  };
-
-  // 暗簇：贴地的深绿短叶，成小丛（稀疏、半透明，不压过底色）
-  for (let i = 0; i < 16; i += 1) {
-    const x = rnd() * size;
-    const y = rnd() * size;
-    g.fillStyle(0x4c6540, 0.62);
-    g.fillRect(x, y, 2, 3 + rnd() * 2);
-    g.fillRect(x + 2, y + 1, 2, 2);
-  }
-
-  // 亮草尖：受光的浅绿竖点，零散拔高（低密度、柔化）
-  for (let i = 0; i < 10; i += 1) {
-    const x = rnd() * size;
-    const y = rnd() * size;
-    g.fillStyle(0x9ab27b, 0.48);
-    g.fillRect(x, y, 1, 3);
-    g.fillRect(x, y - 1, 3, 1);
-  }
-
-  // 横向短高光：像素风地面纹理，打破纯斑点感（少量、淡）
-  for (let i = 0; i < 6; i += 1) {
-    const x = rnd() * size;
-    const y = rnd() * size;
-    g.fillStyle(0x89a26d, 0.32);
-    g.fillRect(x, y, 4, 1);
-  }
 
   g.generateTexture(KEY_GRASS, size, size);
   scene.textures.get(KEY_GRASS).setFilter(Phaser.Textures.FilterMode.NEAREST);
