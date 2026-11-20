@@ -118,6 +118,12 @@ export class FarmSystem {
     private readonly inventory: InventorySystem,
     private readonly cols: number = FARM_COLS,
     private readonly rows: number = FARM_ROWS,
+    /**
+     * 不吃杂物的格子（门前那一格）：坐标与 debris 的 col,row 同一套。
+     * 名单由装配层（context）从门户数据推出来注入 —— farmSystem 被 worldMap 依赖，
+     * 这里再去 import data/portals 就会成环（初始化期 DOORS 变 undefined）。
+     */
+    private readonly debrisSkip: ReadonlyArray<{ x: number; y: number }> = [],
   ) {
     this.reset();
     // 时间推进后：先让水车自动浇水（若已修），再做枯萎检测 ——
@@ -347,12 +353,17 @@ export class FarmSystem {
       return seed / 4294967296;
     };
 
+    // 门口那一格永远不长杂物：杂草/石块是**画在门扇之上**的（分层按行排，
+    // 门前那行比门所在的行靠前），一丛草插在双扇门正中间，推门时看不清门开没开。
+    const doorFronts = new Set(this.debrisSkip.map((c) => `${c.x},${c.y}`));
+
     // 杂物密度（2026-10-27 下调）：原 85% 格子堆满，框内像一个塞满的矩形、
     // 视觉重心全压在农田里；现降到约一半 —— 石头 7%、枯枝 7%、杂草 36%，
     // 仍「荒着、有得清」，但留出空地，与框外点缀衔接而不是被框围住。
     for (let row = 0; row < this.rows - 1; row += 1) {
       for (let col = 0; col < this.cols; col += 1) {
         if (row < 3 && col < 3) continue; // 入口 3×3 保持干净
+        if (doorFronts.has(`${col},${row}`)) continue; // 门前一格保持干净，别糊在门扇上
         const r = rnd();
         if (r < 0.07) this.debris.set(`${col},${row}`, 'rock');
         else if (r < 0.14) this.debris.set(`${col},${row}`, 'branch');

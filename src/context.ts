@@ -2,7 +2,8 @@ import { bus } from './bus';
 import { AnalyticsSystem } from './systems/analyticsSystem';
 import { EconomySystem } from './systems/economySystem';
 import { FacilitySystem } from './systems/facilitySystem';
-import { FarmSystem } from './systems/farmSystem';
+import { FarmSystem, FARM_COLS, FARM_ROWS } from './systems/farmSystem';
+import { DOOR_PORTALS } from './data/portals';
 import { HotbarSystem } from './systems/hotbarSystem';
 import { InventorySystem } from './systems/inventorySystem';
 import { RelationSystem } from './systems/relationSystem';
@@ -67,7 +68,10 @@ const inventory = new InventorySystem(bus);
 const economy = new EconomySystem(bus, inventory);
 const relation = new RelationSystem(bus);
 const hotbar = new HotbarSystem(bus);
-const farm = new FarmSystem(bus, time, inventory);
+/** 门洞那一格 + 门正下方那一格：门扇画在这两格上，杂物不能长上去（不然一丛草糊在门中间，看不出门开没开） */
+const DOOR_FRONT_CELLS = DOOR_PORTALS.filter((p) => p.kind === 'door').flatMap((p) => [p.cell, p.front]);
+
+const farm = new FarmSystem(bus, time, inventory, FARM_COLS, FARM_ROWS, DOOR_FRONT_CELLS);
 const save = new SaveSystem(bus, store);
 
 /**

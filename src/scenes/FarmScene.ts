@@ -281,12 +281,16 @@ const DEPTH_PLAYER = 10;
 /**
  * 门与出口的美术层级。
  *
- * 必须压在屋身/墙（DEPTH_SCENERY）之上、NPC（DEPTH_NPC）与玩家之下 ——
- * 村屋门洞里站着邻居，门帘要在人后面；玩家走进门洞时又要压住门扇。
+ * 必须压在屋身/墙（DEPTH_SCENERY）、土壤纹理与作物/杂物（DEPTH_CROP 2、杂物 3）之上，
+ * NPC（DEPTH_NPC 8）与玩家（10）之下 —— 村屋门洞里站着邻居，门帘要在人后面；
+ * 玩家走进门洞时又要压住门扇。
+ *
+ * 2026-11-20 修正：原来门在 DEPTH_SCENERY+3 = 2，比杂物（3）还低，
+ * 门前那一格的杂草会整丛盖在门扇上（推门时根本看不清门开没开）。
  */
-const DEPTH_DOOR = DEPTH_SCENERY + 3;
-/** 出口门框的层级：比门再低一点，免得盖住站在门槛上的人 */
-const DEPTH_GATE = DEPTH_SCENERY + 2;
+const DEPTH_DOOR = DEPTH_SCENERY + 5; // = 4：压在杂物之上
+/** 出口门框比门再低半层，免得盖住站在门槛上的人；但仍要压在草簇/地砖之上 */
+const DEPTH_GATE = DEPTH_SCENERY + 4.5; // = 3.5
 
 /**
  * 一扇门在场景里的样子。
@@ -5196,20 +5200,22 @@ export class FarmScene extends Phaser.Scene {
     const postH = 34;
     const postW = 7;
     const postX = TILE * 0.95; // 两柱相距约两格（64px），路正好从中间过
-    // up 出口（区顶那条边）相机正好把边界压到画框顶边，枋若贴边会被切片 —— 往里让 22px
-    // down 出口贴着画框底，边界那条暗带会把紧贴边界的枋吞掉 —— 抬到区内 18px 才看得见
-    const beamTop = inward > 0 ? 22 : -18;
-    const postTop = inward > 0 ? beamTop + 9 : beamTop - postH;
+    // 屏幕坐标里「柱子往下长、枋在柱顶」是固定的读法，所以两种朝向只改**枋离界多远**：
+    // up 出口的区顶被相机压在画框顶边，枋贴界会被切片 → 枋在区内 22px；
+    // down 出口贴着画框底，边界那条暗带会吞掉贴界的枋 → 枋再往里退到 52px，柱脚正好落在界内 9px。
+    const beamTop = inward > 0 ? 22 : -52;
+    const postTop = beamTop + 9; // 柱子上端顶着枋
+
     gate.fillStyle(0x4e3826, 1);
     gate.fillRect(-postX - postW / 2, postTop, postW, postH);
     gate.fillRect(postX - postW / 2, postTop, postW, postH);
     gate.fillStyle(0x6a4e35, 1);
     gate.fillRect(-postX - postW / 2, postTop, 2, postH);
     gate.fillRect(postX - postW / 2, postTop, 2, postH);
-    // 柱脚的暗影，柱子才像扎在地上
+    // 柱脚的暗影，柱子才像扎在地上（两种朝向的柱脚都在下端）
     gate.fillStyle(0x2a1c12, 0.35);
-    gate.fillRect(-postX - postW, inward > 0 ? postTop + postH : postTop - 2, postW * 2, 2);
-    gate.fillRect(postX - postW, inward > 0 ? postTop + postH : postTop - 2, postW * 2, 2);
+    gate.fillRect(-postX - postW, postTop + postH - 1, postW * 2, 2);
+    gate.fillRect(postX - postW, postTop + postH - 1, postW * 2, 2);
     // 枋
     gate.fillStyle(0x3f2c1e, 1);
     gate.fillRect(-postX - 12, beamTop, postX * 2 + 24, 9);
@@ -5259,7 +5265,8 @@ export class FarmScene extends Phaser.Scene {
     const plaqueW = Math.round(label.width) + 16;
     // 字是整体放大过的，报出来的 height 比实际字形矮 1~2px —— 留 8px 才不会切字顶
     const plaqueH = Math.round(label.height) + 8;
-    const plaqueTop = inward > 0 ? beamTop + 11 : beamTop - 2 - plaqueH;
+    // 匾一律挂在枋下面（屏幕坐标里往下就是 +y），两种朝向造型才一致
+    const plaqueTop = beamTop + 11;
     gate.fillStyle(0x6b4a2c, 1);
     gate.fillRect(-plaqueW / 2 - 1, plaqueTop - 1, plaqueW + 2, plaqueH + 2); // 匾框
     gate.fillStyle(0x2a1d13, 1);
