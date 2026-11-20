@@ -172,8 +172,26 @@ const YARD_TEXTURE = {
  */
 const MOVE_SPEED = 170;
 
-/** 切换地图黑场总时长（淡入 + 黑场停顿 + 淡入），星露谷式从容节奏 */
-const TRANSITION_MS = 560;
+/**
+ * 换区过场：**纸页擦过**（2026-11-20 重做，整段替换掉原来的黑场淡入淡出）。
+ *
+ * 旧做法是「黑幕盖住 → 落位 → 揭开」：560ms 里有一段画面全什么都没有，
+ * 玩家只能干等，观感像卡顿，也不像这个宣纸色调的院子该有的转场语言。
+ * 新做法把「遮住跳变」交给一张沿横向擦过的纸：
+ *   纸从右侧擦进来盖住旧画面 → 全盖住的那一帧落位 → 纸继续左行露出新画面。
+ * 视线一直被纸带着走、始终有东西可看，同样看不到跳变，总时长还短了近三成。
+ */
+const TRANSITION_MS = 400;
+/** 纸盖住旧画面的时长（约 42%） */
+const WIPE_COVER_MS = Math.round(TRANSITION_MS * 0.42);
+/** 纸走出屏幕、露出新画面的时长 */
+const WIPE_REVEAL_MS = TRANSITION_MS - WIPE_COVER_MS;
+/**
+ * 落位的进度点。纸宽 = 1.4 个画框宽、左缘从 +0.7 画框宽走到 -2.1 画框宽，
+ * 因此 p∈[0.857, 1.143] 之间画框是**完全盖满**的；取 0.93 落在这一段里，
+ * 落位就绝不会被看见（留出容差，免得帧间隔把这一瞬跳过去）。
+ */
+const WIPE_SWAP_P = 0.93;
 
 /** 走多远算「一步」（世界像素）。TILE=32 时约一格一步，脚步声跟着路程响 */
 const STEP_DISTANCE = 30;
@@ -465,12 +483,29 @@ export class FarmScene extends Phaser.Scene {
   }
 
 
-  /** 过渡黑幕：自己控制的一块大黑矩形，盖满屏幕（每帧跟随角色） */
-  private curtain!: Phaser.GameObjects.Rectangle;
-  /** 看门狗：过渡超时强制复位，避免任何情况下卡在全黑 */
-  private curtainWatchdog?: Phaser.Time.TimerEvent;
-  /** 「过渡中但黑幕已透明」持续了多久（毫秒）——状态不一致的兜底计时 */
-  private stuckMs = 0;
+  /**
+   * 换区过场的「纸」：一个 container（里面只有一张 Graphics，见 wipeGfx）。
+   *
+   * 为什么用 container：落位那一刻相机被整体搬到另一个区（setTile → syncCameraRegion），
+   * 纸必须每帧重新钉到**可见画框的中心**；装在 container 里只需改一个坐标，
+   * 纸的几何就自动跟着走（旧黑幕踩过「被相机甩在身后」的坑）。
+   */
+  private wipe!: Phaser.GameObjects.Container;
+  /**
+   * 纸本身：一个 Graphics，每帧 clear + 重画。
+   *
+   * 为什么不用矩形拼：矩形拼出来是「一整块色板」，读起来像 UI 面板；
+   * 这张纸**前后两条边都带斜度、还叠了一道手撕的抖动**（像被手推着走的纸页），
+   * 左缘再加一条墨线当裁口，同一个色块才有「纸」的轮廓。
+   */
+  private wipeGfx!: Phaser.GameObjects.Graphics;
+  /** 过场进度（0 起、1 ≈ 全盖、2 已走出左侧），单独作为 tween 的目标对象 */
+  private wipeState = { p: 0 };
+  /** 纸的尺寸（世界单位，按开演那一刻的相机视野算） */
+  private wipeW = 0;
+  private wipeH = 0;
+  /** 过场的最后期限（毫秒时间戳）：过了还没收尾就强制复位 */
+  private transitionDeadline = 0;
 
   /** 自上次脚步音以来走过的路程（世界像素）。脚步按路程触发，不按帧 */
   private walked = STEP_DISTANCE;
@@ -653,7 +688,7 @@ export class FarmScene extends Phaser.Scene {
     this.createNpcs();
     this.createCursor();
     this.createPlayer();
-    this.createCurtain();
+    this.createWipe();
     this.createNightOverlay();
     this.createWeatherOverlay();
     // 抛竿的临时图形层（力度条、落点预览）：只建一次，每帧 clear 后重画
@@ -818,8 +853,9 @@ export class FarmScene extends Phaser.Scene {
     }
     // 相机每帧跟随角色（不用 Phaser startFollow 的理由见 followPlayer 注释）
     this.followPlayer();
-    // 黑幕跟着角色跑：尺寸虽大，但位置必须每帧对齐，否则传送后相机会把它甩在身后
-    this.curtain.setPosition(this.player.x, this.player.y);
+    // 过场的纸每帧钉在相机中心：落位会把相机整体搬到新区域，
+    // 纸必须跟着屏幕走，否则会被甩出画面（旧黑幕踩过同一个坑）
+    if (this.transitioning) this.followWipe();
     // 黑夜遮罩同步：按当天进度调浓度，入夜自动送回屋内
     this.applyNightShade();
     // 天气遮罩位置跟随角色（浓度由 weather:changed 切换，见 applyWeatherShade）
@@ -845,19 +881,13 @@ export class FarmScene extends Phaser.Scene {
     // 撒下去的网：到点自动起（见 tickNet）
     this.tickNet();
 
-    // 过渡状态兜底：黑幕已经透明却还标着「过渡中」= 状态不一致，1 秒后强制复位。
-    // 这条不依赖定时器、也不挑「是谁把状态弄脏的」—— 只要出现不一致就自愈，
-    // 是「进村黑屏 / 卡住不动」这类事故的最后一道防线。
-    if (this.transitioning && this.curtain.alpha === 0) {
-      this.stuckMs += delta;
-      if (this.stuckMs > 1000) {
-        this.stuckMs = 0;
-        this.transitioning = false;
-        this.curtainWatchdog?.remove();
-        this.curtainWatchdog = undefined;
-      }
-    } else {
-      this.stuckMs = 0;
+    // 过场兜底：不论是谁把状态弄脏（tween 被外部 kill、回调漏掉），
+    // 只要过了期限还标着「过渡中」，就自己收场。
+    // 旧版是盯着「黑幕已经透明」这个间接信号；纸幕没有那个信号（纸一直不透明），
+    // 所以改成**显式期限**：到期即复位，不依赖任何回调。
+    if (this.transitioning && this.time.now > this.transitionDeadline) {
+      this.finishTransition();
+      bus.emit('ui:message', { text: '过渡卡住了，已自动恢复', kind: 'warn' });
     }
 
     if (this.transitioning) return;
@@ -4907,24 +4937,33 @@ export class FarmScene extends Phaser.Scene {
   }
 
   /**
-   * 切换地图（需求 10 的「小小停顿」）：黑幕淡入 → 落位 → 黑幕淡出。
+   * 切换地图：**纸页擦过**（2026-11-20 重做，替换原来的黑场淡入 → 落位 → 淡出）。
    *
-   * **为什么不用相机 fadeOut**：它把「落位与淡入」挂在 fadeOut 的完成事件上，
-   * 那个事件一旦因掉帧、异常或场景状态漏掉，画面就永远停在「淡出完成的全黑」，
-   * 玩家还会因为 transitioning 卡在 true 而一步都动不了（试玩反馈的「进村黑屏」）。
-   * 换成自己 tween 的黑幕之后，整条链路都在自己的控制里；
-   * 再加一层看门狗：超时未完成就强制复位 —— 宁可少一次过渡动画，也不能卡死。
+   * 三步：
+   *   1) 一张宣纸色的纸从右侧擦进来，把旧画面整块盖住（WIPE_COVER_MS）；
+   *   2) 屏幕被盖满的那一帧落位、存档、报地名 —— 玩家看不到任何跳变；
+   *   3) 纸继续往左走，从右往左把新画面露出来（WIPE_REVEAL_MS）。
+   *
+   * 为什么不再「淡到纯黑」：黑的那一段玩家没有任何参照，只能等；
+   * 纸一直在动，视线有东西可跟 —— 同样是遮住跳变，却不读作卡顿。
+   *
+   * **为什么不用相机 fadeOut**（历史教训）：它把落位与淡入挂在 fadeOut 的完成事件上，
+   * 那个事件一旦因掉帧或异常漏掉，画面就停在「淡出完成的全黑」，
+   * transitioning 还会卡在 true，玩家一步都动不了（试玩反馈的「进村黑屏」）。
+   * 现在的链路全在自己手里，并且**只认显式期限**兜底（见 update 与 finishTransition）。
    */
   private useDoor(door: (typeof DOORS)[number]): void {
     if (this.transitioning) {
       // 不静默 —— 「点了没反应」是最难自查的一类反馈，这里直接说清现状与出路
       bus.emit('ui:message', {
-        text: '正在切换地图……若长时间没动静，按 R 强制复位',
+        text: '正在切过去……若长时间没动静，按 R 强制复位',
         kind: 'warn',
       });
       return;
     }
     this.transitioning = true;
+    // 期限比动画多留 500ms：动画正常跑完会先复位，这里只是「万一没人收场」的兜底
+    this.transitionDeadline = this.time.now + TRANSITION_MS + 500;
 
     // 切地图时先收起钓具：鱼线、浮标、以及**尚未触发的咬钩定时器**都不能跟着走
     // ——否则它会在新地图上（甚至下一局里）响一声，看起来像灵异事件
@@ -4936,63 +4975,51 @@ export class FarmScene extends Phaser.Scene {
       kind: this.isInsideRoom(door.to.x, door.to.y) ? 'enter' : 'leave',
     });
 
-    // 星露谷式黑场节奏：淡入纯黑 → 黑场短暂停顿（落位藏在黑里）→ 再淡入。
-    // 比原来的「对半直切」更从容，也不会让玩家看到画面瞬间跳走。
-    const FADE_MS = Math.round(TRANSITION_MS * 0.4);
-    const HOLD_MS = TRANSITION_MS - FADE_MS * 2;
-    const finish = () => {
-      this.transitioning = false;
-      this.curtainWatchdog?.remove();
-      this.curtainWatchdog = undefined;
-    };
-
+    this.startWipe();
     this.tweens.add({
-      targets: this.curtain,
-      alpha: 1,
-      duration: FADE_MS,
+      targets: this.wipeState,
+      p: WIPE_SWAP_P,
+      duration: WIPE_COVER_MS,
       ease: 'Sine.In',
       onComplete: () => {
-        // 全黑之后才落位：这样玩家看不到「画面瞬间跳到别处」
+        // 纸已经盖满屏幕：现在落位，玩家看到的是纸，不是跳变
         this.setTile(door.to.x, door.to.y, door.face);
         // 落位提示是「到哪了」这类看完即忘的信息，只停留 1.4 秒，
         // 不像操作反馈要留够读的时间（界面精简诉求）
         bus.emit('ui:message', { text: door.msg, kind: 'info', ttlMs: 1400 });
         saveNow();
-        // 黑场稍作停顿再揭开，模拟星露谷的过场呼吸感
-        this.time.delayedCall(HOLD_MS, () => {
-          this.tweens.add({
-            targets: this.curtain,
-            alpha: 0,
-            duration: FADE_MS,
-            ease: 'Sine.Out',
-            onComplete: finish,
-          });
+        // 落位的同一帧把纸重新钉到新相机中心，否则会在新区域里露出错位的一帧
+        this.followWipe();
+        this.spawnArrivalGlow();
+        // 纸继续左行，把新画面从右往左露出来
+        this.tweens.add({
+          targets: this.wipeState,
+          p: 2,
+          duration: WIPE_REVEAL_MS,
+          ease: 'Sine.Out',
+          onComplete: () => this.finishTransition(),
         });
       },
     });
+  }
 
-    // 看门狗：正常情况 380ms 就结束了，1.6s 还没好说明有东西卡住 —— 强制收尾
-    this.curtainWatchdog = this.time.delayedCall(1600, () => {
-      if (!this.transitioning) return;
-      this.curtain.setAlpha(0);
-      finish();
-      bus.emit('ui:message', { text: '过渡卡住了，已自动恢复', kind: 'warn' });
-    });
+  /** 收尾：状态、纸、tween 一次性归位（正常完成与兜底复位共用） */
+  private finishTransition(): void {
+    this.transitioning = false;
+    this.tweens.killTweensOf(this.wipeState);
+    this.wipeState.p = 0;
+    this.wipe.setVisible(false);
   }
 
   /**
    * 强制复位过渡（按 R 触发，也可以在别处调用）。
    *
-   * 存在的意义：任何防御都可能被绕开，而玩家卡在全黑里既看不见线索、
+   * 存在的意义：任何防御都可能被绕开，而玩家卡在过场里既看不见线索、
    * 也不该被迫刷新页面 —— 给一个「按一下就好」的出口，比追求零故障更实在。
    */
   forceRecoverTransition(): void {
     const wasStuck = this.transitioning;
-    this.transitioning = false;
-    this.curtain.setAlpha(0);
-    this.curtainWatchdog?.remove();
-    this.curtainWatchdog = undefined;
-    this.stuckMs = 0;
+    this.finishTransition();
     bus.emit('ui:message', {
       text: wasStuck ? '已强制复位过渡（若画面仍异常，按 F5 刷新）' : '当前没有卡住的过渡',
       kind: wasStuck ? 'warn' : 'info',
@@ -5101,17 +5128,16 @@ export class FarmScene extends Phaser.Scene {
 
   /**
    * 仅测试用：走一次真实过渡，然后立刻打断 tween（模拟回调丢失），
-   * 用来验证看门狗真的能把黑屏救回来 —— 防御机制本身也要被验证过。
+   * 用来验证兜底真的能救回来 —— 防御机制本身也要被验证过。
+   *
+   * 注意：纸幕版的兜底是「显式期限」（transitionDeadline），
+   * 所以 killAll 之后画面会停在半张纸上，约 900ms 后由 update 自愈收场。
    */
   debugBreakTransition(): void {
     this.useDoor(DOORS[0]);
     this.tweens.killAll();
   }
 
-  /**
-   * 过渡黑幕。尺寸刻意做得远大于视口、并且每帧跟着角色跑 ——
-   * 这样无论相机怎么滚动、坐标怎么换算，屏幕一定被盖满（不必推敲 zoom 的偏移）。
-   */
   /**
    * 星露谷式树冠遮挡：玩家绕到树背后（脚底落在树冠竖直带内、水平贴近树干）时，
    * 把树叶降到 0.45 透明度让人从叶隙露出；走回树前恢复全实。
@@ -5139,18 +5165,170 @@ export class FarmScene extends Phaser.Scene {
     }
   }
 
-  private createCurtain(): void {
-    // 取一个一定盖得住任何窗口的尺寸（视口上限按 4096 设计像素估），
-    // 每帧由 syncCurtain 把它挪到相机中心 —— 硬编码小尺寸在宽屏上会露边
-    this.curtain = this.add
-      .rectangle(0, 0, 4096, 4096, 0x000000, 0)
-      .setDepth(9999);
+  /**
+   * 换区过场的「纸」容器。
+   *
+   * 里面每一块矩形都在**每次开演时**按当时的相机视野重建（见 startWipe），
+   * 所以这里只建一个空 container：尺寸随窗口/缩放变化，写死尺寸迟早会在宽屏上露边
+   * （旧黑幕用 4096 的定值就是这个思路，但它同时把「整块盖满」当成了唯一手段）。
+   */
+  private createWipe(): void {
+    this.wipe = this.add.container(0, 0).setDepth(9999).setVisible(false);
+    this.wipeGfx = this.add.graphics();
+    this.wipe.add(this.wipeGfx);
+  }
+
+  /**
+   * 开演：按**可见画框**造一张纸，把进度归零。
+   *
+   * 为什么用画框而不是整个相机视野：画布是铺满窗口的，但左右两侧的分栏
+   * 本身就压在画布上（canvas 比能看到的地方宽得多）。纸若按相机视野做，
+   * 有近一半行程走在DOM 面板底下 —— 玩家看到的就是「纸擦进来、停一会儿、再走」，
+   * 中间那段停着的时间正是因为纸在看不见的地方走。按画框做之后，
+   * 每一段位移都发生在玩家真正能看见的那块窗口里。
+   *
+   * 纸的几何（世界单位，w = 画框宽）：
+   *   左缘 `L(p) = 0.7w − 1.4w·p`
+   *     p=0 → 左缘在 +0.7w（整块在画框右侧外面）
+   *     p=1 → 左缘在 −0.7w（主块恰好盖满画框）
+   *     p=2 → 左缘在 −2.1w（整块走出左侧）
+   */
+  private startWipe(): void {
+    const frame = this.wipeFrame();
+    const view = this.cameras.main.worldView;
+    const fw = frame ? frame.w : view.width || viewportWidth();
+    const fh = frame ? frame.h : view.height || viewportHeight();
+    this.wipeW = Math.max(240, Math.round(fw));
+    this.wipeH = Math.max(200, Math.round(fh * 1.25));
+    this.wipeState.p = 0;
+    this.wipe.setVisible(true);
+    this.followWipe();
+  }
+
+  /**
+   * 可见画框（DOM 的 `.hs-center-frame`）在世界坐标里的中心与尺寸。
+   *
+   * 换算靠相机当前 worldView：一个 CSS 像素等于 `worldView.width / 窗口宽` 个世界单位，
+   * 所以只读一次 getBoundingClientRect 就能落到世界坐标，不必再推 zoom 的偏移。
+   */
+  private wipeFrame(): { x: number; y: number; w: number; h: number } | null {
+    if (typeof document === 'undefined' || window.innerWidth <= 0 || window.innerHeight <= 0) return null;
+    const el = document.querySelector<HTMLElement>('.hs-center-frame');
+    if (!el) return null;
+    const rect = el.getBoundingClientRect();
+    if (rect.width <= 0 || rect.height <= 0) return null;
+    const view = this.cameras.main.worldView;
+    const kx = view.width / window.innerWidth;
+    const ky = view.height / window.innerHeight;
+    return {
+      x: view.x + (rect.left + rect.width / 2) * kx,
+      y: view.y + (rect.top + rect.height / 2) * ky,
+      w: rect.width * kx,
+      h: rect.height * ky,
+    };
+  }
+
+  /**
+   * 画纸：主块 + 右缘羽化 + 左缘墨线，全部在一张 Graphics 里逐帧重画。
+   *
+   * 坐标都是**相对 container 中心**的局部坐标，容器每帧钉在相机中心（见 followWipe）。
+   * 两条边都带斜度（顶边比底边偏右 `slant`）：整块色板一旦是直边，
+   * 就退回「UI 面板滑过」的观感；有一点倾斜才像一张被推着走的纸。
+   */
+  private layoutWipe(): void {
+    const g = this.wipeGfx;
+    g.clear();
+    const w = this.wipeW;
+    const h = this.wipeH;
+    const p = this.wipeState.p;
+    // 左缘（推进侧）：p=0 在画框右外，p=1 恰好盖满，p=2 完全出左
+    const left = (0.7 - 1.4 * p) * w;
+    const right = left + w * 1.4;
+    const top = -h / 2;
+    const bottom = h / 2;
+    // 整张纸都在画框外时不必画（这一段是纯开销）
+    if (right < -w / 2 - 40 || left > w / 2 + 40) return;
+
+    const slant = w * 0.1;
+    const amp = w * 0.014;
+    const paper = 0xe9dfc7; // 与 UI 的 --hs-paper 同一支纸色
+    const ink = 0xbfa87a;
+
+    // 手撕的纸边：上端偏右、下端偏左的斜度之上，再叠一道确定性抖动。
+    // 直边不管涂什么颜色都像 UI 面板；边缘有一点不规则，才读作「一张纸」。
+    const wob = [0, 1.2, -0.6, 0.9, -1.1, 0.4, -0.8, 0.7, -0.3, 0];
+    const edge = (baseX: number): { x: number; y: number }[] =>
+      wob.map((k, i) => {
+        const t = i / (wob.length - 1);
+        return { x: baseX + slant * (1 - t) + k * amp, y: top + (bottom - top) * t };
+      });
+
+    const head = edge(left);
+    const tail = edge(right).reverse();
+
+    // 主块：推进侧沿用撕边，拖尾侧对称
+    g.fillStyle(paper, 1);
+    g.fillPoints([...head, ...tail], true);
+
+    // 拖尾侧不加羽化带：纸的边本来就是利的，双面羽化反而读作「雾」。
+    // 叠色带会留下一条条抗锯齿竖缝（实测），所以这里只用一条很淡的投影线，
+    // 让纸边在画面上有「离地一点点」的分量。
+    const tailLine = edge(right);
+    g.lineStyle(4, 0x3a2e1c, 0.14);
+    for (let i = 1; i < tailLine.length; i += 1) {
+      g.lineBetween(tailLine[i - 1].x, tailLine[i - 1].y, tailLine[i].x, tailLine[i].y);
+    }
+
+    // 裁口：沿撕边走一条实墨线 + 一条淡线，像纸叠起来的边
+    g.lineStyle(3, ink, 0.5);
+    for (let i = 1; i < head.length; i += 1) {
+      g.lineBetween(head[i - 1].x, head[i - 1].y, head[i].x, head[i].y);
+    }
+    g.lineStyle(1, ink, 0.22);
+    const head2 = edge(left + 7);
+    for (let i = 1; i < head2.length; i += 1) {
+      g.lineBetween(head2[i - 1].x, head2[i - 1].y, head2[i].x, head2[i].y);
+    }
+  }
+
+  /**
+   * 把纸钉到相机中心。
+   *
+   * 每帧都要做：落位会让相机整体跳到新区域（setTile → syncCameraRegion），
+   * 纸若只算一次世界坐标，下一帧就会被甩到屏幕外。
+   */
+  private followWipe(): void {
+    const cam = this.cameras.main;
+    const frame = this.wipeFrame();
+    if (frame) this.wipe.setPosition(frame.x, frame.y);
+    else this.wipe.setPosition(cam.midPoint.x, cam.midPoint.y);
+    this.layoutWipe();
+  }
+
+  /**
+   * 落地的光：一圈极淡的米白从脚下散开（260ms 内消失）。
+   *
+   * 存在的意义是把注意力从「纸扫过」接到「人站在新地方」：
+   * 只有纸幕的话，玩家看完纸会有一瞬间找不到自己；这圈光等于指路。
+   */
+  private spawnArrivalGlow(): void {
+    const glow = this.add
+      .circle(this.player.x, this.player.y, 12, 0xfff6df, 0.55)
+      .setDepth(DEPTH_PLAYER - 1);
+    this.tweens.add({
+      targets: glow,
+      scale: 3.4,
+      alpha: 0,
+      duration: 260,
+      ease: 'Sine.Out',
+      onComplete: () => glow.destroy(),
+    });
   }
 
   /**
    * 黑夜遮罩（2026-10-09）：随当天进度从黄昏渐入到入夜，
    * 到夜里自动把角色送回屋内，强制休息，让伐木与再生达成平衡。
-   * 盖在场景之上、UI 之下（depth 5000 < curtain 9999），跟随相机。
+   * 盖在场景之上、UI 之下（depth 5000 < 过场纸幕 9999），跟随相机。
    */
   private createNightOverlay(): void {
     this.nightOverlay = this.add
