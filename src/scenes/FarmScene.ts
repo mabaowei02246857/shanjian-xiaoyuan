@@ -132,6 +132,7 @@ import { BODY_ART_LIST } from './art/charArt';
 import { DEBRIS_ART_LIST } from './art/debrisArt';
 import {
   NPC_ART,
+  PORTRAIT_ART_LIST,
   PROP_ART_LIST,
   PROP_BAMBOO,
   PROP_BRIDGE,
@@ -677,6 +678,8 @@ export class FarmScene extends Phaser.Scene {
     // 中式器物插画（酱缸 / 晒匾 / 晒秋架 / 竹丛 / 水车 / 灯笼 / 集市布棚）：
     // 同样是「生成图 → 去白底 → 按目标像素缩图 → 内联」，替换原先的纯色方块
     for (const art of PROP_ART_LIST) this.load.image(art.key, art.url);
+    // 邻居对话头像（224×224 半身插画）：对话框里那块 104px 方框用，不再是方块小人放大
+    for (const art of PORTRAIT_ART_LIST) this.load.image(art.key, art.url);
   }
 
   create(): void {
@@ -693,6 +696,12 @@ export class FarmScene extends Phaser.Scene {
     }
     // 器物插画同理：32px 不到的缸、26px 的灯笼，NEAREST 放大后描边全是台阶
     for (const art of PROP_ART_LIST) {
+      if (this.textures.exists(art.key)) {
+        this.textures.get(art.key).setFilter(Phaser.Textures.FilterMode.LINEAR);
+      }
+    }
+    // 头像是画出来的半身像（224 缩到 94 显示），NEAREST 会把脸放大成马赛克
+    for (const art of PORTRAIT_ART_LIST) {
       if (this.textures.exists(art.key)) {
         this.textures.get(art.key).setFilter(Phaser.Textures.FilterMode.LINEAR);
       }

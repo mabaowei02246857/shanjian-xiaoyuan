@@ -19,6 +19,9 @@ import npcChenUrl from '../../assets/props/npc-chen.png?inline';
 import npcManUrl from '../../assets/props/npc-man.png?inline';
 import npcYunUrl from '../../assets/props/npc-yun.png?inline';
 import pigPropUrl from '../../assets/props/pig.png?inline';
+import portraitChenUrl from '../../assets/props/portrait-chen.png?inline';
+import portraitManUrl from '../../assets/props/portrait-man.png?inline';
+import portraitYunUrl from '../../assets/props/portrait-yun.png?inline';
 import rackUrl from '../../assets/props/rack.png?inline';
 import stallUrl from '../../assets/props/stall.png?inline';
 import trayUrl from '../../assets/props/tray.png?inline';
@@ -74,6 +77,23 @@ export const NPC_ART: Record<string, PropArtAsset> = {
 
 /** 缺图（单文件版 / 加载失败）时回退 makeNpcTextures 的方块小人 */
 export const NPC_ART_LIST: PropArtAsset[] = Object.values(NPC_ART);
+
+/**
+ * 邻居对话头像（2026-11-20）。
+ *
+ * 对话框右侧那块 104px 方框，原来裁的是 makeNpcTextures 的 32×44 方块小人
+ * 上半身 —— 放到 4 倍大之后，一格颜色就是一台阶，和地图上已经换成插画的
+ * 邻居同屏两套画风。这里按同一套键（N01/N02/N03）给每人一张 224×224 的
+ * 半身插画：正面、头肩入画、平涂米黄暖底，与 propArt 的邻居全身图同色系
+ * （陈伯灰毡帽土褐褂 / 阿云青灰布巾藕粉靛蓝 / 小满麦穗草帽橙黄短衫）。
+ */
+export const PORTRAIT_ART: Record<string, PropArtAsset> = {
+  N01: { key: 'sjy-portrait-N01', url: portraitChenUrl },
+  N02: { key: 'sjy-portrait-N02', url: portraitYunUrl },
+  N03: { key: 'sjy-portrait-N03', url: portraitManUrl },
+};
+
+export const PORTRAIT_ART_LIST: PropArtAsset[] = Object.values(PORTRAIT_ART);
 
 /**
  * 院子里三只家畜的插画（2026-11-20）。

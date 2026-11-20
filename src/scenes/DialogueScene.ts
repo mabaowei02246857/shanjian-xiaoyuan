@@ -6,7 +6,7 @@ import { buyBait, buybackFromNpc, flags, relation, repairWaterwheel, time } from
 import { lineOf } from '../data/lines';
 import { BAIT_BUY_QTY, NPC_SERVICES, BUYBACK_MULTIPLIER, todayBuybackCrop } from '../data/services';
 import { requireNpc } from '../data/npcs';
-import { makeNpcTextures } from './art';
+import { makeNpcTextures, PORTRAIT_ART } from './art';
 import { addText, applyModalScale } from './renderScale';
 import { UI } from './ui/theme';
 
@@ -116,7 +116,14 @@ export class DialogueScene extends Phaser.Scene {
     });
   }
 
-  /** 右侧方形木框头像：裁切 NPC 上半身（头+肩），名字落在头像左上的小木牌卷轴 */
+  /**
+   * 右侧方形木框头像。
+   *
+   * 2026-11-20：优先用 `PORTRAIT_ART` 的半身插画（224×224，FarmScene preload 进纹理表）。
+   * 原先是裁 `sjy-npc-*` 那个 32×44 方块小人的上半身再放大 —— 一格颜色一台阶，
+   * 地图上的邻居已经是插画，对话框里却还是一张像素脸，两套画风对不上。
+   * 插画缺失（单文件版异常 / 加载失败）时才回落到旧的裁图逻辑。
+   */
   private createAvatar(): void {
     const ax = PANEL.x + AVATAR.dx;
     const ay = PANEL.y + AVATAR.dy;
@@ -128,6 +135,13 @@ export class DialogueScene extends Phaser.Scene {
       .rectangle(ax + 5, ay + 5, s - 10, s - 10, UI.colors.panelSoft, 1)
       .setOrigin(0, 0)
       .setStrokeStyle(1, COLOR_STROKE, 0.8);
+
+    const portraitKey = PORTRAIT_ART[this.npcId]?.key;
+    if (portraitKey && this.textures.exists(portraitKey)) {
+      // 方形图直接铺满内圈（94×94），不做裁切：插画本来就按 1:1 画的头肩构图
+      this.add.image(ax + 5, ay + 5, portraitKey).setOrigin(0, 0).setDisplaySize(s - 10, s - 10);
+      return;
+    }
 
     const key = `sjy-npc-${this.npcId}`;
     if (this.textures.exists(key)) {
