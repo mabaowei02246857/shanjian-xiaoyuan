@@ -73,6 +73,16 @@ import {
   regionTop,
 } from '../data/worldMap';
 import type { RegionId } from '../data/worldMap';
+import {
+  DOOR_AUTO_CLOSE_MS,
+  DOOR_PORTALS,
+  DOOR_PRESS_SETTLE_MS,
+  EXIT_PORTALS,
+  doorGrip,
+  exitPressure,
+  type DoorPortalSpec,
+  type ExitPortalSpec,
+} from '../data/portals';
 import type { SeasonColors } from '../data/seasons';
 import { SEASONS } from '../data/seasons';
 import type { WeatherType } from '../data/weather';
@@ -173,6 +183,18 @@ const YARD_TEXTURE = {
 const MOVE_SPEED = 170;
 
 /**
+ * 自家农舍的横向中心（世界像素）。
+ *
+ * 为什么是「农田中心 + 16」而不是正好居中：屋身贴图里的门洞并不在贴图的
+ * 正中，它偏左约 10px（贴图是 70 宽的像素屋，门画在中偏左的位置）。而门洞格
+ * 定在 15 列（中心 496），两者差将近半格 —— 2026-11-20 用探针实测过：
+ * 门垫画在 (16,2) 时，它落在房子右墙根外侧 48px、还压在屋身里，
+ * 玩家其实看不见自己跨过的是什么。把屋子右移 16px 之后，门洞中心
+ * （496）正好落在 15 列的中心，门框/门扇就有地方立了。
+ */
+const HOME_CX = ORIGIN_X + GRID_W / 2 + 16;
+
+/**
  * 换区过场：**纸页擦过**（2026-11-20 重做，整段替换掉原来的黑场淡入淡出）。
  *
  * 旧做法是「黑幕盖住 → 落位 → 揭开」：560ms 里有一段画面全什么都没有，
@@ -255,6 +277,34 @@ const DEPTH_NPC = 8;
 const TREE_SCALE = 1.18;
 
 const DEPTH_PLAYER = 10;
+
+/**
+ * 门与出口的美术层级。
+ *
+ * 必须压在屋身/墙（DEPTH_SCENERY）之上、NPC（DEPTH_NPC）与玩家之下 ——
+ * 村屋门洞里站着邻居，门帘要在人后面；玩家走进门洞时又要压住门扇。
+ */
+const DEPTH_DOOR = DEPTH_SCENERY + 3;
+/** 出口门框的层级：比门再低一点，免得盖住站在门槛上的人 */
+const DEPTH_GATE = DEPTH_SCENERY + 2;
+
+/**
+ * 一扇门在场景里的样子。
+ *
+ * 门扇/门帘装在 container 里是为了「绕门轴开」：Graphics 只能绕自己的
+ * (0,0) 缩放，绕不到门轴；把每一扇画在 0..宽 的局部坐标、container 摆在
+ * 门轴位置，缩 scaleX 就是门轴不动、扇面向门轴收 —— 两扇各往两边开。
+ */
+interface DoorView {
+  spec: DoorPortalSpec;
+  /** 左右两扇（自家屋是木板门、村屋是布帘），顺序固定 [左, 右] */
+  leaves: Phaser.GameObjects.Container[];
+  /** 门前那一小片天光（只有「从屋里往外看」的门才有） */
+  light: Phaser.GameObjects.Graphics;
+  open: boolean;
+  /** 开门的时刻：开之后要留一小段让人看见它开，再允许穿过去 */
+  openedAt: number;
+}
 
 /**
  * 树木随节气变化的染色值（tint 是乘法，所以白色 = 原色）。
@@ -510,6 +560,18 @@ export class FarmScene extends Phaser.Scene {
   /** 自上次脚步音以来走过的路程（世界像素）。脚步按路程触发，不按帧 */
   private walked = STEP_DISTANCE;
 
+  // ---- 门户（门 / 区域出口，2026-11-20） ----
+  /** 八扇门的视图与开合状态（几何见 data/portals.ts） */
+  private doorViews: DoorView[] = [];
+  /**
+   * 门户是否「已武装」—— 松手之后才重新为 true。
+   *
+   * 换区落位之后玩家往往还按着方向键；若不禁一次，人会在落地那一帧
+   * 立刻又被同一扇门/同一个出口吞走。用「必须先松键」比用冷却时间稳：
+   * 冷却时间总会和手速、帧率打架。
+   */
+  private inputSettled = true;
+
   // ---- 钓鱼（两段式：抛准 → 收线张力） ----
   /** 状态机：闲置 / 蓄力中 / 等咬钩 / 张力小游戏 */
   private fishing: 'idle' | 'charging' | 'waiting' | 'tension' = 'idle';
@@ -678,6 +740,8 @@ export class FarmScene extends Phaser.Scene {
     this.createVillage();
     this.createRiver();
     this.createNeighborRooms();
+    // 门与出口的门框门扇：必须在各区地面/墙体都画完之后，才压得上屋身与墙
+    this.createPortalArt();
     // 相机已按区封死、不外探（见 syncCameraRegion），不再需要边界遮罩；
     // 旧遮罩会反向盖住相邻区地板/庭院并在本区顶部留绿带。
     this.createEastAreas();
@@ -912,13 +976,26 @@ export class FarmScene extends Phaser.Scene {
     const up = this.cursors.up.isDown || this.keyW.isDown;
     const down = this.cursors.down.isDown || this.keyS.isDown;
 
-    // 沿路走到通道格（门垫 / 踏石 / 渡口）即自动切换场景（2026-11-02 起取代右键点门、F 键）。
-    // 落点与对面通道格不重合（worldMap.test.ts 守着），落位后不会立刻回弹。
-    const hereDoor = DOORS.find((d) => d.at.x === this.tx && d.at.y === this.ty);
-    if (hereDoor) {
-      this.useDoor(hereDoor);
-      return;
-    }
+    // 每帧重算门的开合状态：开着的门没人用就会自己关上（见 tickDoors）
+    this.tickDoors();
+
+    // 松手这一帧重新「武装」门户。换区之后必须先松键才会再触发 ——
+    // 否则按住方向键落地，人会被自己的按键立刻送回上一层（落点与门槛重合
+    // 引发的二次传送，是这个项目踩过的老坑）。用按键状态而不是计时器，
+    // 是因为计时器总会和玩家的手速对不上。
+    if (!left && !right && !up && !down) this.inputSettled = true;
+
+    /**
+     * 门户判定（2026-11-20 重做）：**站上某一格不再传送**。
+     *
+     * 旧规则是 `DOORS.find(d => d.at === 当前格)` 命中就切图 —— 玩家看不见
+     * 自己跨过的是什么，路过也会被弹走，读作「踩到地垫就被传」。现在分成两种
+     * 明确动作（几何见 data/portals.ts）：
+     *   - 门：站在门前那格朝门里推 → 先开门（双扇/门帘有滑动），门开着还按着
+     *     → 跨进门槛才切图；
+     *   - 区域出口：顶到本区边界、还朝外推 → 才切图。
+     */
+    if (this.stepPortal(up, down)) return;
 
     const vx = (right ? 1 : 0) - (left ? 1 : 0);
     const vy = (down ? 1 : 0) - (up ? 1 : 0);
@@ -1072,6 +1149,9 @@ export class FarmScene extends Phaser.Scene {
     for (const gx of [this.gridOf(px - halfW), this.gridOf(px + halfW)]) {
       for (const gy of [this.gridOf(top), this.gridOf(bottom)]) {
         if (!this.walkable(gx, gy)) return false;
+        // 关着的门就是一块挡住门洞的木板：门洞格在 isWalkableTile 里恒为可走
+        // （要从屋身/墙的阻挡里挖出来），真正的「开着才进得去」在这里判
+        if (this.doorBlocksCell(gx, gy)) return false;
         // 「一屏一区」的区域边界：相邻区域的可走区首尾相接，光靠 walkable
         // 会让角色在河边顶行直接跨进村子（第 59 行也「可走」）—— 于是
         // 人穿进了隔壁区、相机却还锁在本区，角色在屏幕上越走越远、脱离画面。
@@ -1176,12 +1256,11 @@ export class FarmScene extends Phaser.Scene {
       rowIdx += 1;
     }
 
-    // 门口：北墙在格 (16,0) 处开缺口，铺一块亮色门槛（与 DOOR_ROOM 对应）
+    // 门口：北墙在门洞格（DOOR_ROOM）处开缺口 —— 门框与门扇由 createPortalArt
+    // 画在上面，这里只负责把墙挖开，别在墙上留一块「亮黄贴纸」似的门槛
     const doorX = DOOR_ROOM.x * TILE;
     g.fillStyle(0x8a6a45);
     g.fillRect(doorX, top, TILE, TILE);
-    g.fillStyle(0xc9a54a, 0.9);
-    g.fillRect(doorX + 4, top + 4, TILE - 8, TILE - 8);
 
     // 家什：床（西侧）、桌（门右）、书架（北墙）、木箱与水缸（南侧）、地毯（中央）。
     // 房间占满一屏之后，只摆两件会显得空 —— 玩家在屋里能看到四面墙，
@@ -1275,16 +1354,6 @@ export class FarmScene extends Phaser.Scene {
     };
     plant(roomRight - 140, bottom - 40);
     plant(1310, top + 40);
-
-    addText(this, doorX + TILE / 2, top + TILE + 6, '出门 → 院子', {
-      fontFamily: FONT_FAMILY,
-      fontSize: '12px',
-      color: '#3d2f18',
-    })
-      .setOrigin(0.5, 0)
-      .setDepth(DEPTH_SCENERY + 1);
-
-    this.makeDoorHotspot(DOOR_ROOM.x, DOOR_ROOM.y);
   }
 
   /**
@@ -1364,12 +1433,10 @@ export class FarmScene extends Phaser.Scene {
       g.lineBetween(roomLeft, y, roomRight, y);
     }
 
-    // 门槛（北墙门格，与 DOORS 室内门格对应）
+    // 门槛（北墙门洞格，与 DOORS 室内门格对应）：只把墙挖开，门由门户层画
     const doorPx = doorX * TILE;
     g.fillStyle(p.floor);
     g.fillRect(doorPx, top, TILE, TILE);
-    g.fillStyle(0xc9a54a, 0.9);
-    g.fillRect(doorPx + 4, top + 4, TILE - 8, TILE - 8);
 
     // 床（西侧）
     const bedX = TILE * 2;
@@ -1405,16 +1472,6 @@ export class FarmScene extends Phaser.Scene {
     g.fillCircle(roomRight - 131, bottom - 46, 9);
     g.fillCircle(roomRight - 138, bottom - 42, 6);
     g.fillCircle(roomRight - 124, bottom - 42, 6);
-
-    addText(this, doorPx + TILE / 2, top + TILE + 6, '出门 → 村里', {
-      fontFamily: FONT_FAMILY,
-      fontSize: '12px',
-      color: '#3d2f18',
-    })
-      .setOrigin(0.5, 0)
-      .setDepth(DEPTH_SCENERY + 1);
-
-    this.makeDoorHotspot(doorX, regionFirstRow(regionId));
   }
 
   /**
@@ -1427,24 +1484,13 @@ export class FarmScene extends Phaser.Scene {
   private createYardFixtures(): void {
     const g = this.add.graphics().setDepth(DEPTH_SCENERY);
 
-    // 门垫：自家屋门前（DOOR_YARD 那一格），暖棕木垫 + 浅石边，避免亮黄贴纸感
-    const padX = DOOR_YARD.x * TILE;
-    const padY = DOOR_YARD.y * TILE;
-    g.fillStyle(0x8a6a45, 0.9);
-    g.fillRect(padX, padY, TILE, TILE);
-    g.fillStyle(0xb58a5e, 0.9);
-    g.fillRect(padX + 4, padY + 4, TILE - 8, TILE - 8);
-    // 垫面纵向木纹
-    g.fillStyle(0x9a744c, 0.7);
-    g.fillRect(padX + 12, padY + 4, 2, TILE - 8);
-    g.fillRect(padX + 22, padY + 4, 2, TILE - 8);
-    this.makeDoorHotspot(DOOR_YARD.x, DOOR_YARD.y);
-
-    // 村口通道：院子西南角，小路通向院底（与 DOORS 的传送点对应）
-    this.makeSign(4, 17, '村口 · 去村里', 'down');
+    // 门口那一格不再铺木垫（2026-11-20 删）：旧垫子整块压在屋身贴图里、
+    // 玩家根本看不见，走上去就被传走 —— 也就是试玩说的「踩地毯」。
+    // 现在门由 createPortalArt 立成真正的门框 + 双扇，门槛石也画在那里；
+    // 这里只负责门前的石板路与旁边的灌木。
 
     // ---- 屋旁灌木与门前石板（星露谷式生活化点缀，纯装饰无碰撞）----
-    const houseCx = ORIGIN_X + GRID_W / 2;
+    const houseCx = HOME_CX;
     const houseBaseY = GRID_ORIGIN_Y + 22;
 
     // 两丛圆灌木：暗底铺大形、中层叠压、亮顶受光，方块堆出圆簇
@@ -1460,8 +1506,8 @@ export class FarmScene extends Phaser.Scene {
     bush(houseCx - 62, houseBaseY + 6, 1);
     bush(houseCx + 62, houseBaseY + 6, 0.9);
 
-    // 门前石板小径：从门垫往下错位铺三块浅灰石板
-    const stoneY = padY + TILE;
+    // 门前石板小径：从门槛石往下错位铺三块浅灰石板
+    const stoneY = DOOR_YARD.y * TILE + TILE;
     for (let i = 0; i < 3; i += 1) {
       const sy = stoneY + i * TILE;
       const off = i % 2 === 0 ? -6 : 4;
@@ -1553,17 +1599,9 @@ export class FarmScene extends Phaser.Scene {
         .setDepth(DEPTH_SCENERY);
     });
 
-    // 各家门口的门垫（装饰）。贴在门洞正下方 —— 邻居站在门洞里，垫子是他家地界
-    for (const spot of NPC_SPOTS) {
-      g.fillStyle(0xc9a54a, 0.7);
-      g.fillRect((spot.houseX + 0.5) * TILE - 13, VILLAGE_HOUSE_BASE_Y + 2, 26, 14);
-      // 进门触发格在门前走道第 44 行（与 DOORS 的村屋→室内门对应）
-      this.makeDoorHotspot(spot.houseX, 44);
-    }
-
-    // 回院子（向北）与去河边（向南）的通道 —— 位置与 DOORS 里的传送格一致
-    this.makeSign(14, 44, '回院子', 'up');
-    this.makeSign(26, 56, '去河边', 'down');
+    // 各家门口不再铺门垫（2026-11-20 删）：那几块亮黄贴片既是「踩上就传」的
+    // 提示，又和邻居脚底打架。现在门口是门框 + 门帘（createPortalArt），
+    // 两处出口也改成了立在边界上的门框，这里只留村道与横街。
   }
 
   /**
@@ -1652,8 +1690,7 @@ export class FarmScene extends Phaser.Scene {
       }
     }
 
-    // 回村通道：小路通向河顶（与 DOORS 的传送格一致）
-    this.makeSign(4, 64, '回村里', 'up');
+    // 回村的门框立在河岸北口（由 createPortalArt 统一画）—— 这里不再铺路牌
 
     // 水车：修好后立在水面上缓缓转动 —— 花出去的 500 文的实物
     if (flags.waterwheel) this.placeWaterwheel();
@@ -1838,8 +1875,8 @@ export class FarmScene extends Phaser.Scene {
     // 拿着镰刀走过去，看见蘑菇直接点。立一块「林间 · 拾取」的牌子反而把
     // 「这是一片可以进去捡东西的林子」说成了「这里有个需要操作的设施」，
     // 而且牌子上的标语本身也是界面噪声。产出物就摆在林子里，看见了点即可。
-    // （⚠️ 若日后还要在这里加路牌：下标不能贴着区域第一行 —— makeSign 会把
-    //  文字挂在牌子上方 54 px 处，贴边放会越过区域边界画到上一屏去。）
+    // （⚠️ 若日后还要在区域边界附近加地名：门框与文字由 createExitGate 统一画，
+    //  文字默认挂在门框内侧，别自己再贴边放 —— 越过区域边界会画到上一屏去。）
     // 5 个可采点（3 处菌丛 + 2 棵可砍的树）由 facilities 的 spots 标出，
     // 画在上面的这些只是背景林。
 
@@ -3191,19 +3228,21 @@ export class FarmScene extends Phaser.Scene {
       .setScale(hasStyleAssets ? 2 : 1.5)
       .setDepth(DEPTH_SCENERY);
     this.occluders.push({ img: this.sceneryTree, hidden: false });
-    // 我的家：农田正上方居中（用户要求），略缩小以嵌进标题与农田之间的横带。
+    // 我的家：农田正上方（用户要求），略缩小以嵌进标题与农田之间的横带。
     // 锚点跟着**农田**而不是视口 —— 世界加宽后视口中心与农田中心不再重合，
-    // 用视口中心的话房子会飘到农田左边去，门垫也就对不上了
+    // 用视口中心的话房子会飘到农田左边去，门垫也就对不上了。
+    // 2026-11-20：整体右移 16px（见 HOME_CX），让贴图里的门洞正对 15 列 ——
+    // 原来门洞偏在 480，而门洞格在 496，门框根本没地方立。
     // 房子的贴地投影：房屋底板压在草地上，不垫投影会像被贴上去的
     if (hasStyleAssets) {
       this.add
-        .ellipse(ORIGIN_X + GRID_W / 2, GRID_ORIGIN_Y + 34, 96, 18, 0x20301a, 0.16)
+        .ellipse(HOME_CX, GRID_ORIGIN_Y + 34, 96, 18, 0x20301a, 0.16)
         .setDepth(DEPTH_SCENERY - 0.3);
     }
     const homeFrame = hasStyleAssets ? this.styleFrame(YARD_TEXTURE.house, 'body', 13, 1, 70, 114) : null;
     this.add
       .image(
-        ORIGIN_X + GRID_W / 2,
+        HOME_CX,
         GRID_ORIGIN_Y + (hasStyleAssets ? 32 : 22),
         hasStyleAssets ? YARD_TEXTURE.house : keys.house,
         homeFrame ?? undefined,
@@ -4936,6 +4975,406 @@ export class FarmScene extends Phaser.Scene {
     }
   }
 
+  // -------------------------------------------------------------------------
+  // 门户：门与区域出口（2026-11-20）
+  //
+  // 这一节只负责「长什么样」与「动起来」。几何（门洞在哪一格、门槛线在哪、
+  // 出口横跨多宽）全部来自 data/portals.ts —— 一处定义，画与判定共用，
+  // 免得再出现「门垫和门差半格」这种只能靠眼睛发现的问题。
+  // -------------------------------------------------------------------------
+
+  /** 建所有门与出口的门框门扇。必须在各区地面/墙体都画完之后调用 */
+  private createPortalArt(): void {
+    for (const spec of DOOR_PORTALS) this.createDoorArt(spec);
+    for (const spec of EXIT_PORTALS) this.createExitGate(spec);
+  }
+
+  /**
+   * 一扇门：门洞 + 门框 + 门槛石 + 两扇门（或两幅门帘）。
+   *
+   * 坐标原点放在 (门洞中心, 门槛线)，于是门洞就是 x ∈ [-w/2, w/2]、
+   * y ∈ [-h, 0]，往上为负 —— 所有门共用一个坐标系，改尺寸只改数据。
+   */
+  private createDoorArt(spec: DoorPortalSpec): void {
+    const halfW = spec.w / 2;
+    const root = this.add.container(spec.cx, spec.sill).setDepth(DEPTH_DOOR);
+
+    // ① 门洞里透出来的那一层：屋里看是暗的，从屋里往外看是天光
+    const back = this.add.graphics();
+    if (spec.tone === 'daylight') {
+      back.fillStyle(0xe2d2ae, 1);
+      back.fillRect(-halfW, -spec.h, spec.w, spec.h);
+      back.fillStyle(0xf3e8ce, 0.9);
+      back.fillRect(-halfW, -spec.h, spec.w, Math.max(4, spec.h * 0.28));
+      back.fillStyle(0xb8a37e, 0.45);
+      back.fillRect(-halfW, -spec.h * 0.32, spec.w, spec.h * 0.32);
+    } else {
+      back.fillStyle(0x2a2019, 1);
+      back.fillRect(-halfW, -spec.h, spec.w, spec.h);
+      // 上半段更暗（屋里的纵深），下半段留一点暖光：门里地上那点光
+      // 是「里面是个能进去的屋子」的唯一线索 —— 纯黑会读成墙上开了个洞
+      back.fillStyle(0x140e0a, 0.8);
+      back.fillRect(-halfW + 1, -spec.h + 1, spec.w - 2, spec.h * 0.52);
+      back.fillStyle(0x3a2a1d, 0.55);
+      back.fillRect(-halfW, -spec.h * 0.34, spec.w, spec.h * 0.34);
+      back.fillStyle(0x6b4f37, 0.4);
+      back.fillRect(-halfW, -6, spec.w, 6);
+    }
+    root.add(back);
+
+    // ② 门框：两根立柱 + 一道楣（比门洞宽出一圈，门才有「框」）
+    const frame = this.add.graphics();
+    const postW = 6;
+    frame.fillStyle(0x4a3527, 1);
+    frame.fillRect(-halfW - postW, -spec.h - 6, postW, spec.h + 6);
+    frame.fillRect(halfW, -spec.h - 6, postW, spec.h + 6);
+    frame.fillStyle(0x3d2b1f, 0.9);
+    frame.fillRect(-halfW - postW, -spec.h - 6, postW, 3);
+    frame.fillRect(halfW, -spec.h - 6, postW, 3);
+    // 立柱受光面（左柱右缘、右柱左缘）
+    frame.fillStyle(0x6a4e35, 0.9);
+    frame.fillRect(-halfW - postW + postW - 2, -spec.h - 4, 2, spec.h + 2);
+    frame.fillRect(halfW, -spec.h - 4, 2, spec.h + 2);
+    // 楣
+    const lintelW = spec.w + (postW + 5) * 2;
+    frame.fillStyle(0x503926, 1);
+    frame.fillRect(-lintelW / 2, -spec.h - 13, lintelW, 9);
+    frame.fillStyle(0x71543a, 1);
+    frame.fillRect(-lintelW / 2, -spec.h - 13, lintelW, 3);
+    frame.fillStyle(0x2b1d14, 0.5);
+    frame.fillRect(-lintelW / 2, -spec.h - 4, lintelW, 2);
+    root.add(frame);
+
+    // ③ 门槛石：门里门外的分界，也是玩家「踏进来」的那条线
+    const step = this.add.graphics();
+    step.fillStyle(0x8d8377, 1);
+    step.fillRect(-halfW - 7, 0, spec.w + 14, 7);
+    step.fillStyle(0xb5aa98, 0.95);
+    step.fillRect(-halfW - 7, 0, spec.w + 14, 2);
+    step.fillStyle(0x1d160f, 0.2);
+    step.fillRect(-halfW - 7, 7, spec.w + 14, 3);
+    root.add(step);
+
+    // ④ 门前天光（只有往外看才亮）：门开时从门槛铺出去一小片
+    const light = this.add.graphics();
+    if (spec.tone === 'daylight') {
+      light.fillStyle(0xffe8b4, 0.45);
+      light.fillPoints(
+        [
+          new Phaser.Geom.Point(-halfW + 2, 8),
+          new Phaser.Geom.Point(halfW - 2, 8),
+          new Phaser.Geom.Point(halfW + 9, 26),
+          new Phaser.Geom.Point(-halfW - 9, 26),
+        ],
+        true,
+      );
+    }
+    light.setAlpha(0);
+    root.add(light);
+
+    // ⑤ 两扇门 / 两幅门帘：各绕自己的门轴（外侧立柱）收合
+    const leaves: Phaser.GameObjects.Container[] = [];
+    const leafW = halfW;
+    const leafH = spec.h;
+    const makeLeaf = (hingeX: number, dir: 1 | -1): void => {
+      const c = this.add.container(hingeX, 0).setScale(dir, 1);
+      const g = this.add.graphics();
+      if (spec.art === 'leaf') {
+        g.fillStyle(0x5d3f28, 1);
+        g.fillRect(0, -leafH, leafW, leafH);
+        g.fillStyle(0x7c5839, 1);
+        g.fillRect(1, -leafH + 1, leafW - 2, leafH - 2);
+        g.fillStyle(0x8d6743, 1);
+        g.fillRect(1, -leafH + 1, leafW - 2, 2);
+        // 竖木纹
+        g.fillStyle(0x6a4a30, 0.85);
+        for (let i = 1; i <= 3; i += 1) g.fillRect((leafW / 4) * i, -leafH + 4, 1, leafH - 8);
+        // 两道横枋
+        g.fillStyle(0x4d3423, 0.85);
+        g.fillRect(1, -leafH * 0.66, leafW - 2, 3);
+        g.fillRect(1, -leafH * 0.28, leafW - 2, 3);
+        // 门缝阴影
+        g.fillStyle(0x2e1f14, 0.5);
+        g.fillRect(0, -leafH + 1, 2, leafH - 2);
+        // 铜门环（贴着中缝）
+        g.fillStyle(0xc9a45c, 1);
+        g.fillCircle(leafW - 4, -leafH * 0.46, 2);
+        g.fillStyle(0x8c6f36, 1);
+        g.fillCircle(leafW - 4, -leafH * 0.46, 1);
+      } else {
+        // 布帘：靛蓝土布，上端一道木杆，下摆两块垂布 —— 读到「挂在门上的帘子」，
+        // 而不是一块蓝牌子。村屋门洞里站着邻居，帘子不能太抢眼，所以整体压暗、
+        // 只在褶线和受光边提两笔（2026-11-20 第一版太亮太大，像贴了块广告牌）。
+        const cloth = 0x3e4650;
+        g.fillStyle(cloth, 1);
+        g.fillRect(0, -leafH, leafW, leafH - 4);
+        // 受光侧（外侧）亮一点，靠门轴那侧压暗 —— 布有厚度
+        g.fillStyle(0x59636f, 0.9);
+        g.fillRect(leafW - 2, -leafH + 2, 1, leafH - 8);
+        g.fillStyle(0x2a3138, 0.75);
+        g.fillRect(0, -leafH + 2, 2, leafH - 8);
+        // 两道垂直的褶
+        g.fillStyle(0x333a43, 0.7);
+        g.fillRect(leafW / 2, -leafH + 3, 1, leafH - 9);
+        // 顶部木杆（帘子挂在杆上）
+        g.fillStyle(0x6a4e35, 1);
+        g.fillRect(-1, -leafH, leafW + 1, 3);
+        g.fillStyle(0x8a6a49, 0.8);
+        g.fillRect(-1, -leafH, leafW + 1, 1);
+        // 暖光落在布面上沿（整个画面的光都是暖的，布不该是纯冷色）
+        g.fillStyle(0x8a7256, 0.28);
+        g.fillRect(0, -leafH + 3, leafW, 5);
+        // 扎染点：只留两粒，小到远看是布的纹理
+        g.fillStyle(0xe9e2d0, 0.5);
+        g.fillCircle(leafW / 2, -leafH * 0.62, 1);
+        g.fillCircle(leafW / 2, -leafH * 0.36, 1);
+        // 下摆：两块长短错开的垂布，帘子才有垂感
+        g.fillStyle(cloth, 1);
+        g.fillRect(0, -6, leafW * 0.55, 4);
+        g.fillRect(leafW * 0.5, -8, leafW * 0.5, 6);
+        g.fillStyle(0x2a3138, 0.6);
+        g.fillRect(0, -2, leafW, 2);
+      }
+      c.add(g);
+      leaves.push(c);
+      root.add(c);
+    };
+    makeLeaf(-halfW, 1);
+    makeLeaf(halfW, -1);
+
+    this.doorViews.push({ spec, leaves, light, open: false, openedAt: 0 });
+  }
+
+  /**
+   * 一个区域出口：土路 + 门框 + 匾额文字 + 一道朝外的箭头。
+   *
+   * 出口不是「门」（这里没有门扇可推），所以用**门框**把它从「路边」区分出来：
+   * 两根柱子夹着一条路，柱顶一道枋，人从框里走出去 —— 走到框外那一步才切图。
+   * 这是「从院子走到村子」「从村子走到河边」该有的样子，也是把原来那个
+   * 「地上一圈呼吸光」的踩点提示换掉的原因：光圈说的是「点这里」，
+   * 门框说的是「从这里走」。
+   */
+  private createExitGate(spec: ExitPortalSpec): void {
+    this.signLabels.push(spec.label);
+    const cx = (spec.x1 + spec.x2) / 2;
+    // 门框往区内长：从上边界出去 → 往 +y（下）长；从下边界出去 → 往 -y（上）长
+    const inward = spec.dir === 'down' ? -1 : 1;
+    const root = this.add.container(cx, spec.edgeY).setDepth(DEPTH_GATE);
+
+    // ① 土路：从触发格一路铺到边界，先让「这条路通向哪里」被看见
+    const atY = (spec.door.at.y + 0.5) * TILE - spec.edgeY;
+    const path = this.add.graphics();
+    const y0 = Math.min(0, atY);
+    const hgt = Math.abs(atY);
+    path.fillStyle(0xb89c6c, 0.42);
+    path.fillRect(-TILE * 1.15, y0, TILE * 2.3, hgt);
+    path.fillStyle(0xc9ad7e, 0.36);
+    path.fillRect(-TILE * 0.55, y0, TILE * 1.1, hgt);
+    // 路缘碎石：位置按出口 id 定种子，保证每次重开都一样
+    let seed = 0;
+    for (let i = 0; i < spec.id.length; i += 1) seed = (seed * 31 + spec.id.charCodeAt(i)) % 9973;
+    for (let i = 0; i < 7; i += 1) {
+      const t = ((seed * (i + 3)) % 100) / 100;
+      const side = i % 2 === 0 ? -1 : 1;
+      path.fillStyle(0x9a8262, 0.5);
+      path.fillRect(side * TILE * 1.2 + (i % 3) * 2, y0 + t * hgt, 4, 3);
+    }
+    // 边界那道「门口的踏石」：把「走到头了」做成看得见的一格
+    path.fillStyle(0x9a8262, 0.85);
+    path.fillRect(-TILE * 0.9, inward > 0 ? 0 : -8, 13, 8);
+    path.fillRect(TILE * 0.3, inward > 0 ? 0 : -8, 13, 8);
+    root.add(path);
+
+    /**
+     * ② 门框：两根柱子 + 一道枋，整座框**全部扎在区内**，不越界。
+     *
+     * 枋贴着边界（up 出口在边界下方 0..9，down 出口在边界上方 -9..0），
+     * 两根柱子从枋往区里长 34px。早先把枋放在区内 34px 处、柱子一直顶到边界，
+     * 结果站在区内朝出口看时，柱子上半截正好被画框切掉，像两根断掉的木棍。
+     */
+    const gate = this.add.graphics();
+    const postH = 34;
+    const postW = 7;
+    const postX = TILE * 0.95; // 两柱相距约两格（64px），路正好从中间过
+    // up 出口（区顶那条边）相机正好把边界压到画框顶边，枋若贴边会被切片 —— 往里让 22px
+    // down 出口贴着画框底，边界那条暗带会把紧贴边界的枋吞掉 —— 抬到区内 18px 才看得见
+    const beamTop = inward > 0 ? 22 : -18;
+    const postTop = inward > 0 ? beamTop + 9 : beamTop - postH;
+    gate.fillStyle(0x4e3826, 1);
+    gate.fillRect(-postX - postW / 2, postTop, postW, postH);
+    gate.fillRect(postX - postW / 2, postTop, postW, postH);
+    gate.fillStyle(0x6a4e35, 1);
+    gate.fillRect(-postX - postW / 2, postTop, 2, postH);
+    gate.fillRect(postX - postW / 2, postTop, 2, postH);
+    // 柱脚的暗影，柱子才像扎在地上
+    gate.fillStyle(0x2a1c12, 0.35);
+    gate.fillRect(-postX - postW, inward > 0 ? postTop + postH : postTop - 2, postW * 2, 2);
+    gate.fillRect(postX - postW, inward > 0 ? postTop + postH : postTop - 2, postW * 2, 2);
+    // 枋
+    gate.fillStyle(0x3f2c1e, 1);
+    gate.fillRect(-postX - 12, beamTop, postX * 2 + 24, 9);
+    gate.fillStyle(0x6b4f37, 1);
+    gate.fillRect(-postX - 12, beamTop, postX * 2 + 24, 3);
+    root.add(gate);
+
+    // ③ 朝外的箭头：两道短线拼成「V」，呼吸 —— 只说方向，不喊「请点击」。
+    // 放在门框之外那一截土路上（up 出口的框占 22~65，箭头就退到 ~2.6 格处）。
+    const chevron = this.add.graphics();
+    const tipY = inward > 0 ? 84 : -70;
+    const armY = inward > 0 ? 96 : -82;
+    chevron.lineStyle(2, 0xffd766, 0.5);
+    chevron.lineBetween(-7, armY, 0, tipY);
+    chevron.lineBetween(0, tipY, 7, armY);
+    root.add(chevron);
+    this.tweens.add({
+      targets: chevron,
+      alpha: { from: 0.8, to: 0.3 },
+      duration: 1400,
+      yoyo: true,
+      repeat: -1,
+      ease: 'Sine.easeInOut',
+    });
+
+    /**
+     * ④ 匾 + 地名：挂在枋的内侧、两根柱子之间。
+     *
+     * 2026-11-20 改：原先地名是用 Text 摆在门框「内侧的地面」上，站位稍一靠前
+     * 就压到角色脚底下，贴着屏幕边时还会被画框切掉。地名现在是**门的一部分**
+     * —— 一块挂在枋上的匾，不看站位、也不会被裁。
+     *
+     * 匾按字量宽：项目里的字号是被整体放大过的（10px 实际画出来约 15px），
+     * 写死宽度会漏字，所以先建 Text 量宽高，再把匾画在它背后（同在 gate 这个
+     * Graphics 上，命令是追加的，后画的盖先画的）。
+     */
+    const label = addText(this, cx, spec.edgeY, spec.label, {
+      fontFamily: FONT_FAMILY,
+      fontSize: '10px',
+      color: '#f4e6c8',
+      stroke: '#1a120b',
+      strokeThickness: 2,
+    })
+      .setOrigin(0.5, 0.5)
+      .setDepth(DEPTH_GATE + 1);
+
+    const plaqueW = Math.round(label.width) + 16;
+    // 字是整体放大过的，报出来的 height 比实际字形矮 1~2px —— 留 8px 才不会切字顶
+    const plaqueH = Math.round(label.height) + 8;
+    const plaqueTop = inward > 0 ? beamTop + 11 : beamTop - 2 - plaqueH;
+    gate.fillStyle(0x6b4a2c, 1);
+    gate.fillRect(-plaqueW / 2 - 1, plaqueTop - 1, plaqueW + 2, plaqueH + 2); // 匾框
+    gate.fillStyle(0x2a1d13, 1);
+    gate.fillRect(-plaqueW / 2, plaqueTop, plaqueW, plaqueH);
+    gate.fillStyle(0x8a6a49, 0.9);
+    gate.fillRect(-plaqueW / 2, plaqueTop, plaqueW, 1);
+    gate.fillStyle(0x8a6a49, 0.45);
+    gate.fillRect(-plaqueW / 2, plaqueTop + plaqueH - 1, plaqueW, 1);
+    // 字落在匾正中
+    label.setY(spec.edgeY + plaqueTop + plaqueH / 2);
+  }
+
+  /** 开门：两扇各往自己的门轴收 + 门前天光亮起 + 一声推门/带门 */
+  private openDoor(v: DoorView): void {
+    if (v.open) return;
+    v.open = true;
+    v.openedAt = this.time.now;
+    const ms = v.spec.art === 'leaf' ? 300 : 340;
+    for (const leaf of v.leaves) {
+      this.tweens.killTweensOf(leaf);
+      // 收到 20% 而不是 0：留一道贴在门框上的板边，才读得出「门开了，门扇在边上」
+      // （收到 0.08 时只剩 2px，开门结束像门自己消失了）
+      this.tweens.add({
+        targets: leaf,
+        scaleX: leaf.scaleX > 0 ? 0.2 : -0.2,
+        duration: ms,
+        ease: 'Cubic.Out',
+      });
+    }
+    this.tweens.add({ targets: v.light, alpha: 1, duration: ms });
+    bus.emit('door:used', {
+      kind: this.isInsideRoom(v.spec.door.to.x, v.spec.door.to.y) ? 'enter' : 'leave',
+    });
+  }
+
+  /** 关门：门扇回位、天光收掉 */
+  private closeDoor(v: DoorView): void {
+    if (!v.open) return;
+    v.open = false;
+    for (const leaf of v.leaves) {
+      this.tweens.killTweensOf(leaf);
+      this.tweens.add({
+        targets: leaf,
+        scaleX: leaf.scaleX > 0 ? 1 : -1,
+        duration: 220,
+        ease: 'Sine.In',
+      });
+    }
+    this.tweens.add({ targets: v.light, alpha: 0, duration: 180 });
+  }
+
+  /** 换区落地时把所有门关回去：到了那边，门应该是关着的 */
+  private closeAllDoors(): void {
+    for (const v of this.doorViews) this.closeDoor(v);
+  }
+
+  /** 开着的门没人用就自己关上（玩家杵在门口时不关，否则门会从他身上切过去） */
+  private tickDoors(): void {
+    const now = this.time.now;
+    for (const v of this.doorViews) {
+      if (!v.open) continue;
+      if (now - v.openedAt < DOOR_AUTO_CLOSE_MS) continue;
+      if (doorGrip(v.spec, this.tx, this.ty, this.px)) continue;
+      this.closeDoor(v);
+    }
+  }
+
+  /**
+   * 门户的意图判定：这一帧玩家是不是「想过去」。
+   *
+   * 返回 true 表示这一帧已经被门户接管（切图已经发起），调用方应 return。
+   * 门只做「开」，不吞帧 —— 门开了就该让他继续往前走进门洞。
+   */
+  private stepPortal(up: boolean, down: boolean): boolean {
+    if (!this.inputSettled) return false;
+
+    // ① 门：站在门前格（或门洞格）朝门里推
+    for (const v of this.doorViews) {
+      const grip = doorGrip(v.spec, this.tx, this.ty, this.px);
+      if (!grip) continue;
+      if (!up) continue;
+      if (!v.open) {
+        this.openDoor(v);
+        return false;
+      }
+      // 门开了还要留一小段：开门动作和换区糊在同一帧，玩家就只看得到「闪一下」
+      if (this.time.now - v.openedAt < DOOR_PRESS_SETTLE_MS) continue;
+      // 声音在开门那一下已经响过，这里不再补一声
+      this.useDoor(v.spec.door, true);
+      return true;
+    }
+
+    // ② 区域出口：顶到边界、还朝外推（且必须站在这个出口所属的区里）
+    for (const e of EXIT_PORTALS) {
+      if (e.dir === 'up' ? !up : !down) continue;
+      if (!exitPressure(e, this.regionId, this.px, this.py)) continue;
+      // 出口没有门扇，不带开门/关门声
+      this.useDoor(e.door, true);
+      return true;
+    }
+    return false;
+  }
+
+  /** 关着的门挡不挡这一格（门洞是屋身/墙上的洞，不挡就是穿墙） */
+  private doorBlocksCell(gx: number, gy: number): boolean {
+    for (const v of this.doorViews) {
+      if (!v.spec.solid || v.open) continue;
+      if (v.spec.cell.x !== gx || v.spec.cell.y !== gy) continue;
+      // 已经站在门洞里的（读档落点、夜归）不能因为门关着就被卡死
+      if (this.tx === gx && this.ty === gy) continue;
+      return true;
+    }
+    return false;
+  }
+
   /**
    * 切换地图：**纸页擦过**（2026-11-20 重做，替换原来的黑场淡入 → 落位 → 淡出）。
    *
@@ -4952,7 +5391,7 @@ export class FarmScene extends Phaser.Scene {
    * transitioning 还会卡在 true，玩家一步都动不了（试玩反馈的「进村黑屏」）。
    * 现在的链路全在自己手里，并且**只认显式期限**兜底（见 update 与 finishTransition）。
    */
-  private useDoor(door: (typeof DOORS)[number]): void {
+  private useDoor(door: (typeof DOORS)[number], silent = false): void {
     if (this.transitioning) {
       // 不静默 —— 「点了没反应」是最难自查的一类反馈，这里直接说清现状与出路
       bus.emit('ui:message', {
@@ -4962,6 +5401,9 @@ export class FarmScene extends Phaser.Scene {
       return;
     }
     this.transitioning = true;
+    // 落地前先把门户重新锁上：玩家往往还按着方向键，不禁一次会在落地那一帧
+    // 立刻又被同一扇门 / 同一个出口吞走
+    this.inputSettled = false;
     // 期限比动画多留 500ms：动画正常跑完会先复位，这里只是「万一没人收场」的兜底
     this.transitionDeadline = this.time.now + TRANSITION_MS + 500;
 
@@ -4970,10 +5412,14 @@ export class FarmScene extends Phaser.Scene {
     this.cancelFishing();
 
     // 门的听感分两种：落点在屋里 = 推开门的吱呀；否则 = 把门带上。
-    // 两个音不同，玩家不用看画面就知道自己进还是出（分派在 SfxScene）
-    bus.emit('door:used', {
-      kind: this.isInsideRoom(door.to.x, door.to.y) ? 'enter' : 'leave',
-    });
+    // 两个音不同，玩家不用看画面就知道自己进还是出（分派在 SfxScene）。
+    // 从门户进来时（silent）这一声已经在**开门那一下**响过了 —— 门都推开了，
+    // 落地不该再响一次关门声。
+    if (!silent) {
+      bus.emit('door:used', {
+        kind: this.isInsideRoom(door.to.x, door.to.y) ? 'enter' : 'leave',
+      });
+    }
 
     this.startWipe();
     this.tweens.add({
@@ -4984,6 +5430,8 @@ export class FarmScene extends Phaser.Scene {
       onComplete: () => {
         // 纸已经盖满屏幕：现在落位，玩家看到的是纸，不是跳变
         this.setTile(door.to.x, door.to.y, door.face);
+        // 到了那边，所有门都是关着的（刚才推开的那扇也一样，反正被纸盖住了）
+        this.closeAllDoors();
         // 落位提示是「到哪了」这类看完即忘的信息，只停留 1.4 秒，
         // 不像操作反馈要留够读的时间（界面精简诉求）
         bus.emit('ui:message', { text: door.msg, kind: 'info', ttlMs: 1400 });
@@ -5377,84 +5825,6 @@ export class FarmScene extends Phaser.Scene {
     }
   }
 
-  /**
-   * 门/路牌的右键热区（需求 10 与 17）。
-   *
-   * 进屋与走路牌都改成「走到近前 + 右键点击」：走路是移动、点门是交互，
-   * 两种意图分开之后，路过门口不会被误传送。
-   */
-  private makeHotspotAt(gx: number, gy: number): void {
-    // 只画一个极淡的方块作为「这里可以点」的视觉提示；**不再 setInteractive** ——
-    // 右键改用原生 DOM 事件（见 bindRightClick），绕开 Phaser 的命中测试流程，
-    // 那套流程在部分机器上会导致「右键后彻底卡死、只能刷新」
-    this.add
-      .rectangle((gx + 0.5) * TILE, (gy + 0.5) * TILE, TILE, TILE, 0xffffff, 0.001)
-      .setDepth(DEPTH_CURSOR + 2);
-  }
-
-  /** 门垫的右键热区 */
-  private makeDoorHotspot(gx: number, gy: number): void {
-    this.makeHotspotAt(gx, gy);
-  }
-
-  /**
-   * 自然通道（取代立牌）：一块踏石起点 + 一条踩平的土路通向区域边界，
-   * 玩家顺着路走/点起点即可切到相邻区域。不再竖一块写地名的木牌。
-   *
-   * dir: 'up' 路通向本区域顶（回上一区），'down' 通向本区域底（去下一区）。
-   */
-  private makeSign(gx: number, gy: number, label: string, dir: 'up' | 'down' = 'down'): void {
-    this.signLabels.push(label);
-    const cx = (gx + 0.5) * TILE;
-    const cy = (gy + 0.5) * TILE;
-
-    // 本区域顶/底像素：土路从起点一直铺到边界，「顺着走就到了」
-    const rid = regionAtPlayer(cy);
-    const rTop = regionTop(rid);
-    const rBottom = rTop + REGION_HEIGHT;
-    const yA = dir === 'up' ? rTop : cy;
-    const yB = dir === 'up' ? cy : rBottom;
-
-    // 踩平土路：浅棕路带 + 中央更浅的踏痕，铺在草地层之下
-    const g = this.add.graphics().setDepth(DEPTH_SCENERY - 0.5);
-    g.fillStyle(0xb89c6c, 0.3);
-    g.fillRect(cx - TILE * 1.1, yA, TILE * 2.2, yB - yA);
-    g.fillStyle(0xc9ad7e, 0.3);
-    g.fillRect(cx - TILE * 0.5, yA, TILE, yB - yA);
-    // 两侧零星碎石，让路不像刷出来的色块
-    const stoneSeed = gx * 31 + gy * 7;
-    for (let i = 0; i < 6; i += 1) {
-      const t = ((stoneSeed * (i + 3)) % 100) / 100;
-      const sy = yA + t * (yB - yA);
-      const side = i % 2 === 0 ? -1 : 1;
-      g.fillStyle(0x9a8262, 0.5);
-      g.fillRect(cx + side * TILE * 1.15 + (i % 3) * 3, sy, 4, 3);
-    }
-
-    // 起点：两块低矮踏石（代替木牌），一圈很淡的呼吸光圈提示可点
-    g.fillStyle(0x9a8262, 0.9);
-    g.fillRect(cx - TILE * 0.7, cy + 6, 14, 8);
-    g.fillRect(cx + TILE * 0.7 - 14, cy + 6, 14, 8);
-    const halo = this.add.circle(cx, cy + 10, 15, 0xffd54f, 0.12).setDepth(DEPTH_SCENERY - 0.4);
-    this.tweens.add({
-      targets: halo,
-      scale: 1.2,
-      alpha: 0.05,
-      duration: 1200,
-      yoyo: true,
-      repeat: -1,
-      ease: 'Sine.easeInOut',
-    });
-
-    // 地点小字贴在踏石旁地面，不再是悬浮黑底牌
-    addText(this, cx, cy - 14, label, {
-      fontFamily: FONT_FAMILY,
-      fontSize: '10px',
-      color: '#e8d9b0',
-    }).setOrigin(0.5, 0).setDepth(DEPTH_SCENERY + 1);
-
-    this.makeHotspotAt(gx, gy);
-  }
   // -------------------------------------------------------------------------
   // 大地图：可走判定、传送与坐标换算
   // -------------------------------------------------------------------------
