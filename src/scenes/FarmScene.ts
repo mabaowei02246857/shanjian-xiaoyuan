@@ -171,6 +171,19 @@ const STEP_DISTANCE = 30;
 const SWING_MS = 320;
 
 /**
+ * 农具要「指向」某个朝向时，在屏幕坐标系里的角度（x 向右为正、y 向下为正）。
+ *
+ * 注意这是**屏幕**角度，不是人物的像素朝向角：向下操作时目标是屏幕下方，
+ * 所以农具要转到 +90°（刃朝下）。人物的三套部件只是换图，与这个角度无关。
+ */
+const DIR_ANGLE: Record<'up' | 'down' | 'left' | 'right', number> = {
+  down: Math.PI / 2,
+  up: -Math.PI / 2,
+  left: Math.PI,
+  right: 0,
+};
+
+/**
  * 抛竿落点离岸线的最近 / 最远距离（世界像素）。最远约 4.6 格。
  * 这两个留在场景里而不是 fishingSystem：它们是「画面上的距离」，
  * 与 TILE、河宽绑定；而档位门槛、命中率那些纯数值规则在 fishingSystem。
@@ -290,6 +303,13 @@ export class FarmScene extends Phaser.Scene {
   private handTool: Phaser.GameObjects.Image | null = null;
   /** 农具收回去的时刻；到点只是隐藏，不销毁 —— 每格地都要用，反复建对象没必要 */
   private handToolUntil = 0;
+  /** 手上这件农具的种类：握点与「图标自身朝向」都按它算 */
+  private handToolKind: ToolKind = 'hoe';
+  /**
+   * 这次操作的目标朝向。动作一开始由 `faceToCell` 设好，农具照着它挥 ——
+   * 浇水时壶嘴朝幼苗、割草时镰刀朝草丛、撒种时口袋朝空地。
+   */
+  private actionFacing: 'up' | 'down' | 'left' | 'right' = 'down';
   /** 此刻是否在移动（走路动画的开关） */
   private movingNow = false;
   private cursor!: Phaser.GameObjects.Graphics;
@@ -3108,6 +3128,9 @@ export class FarmScene extends Phaser.Scene {
    * 同样适用于杂活；工具不对时提示该拿哪一件。
    */
   private clearDebris(col: number, row: number): void {
+    // 割哪丛草就转向哪丛：杂物的方向常常和人物正脸差 90°，
+    // 不转身的话「镰刀凭空挥了一下，远处那丛草没了」
+    this.faceToCell(col, row);
     const kind = farm.debrisAt(col, row);
     if (!kind) return;
 
@@ -3768,6 +3791,30 @@ export class FarmScene extends Phaser.Scene {
   }
 
   /**
+   * 面向某一格：点哪格、锄哪格，人就转过去（2026-11-20）。
+   *
+   * 原来操作与朝向是两回事 —— 玩家面朝下点左边那丛草，人不动、草被割了，
+   * 「他到底对着哪儿干活」读不出来。这里在动作真正执行前先转身，
+   * 顺手把「这次朝哪」记下来给农具用（见 syncHandTool）。
+   *
+   * 斜向操作取主轴（格差绝对值大的那条）：32px 的小人做不出 45° 朝向，
+   * 取主轴比强算斜角更像人在「侧身对着那格」。
+   */
+  private faceToCell(col: number, row: number): void {
+    const dc = col - this.tx;
+    const dr = row - this.ty;
+    if (dc === 0 && dr === 0) {
+      // 操作脚下这一格（站在田埂上锄面前的地）：保持当前朝向，农具同向
+      this.actionFacing = this.facing;
+      return;
+    }
+    const dir: 'up' | 'down' | 'left' | 'right' =
+      Math.abs(dc) > Math.abs(dr) ? (dc > 0 ? 'right' : 'left') : dr > 0 ? 'down' : 'up';
+    this.actionFacing = dir;
+    this.face(dir);
+  }
+
+  /**
    * 每帧更新人物动作（2026-10-04）。
    *
    * 两套动作共用一条时间轴：
@@ -3824,11 +3871,15 @@ export class FarmScene extends Phaser.Scene {
   }
 
   /**
-   * 把手持农具对齐到右臂末端。
+   * 把手持农具对齐到右臂末端，并让它朝着这次操作的目标（2026-11-20）。
    *
-   * 右臂是绕肩（枢轴 23）旋转的图，手中心在枢轴正下方 10.4px：
-   * 旋转 θ 后手点 = 臂原点 + (−10.4·sinθ, 10.4·cosθ)；朝左时整臂 flipX，
-   * x 分量要跟着取反，否则工具在朝左时会跑到另一侧手上。
+   * **位置**：右臂是绕肩（枢轴 23）旋转的图，手中心在枢轴正下方 reach 处，
+   * 旋转 θ 后手点 = 臂原点 + (−reach·sinθ, reach·cosθ)；朝左时整臂 flipX，x 分量取反。
+   *
+   * **角度**：不再沿用臂角。手臂只有一根 rotation，表达不了「朝左挥」「朝上浇」；
+   * 这里按图标里量出的握持点算出图标自身的指向角，再补到「目标方向角」上。
+   * 于是浇水时壶嘴朝幼苗、割草时镰刀朝草丛、撒种时口袋朝空地，
+   * 抡的那一下再叠加一个 sin 弧（先抬后落）。
    */
   private syncHandTool(): void {
     const img = this.handTool;
@@ -3838,12 +3889,27 @@ export class FarmScene extends Phaser.Scene {
       img.setVisible(false);
       return;
     }
+
     const reach = 11.4;
-    const rot = arm.rotation;
+    const armRot = arm.rotation;
     const sign = arm.flipX ? -1 : 1;
-    img.setPosition(arm.x - Math.sin(rot) * reach * sign, arm.y + Math.cos(rot) * reach);
-    img.setRotation(-rot * sign);
-    img.setFlipX(arm.flipX);
+    img.setPosition(arm.x - Math.sin(armRot) * reach * sign, arm.y + Math.cos(armRot) * reach);
+
+    const grip = TOOL_GRIP[this.handToolKind];
+    // 图标内容相对握点的方向：锄头握点在左下 → 图标自身指向右上，角度为负
+    const iconAngle = Math.atan2(0.5 - grip.y, 0.5 - grip.x);
+    const target = DIR_ANGLE[this.actionFacing];
+    // flipX 是 x 轴反射，会把指向角变成 π − θ，所以镜像时要反过来解
+    let rot = (sign < 0 ? Math.PI - target : target) - iconAngle;
+
+    if (this.time.now < this.swingUntil) {
+      const t = 1 - (this.swingUntil - this.time.now) / SWING_MS;
+      // 镜像坐标系里「抬起」的方向也反，符号跟着翻
+      rot += (sign < 0 ? 1 : -1) * Math.sin(t * Math.PI) * 0.5;
+    }
+
+    img.setRotation(rot);
+    img.setFlipX(sign < 0);
   }
 
   /** 触发一次挥工具动画（锄地 / 砍树 / 割草 / 钓鱼都走它） */
@@ -4006,6 +4072,8 @@ export class FarmScene extends Phaser.Scene {
   }
 
   private act(col: number, row: number): void {
+    // 先转身再看工具够不够：点哪块地人就朝哪块，工具不对也别用后脑勺对着它
+    this.faceToCell(col, row);
     // 工具升级（需求 13 水壶 + A8 锄头 / 镰刀）：对应工具升级后，一次覆盖周围 3×3。
     // 放在这里而不是作物系统里 —— 「一次覆盖多大范围」是操作层的事，
     // 地块本身仍然只认「被操作了一次」。
@@ -4088,6 +4156,8 @@ export class FarmScene extends Phaser.Scene {
   private showTool(kind: ToolKind): void {
     const img = this.handTool;
     if (!img) return;
+    // 先记下是哪件：握点、图标自身的斜度都按它算（见 syncHandTool）
+    this.handToolKind = kind;
     const icon = TOOL_ICON[kind];
     const hasArt = this.textures.exists(icon.key);
     img.setTexture(hasArt ? icon.key : this.toolKeys[kind]);
