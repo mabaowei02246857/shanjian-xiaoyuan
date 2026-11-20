@@ -3797,12 +3797,17 @@ export class FarmScene extends Phaser.Scene {
    * 「他到底对着哪儿干活」读不出来。这里在动作真正执行前先转身，
    * 顺手把「这次朝哪」记下来给农具用（见 syncHandTool）。
    *
+   * ⚠️ 传进来的是**农田本地格**（act / clearDebris / onCellClicked 的口径），
+   * 而 this.tx / ty 是**世界格**，两者差着 FARM_TILE_X / Y 这一整个偏移。
+   * 第一版漏了这层平移，dc 被常量吃掉，人永远朝左或朝上 ——
+   * 这正是试玩时「扭头方向不对」的来源。换算写在这里，只此一处。
+   *
    * 斜向操作取主轴（格差绝对值大的那条）：32px 的小人做不出 45° 朝向，
    * 取主轴比强算斜角更像人在「侧身对着那格」。
    */
   private faceToCell(col: number, row: number): void {
-    const dc = col - this.tx;
-    const dr = row - this.ty;
+    const dc = col + FARM_TILE_X - this.tx;
+    const dr = row + FARM_TILE_Y - this.ty;
     if (dc === 0 && dr === 0) {
       // 操作脚下这一格（站在田埂上锄面前的地）：保持当前朝向，农具同向
       this.actionFacing = this.facing;
