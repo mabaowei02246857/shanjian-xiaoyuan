@@ -24,7 +24,7 @@ import { RECIPES } from '../data/recipes';
 import { FISHES, RARITY_COLOR, fishConditionText } from '../data/fish';
 import { AUDIO_CHANNELS, CHANNEL_LABELS, formatVolume } from '../systems/audioSettings';
 import type { AudioChannel } from '../systems/audioSettings';
-import { ITEM_BY_ID } from '../data/items';
+import { ITEM_BY_ID, type ItemConfig } from '../data/items';
 import { NPCS } from '../data/npcs';
 import { SEASONS, TOTAL_DAYS } from '../data/seasons';
 import { TOOLS, type ToolId } from '../data/tools';
@@ -34,6 +34,7 @@ import { FARM_COLS, FARM_ROWS } from '../systems/farmSystem';
 import { INVENTORY_SLOTS } from '../systems/inventorySystem';
 import { SPEED_OPTIONS } from '../systems/timeSystem';
 import { makeToolTextures, TOOL_ICON, TOOL_ICON_SOURCE_SIZE } from './art';
+import { PRODUCE_ART, SEED_ART } from './art/cropArt';
 import {
   BUTTON_W,
   HOTBAR_WIDTH,
@@ -138,6 +139,7 @@ export class UIScene extends Phaser.Scene {
   private slotSwatches: Phaser.GameObjects.Rectangle[] = [];
   private slotLabels: Phaser.GameObjects.Text[] = [];
   private slotCounts: Phaser.GameObjects.Text[] = [];
+  private slotIcons: Phaser.GameObjects.Image[] = [];
   /** 需要随摊位开合整体禁用的一批可点对象 */
   private clickables: Phaser.GameObjects.Rectangle[] = [];
 
@@ -751,6 +753,10 @@ export class UIScene extends Phaser.Scene {
     const countSize = Math.max(10, Math.round(12 * (0.6 + 0.4 * k)));
     const countDx = HOTBAR_SLOT * 0.1;
     const countDy = HOTBAR_SLOT * 0.29;
+    // 物品图标（种子袋 / 成品）：源图 96×96，缩到格内 0.6 边长，摆在上半区
+    const iconSize = HOTBAR_SLOT * 0.6;
+    const iconScale = iconSize / 96;
+    const iconDy = HOTBAR_SLOT * 0.16;
 
     // 背包组背板：8 个格子收进一块带描边的面板，而不是 8 个漂浮的方格
     const bagPlate = this.respace1(
@@ -787,6 +793,15 @@ export class UIScene extends Phaser.Scene {
         () => slotCenterX(i),
       );
 
+      // 物品插画图标：有专属图标的作物物品用它替代色块；其余物品仍回落色块
+      const icon = this.respace1(
+        this.add
+          .image(cx, SLOT_CENTER_Y() - iconDy, SEED_ART.C01.key)
+          .setScale(iconScale)
+          .setVisible(false),
+        () => slotCenterX(i),
+      );
+
       const label = this.respace1(
         addText(this, cx, SLOT_CENTER_Y() + 2 * k, '', {
           fontFamily: FONT_FAMILY,
@@ -810,6 +825,7 @@ export class UIScene extends Phaser.Scene {
       this.slotSwatches[i] = swatch;
       this.slotLabels[i] = label;
       this.slotCounts[i] = count;
+      this.slotIcons[i] = icon;
       this.clickables.push(rect);
     }
 
@@ -2185,12 +2201,14 @@ export class UIScene extends Phaser.Scene {
       const swatch = this.slotSwatches[i];
       const label = this.slotLabels[i];
       const count = this.slotCounts[i];
+      const icon = this.slotIcons[i];
       const slot = slots[i];
 
       if (!slot) {
         rect.setFillStyle(SLOT_BG_EMPTY, 0.5);
         rect.setStrokeStyle(1, SLOT_STROKE, 0.45);
         swatch.setVisible(false);
+        icon.setVisible(false);
         label.setText('');
         count.setText('');
         continue;
@@ -2207,9 +2225,19 @@ export class UIScene extends Phaser.Scene {
         isSelected ? 1 : 0.9,
       );
 
-      // 种子用深绿、收成用金黄：与地块上成熟作物的颜色形成呼应
-      swatch.setFillStyle(isSeed ? SWATCH_SEED : SWATCH_PRODUCE);
-      swatch.setVisible(true);
+      // 作物种子 / 成品有专属插画图标：格内上半显示图标，不再铺纯色块；
+      // 鱼饵、鱼、物资、采集与加工品没有专属图，回落种子绿 / 收成金色块。
+      const iconKey = item ? this.cropIconKey(item) : null;
+      if (iconKey && this.textures.exists(iconKey)) {
+        icon.setTexture(iconKey);
+        icon.setVisible(true);
+        swatch.setVisible(false);
+      } else {
+        icon.setVisible(false);
+        // 种子用深绿、收成用金黄：与地块上成熟作物的颜色形成呼应
+        swatch.setFillStyle(isSeed ? SWATCH_SEED : SWATCH_PRODUCE);
+        swatch.setVisible(true);
+      }
 
       label.setText(item?.name ?? slot.itemId);
       count.setText(String(slot.count));
@@ -2218,6 +2246,15 @@ export class UIScene extends Phaser.Scene {
     // 待播种子不再画在顶栏（顶栏只留季节与钱）—— 它在菜单头部显示。
     // 换了种子时若菜单正开着，一并刷新
     if (this.menuPanel?.visible) this.renderMenuInfo();
+  }
+
+  /** 物品对应的插画图标 key；鱼饵 / 鱼 / 物资 / 采集 / 加工品返回 null（回落色块） */
+  private cropIconKey(item: ItemConfig): string | null {
+    if (item.kind === 'seed') return SEED_ART[item.cropId]?.key ?? null;
+    if (item.kind === 'produce' && /^C\d{2}$/.test(item.cropId)) {
+      return PRODUCE_ART[item.cropId]?.key ?? null;
+    }
+    return null;
   }
 
   /**

@@ -3,6 +3,7 @@ import Phaser from 'phaser';
 import { TILE } from '../../config';
 import { CROPS } from '../../data/crops';
 import type { CropStage } from '../../types/game';
+import { CROP_ART } from './cropArt';
 import { PALETTE, offscreen } from './shared';
 
 export function makeCropTextures(scene: Phaser.Scene): Record<string, Record<CropStage, string>> {
@@ -11,6 +12,13 @@ export function makeCropTextures(scene: Phaser.Scene): Record<string, Record<Cro
     const stages: CropStage[] = ['seed', 'sprout', 'growing', 'mature', 'wilted'];
     const perStage = {} as Record<CropStage, string>;
     for (const stage of stages) {
+      // 优先用 AI 插画纹理（preload 已加载）；纹理缺失（打包遗漏 / 加载失败）
+      // 才回退到下面的程序化方块像素图。两类纹理同为 32×32，精灵缩放一致。
+      const ai = CROP_ART[crop.id]?.[stage];
+      if (ai && scene.textures.exists(ai.key)) {
+        perStage[stage] = ai.key;
+        continue;
+      }
       const key = `sjy-crop-${crop.id}-${stage}`;
       if (!scene.textures.exists(key)) {
         const g = offscreen(scene);

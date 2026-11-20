@@ -4,9 +4,10 @@ import { bus } from '../bus';
 import { BUTTON_MIN_HEIGHT, FONT_FAMILY, VIEW_HEIGHT, VIEW_WIDTH } from '../config';
 import { economy, inventory, time } from '../context';
 import { CROPS, CROP_BY_ID } from '../data/crops';
-import { ITEM_BY_ID, seedId } from '../data/items';
+import { ITEM_BY_ID, seedId, type ItemConfig } from '../data/items';
 import { requireNpc } from '../data/npcs';
 import { addText, applyModalScale } from './renderScale';
+import { PRODUCE_ART, SEED_ART } from './art/cropArt';
 import { UI } from './ui/theme';
 
 /**
@@ -33,6 +34,12 @@ const ROW_H = 42;
 const MAX_ROWS = 6;
 const ROW_BTN_W = 54;
 const ROW_BTN_H = Math.max(BUTTON_MIN_HEIGHT - 6, 34);
+/** 行内物品图标：源图 96×96，缩到 28px 高 */
+const ROW_ICON = 28;
+const ROW_ICON_SCALE = ROW_ICON / 96;
+/** 图标右侧留给文字的起始偏移（有图标时）；无专属图标的物品沿用旧版缩进 */
+const ROW_TEXT_X = 38;
+const ROW_TEXT_PLAIN = 10;
 
 const COLOR_PANEL = UI.colors.panel;
 const COLOR_ROW = UI.colors.panelSoft;
@@ -203,14 +210,16 @@ export class ShopScene extends Phaser.Scene {
 
       const rowY = ROW_TOP + i * ROW_H;
       this.addRowBackground(LEFT_X, rowY);
-      this.addRowText(LEFT_X + 10, rowY, item.name, UI.font.text);
+      const hasIcon = this.addRowIcon(LEFT_X + 8, rowY, item);
+      const textX = LEFT_X + (hasIcon ? ROW_TEXT_X : ROW_TEXT_PLAIN);
+      this.addRowText(textX, rowY, item.name, UI.font.text);
       this.addRowPrice(LEFT_X + COL_W - 200, rowY, `${item.price} 文`);
 
       this.addRowButton(LEFT_X + COL_W - 128, rowY, '买 1', COLOR_BTN_BUY, () => this.buy(itemId, 1));
       this.addRowButton(LEFT_X + COL_W - 66, rowY, '买 5', COLOR_BTN_BUY, () => this.buy(itemId, 5));
 
       // 顺手标一句生长天数，让「买哪个」这件事有依据
-      this.addRowSubText(LEFT_X + 10, rowY, `${crop.growDays} 日成熟`, UI.font.greenInk);
+      this.addRowSubText(textX, rowY, `${crop.growDays} 日成熟`, UI.font.greenInk);
     });
   }
 
@@ -227,9 +236,11 @@ export class ShopScene extends Phaser.Scene {
       const have = inventory.countOf(itemId);
       const rowY = ROW_TOP + i * ROW_H;
       this.addRowBackground(RIGHT_X, rowY);
-      this.addRowText(RIGHT_X + 10, rowY, item.name, UI.font.text);
+      const hasIcon = this.addRowIcon(RIGHT_X + 8, rowY, item);
+      const textX = RIGHT_X + (hasIcon ? ROW_TEXT_X : ROW_TEXT_PLAIN);
+      this.addRowText(textX, rowY, item.name, UI.font.text);
       this.addRowPrice(RIGHT_X + COL_W - 200, rowY, `${item.price} 文`);
-      this.addRowSubText(RIGHT_X + 10, rowY, `有 ${have} 份`, UI.font.goldInk);
+      this.addRowSubText(textX, rowY, `有 ${have} 份`, UI.font.goldInk);
 
       this.addRowButton(RIGHT_X + COL_W - 128, rowY, '卖 1', COLOR_BTN_SELL, () => this.sell(itemId, 1));
       this.addRowButton(RIGHT_X + COL_W - 66, rowY, '全卖', COLOR_BTN_SELL, () => this.sell(itemId, have));
@@ -246,6 +257,21 @@ export class ShopScene extends Phaser.Scene {
       .setOrigin(0, 0);
     rect.setStrokeStyle(1, COLOR_STROKE, 0.45);
     this.dynamic.add(rect);
+  }
+
+  /** 行内物品插画图标；非作物物品（鱼饵 / 鱼 / 采集 / 加工品）无专属图，返回 false 留空 */
+  private addRowIcon(x: number, rowY: number, item: ItemConfig): boolean {
+    let key: string | null = null;
+    if (item.kind === 'seed') key = SEED_ART[item.cropId]?.key ?? null;
+    else if (item.kind === 'produce' && /^C\d{2}$/.test(item.cropId)) {
+      key = PRODUCE_ART[item.cropId]?.key ?? null;
+    }
+    if (!key || !this.textures.exists(key)) return false;
+    const icon = this.add
+      .image(x + ROW_ICON / 2, rowY + (ROW_H - 6) / 2, key)
+      .setScale(ROW_ICON_SCALE);
+    this.dynamic.add(icon);
+    return true;
   }
 
   private addRowText(x: number, rowY: number, text: string, color: string): void {

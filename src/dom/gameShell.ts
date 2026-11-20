@@ -2,7 +2,8 @@ import './gameShell.css';
 
 import { bus, economy, hotbar, inventory, quest, skill, store, time, weather } from '../context';
 import { CROPS } from '../data/crops';
-import { ITEM_BY_ID, produceId, seedId } from '../data/items';
+import { ITEM_BY_ID, produceId, seedId, type ItemConfig } from '../data/items';
+import { PRODUCE_ART, SEED_ART } from '../scenes/art/cropArt';
 import { LEVEL_THRESHOLDS, MAX_SKILL_LEVEL } from '../data/skills';
 import { WEATHER_LABEL, type WeatherType } from '../data/weather';
 
@@ -248,6 +249,18 @@ function cropMonogram(kind: string): string {
   return '收';
 }
 
+/**
+ * 作物种子/成品的 AI 图标 dataURL；非作物物品（鱼饵 / 鱼 / 采集 / 加工 / 物资）
+ * 返回 null，行首回落到原有色块字标。判定口径与背包格、商店行保持一致。
+ */
+function cropIconUrl(item: ItemConfig): string | null {
+  if (item.kind === 'seed') return SEED_ART[item.cropId]?.url ?? null;
+  if (item.kind === 'produce' && /^C\d{2}$/.test(item.cropId)) {
+    return PRODUCE_ART[item.cropId]?.url ?? null;
+  }
+  return null;
+}
+
 function seasonalSeedIds(): string[] {
   const season = time.currentSeason.id;
   const seasonal = CROPS
@@ -292,12 +305,16 @@ function renderCrops(): void {
     const tag = canSelect ? 'button' : 'div';
     const typeAttr = canSelect ? ' type="button"' : '';
     const action = canSelect ? ` data-select-seed="${escapeHtml(item.id)}"` : '';
+    const iconUrl = cropIconUrl(item);
+    const iconHtml = iconUrl
+      ? `<img class="hs-crop-icon hs-crop-icon--img" src="${iconUrl}" alt="" aria-hidden="true">`
+      : `<span class="hs-crop-icon hs-crop-icon--${item.kind}" aria-hidden="true">${cropMonogram(item.kind)}</span>`;
     return `
       <${tag}
         class="hs-crop-row${selected ? ' is-selected' : ''}${slot.count === 0 ? ' is-empty' : ''}"
         ${typeAttr}${action}
       >
-        <span class="hs-crop-icon hs-crop-icon--${item.kind}" aria-hidden="true">${cropMonogram(item.kind)}</span>
+        ${iconHtml}
         <span class="hs-crop-copy">
           <strong>${escapeHtml(item.name)}</strong>
           <small>${slot.count === 0 ? '尚未持有' : item.kind === 'seed' ? '可播种' : '可出售'} · ${item.price} 文</small>

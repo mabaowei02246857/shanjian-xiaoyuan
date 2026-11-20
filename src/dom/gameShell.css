@@ -556,6 +556,15 @@ button.hs-crop-row {
   background: #8f8268;
 }
 
+/* AI 插画图标：透明底扁平图案，自带描边，去掉色块背景与边框，仅留一格内边距 */
+.hs-crop-icon--img {
+  padding: 2px;
+  border-color: transparent;
+  background: transparent;
+  box-shadow: none;
+  object-fit: contain;
+}
+
 .hs-crop-copy {
   min-width: 0;
 }

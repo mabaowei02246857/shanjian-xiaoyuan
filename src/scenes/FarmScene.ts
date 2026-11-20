@@ -130,6 +130,7 @@ import pigStyleUrl from '../assets/style/pig.png?inline';
 import { TOOL_GRIP, TOOL_ICON, TOOL_ICON_LIST } from './art/toolIcons';
 import { BODY_ART_LIST } from './art/charArt';
 import { DEBRIS_ART_LIST } from './art/debrisArt';
+import { CROP_ART_LIST, PRODUCE_ART_LIST, SEED_ART_LIST } from './art/cropArt';
 import {
   NPC_ART,
   PORTRAIT_ART_LIST,
@@ -680,6 +681,10 @@ export class FarmScene extends Phaser.Scene {
     for (const art of PROP_ART_LIST) this.load.image(art.key, art.url);
     // 邻居对话头像（224×224 半身插画）：对话框里那块 104px 方框用，不再是方块小人放大
     for (const art of PORTRAIT_ART_LIST) this.load.image(art.key, art.url);
+    // 作物植株五阶段插画 + 种子袋 / 成品图标：替代原先 Graphics 画的方块像素
+    for (const art of CROP_ART_LIST) this.load.image(art.key, art.url);
+    for (const art of SEED_ART_LIST) this.load.image(art.key, art.url);
+    for (const art of PRODUCE_ART_LIST) this.load.image(art.key, art.url);
   }
 
   create(): void {
@@ -702,6 +707,12 @@ export class FarmScene extends Phaser.Scene {
     }
     // 头像是画出来的半身像（224 缩到 94 显示），NEAREST 会把脸放大成马赛克
     for (const art of PORTRAIT_ART_LIST) {
+      if (this.textures.exists(art.key)) {
+        this.textures.get(art.key).setFilter(Phaser.Textures.FilterMode.LINEAR);
+      }
+    }
+    // 作物植株与物品图标同为柔边插画，统一切线性过滤（回退程序化纹理仍走 NEAREST）
+    for (const art of [...CROP_ART_LIST, ...SEED_ART_LIST, ...PRODUCE_ART_LIST]) {
       if (this.textures.exists(art.key)) {
         this.textures.get(art.key).setFilter(Phaser.Textures.FilterMode.LINEAR);
       }
