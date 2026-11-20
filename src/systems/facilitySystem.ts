@@ -1,6 +1,6 @@
 import type { EventBus } from '../bus';
 import { FACILITIES, type Facility } from '../data/facilities';
-import { FISH_ID, ITEM_BY_ID, MATERIAL_IDS, PROCESSED_IDS, WILD_IDS } from '../data/items';
+import { AGED_IDS, BIG_FISH_ID, FISH_ID, ITEM_BY_ID, MATERIAL_IDS, PROCESSED_IDS, WILD_IDS } from '../data/items';
 import { daysUntilRegrown, hasRegrown } from '../data/regrow';
 import { TOOLS_BY_ID, toolHotkey, type ToolId } from '../data/tools';
 import type { ToolUpgrades } from './craftSystem';
@@ -54,6 +54,32 @@ interface FacilitySave {
    * 缺省 = 没有点位在等再生（旧档如此，读进来就是一整片完整的林子）。
    */
   regrow?: Record<string, number>;
+  /**
+   * 酱缸里各缸装着什么（2026-11-20）。存的是**入缸那天**而不是倒计时 ——
+   * 与再生表同一个道理：读档、关游戏几天再回来，天数都对得上。
+   */
+  brews?: Record<string, { itemId: string; day: number }>;
+}
+
+/** 一只酱缸的内容 */
+interface BrewState {
+  /** 放进去的那份收成的物品编号（用来显示「缸里腌的是黄瓜」） */
+  itemId: string;
+  /** 入缸那天 */
+  startDay: number;
+}
+
+/** 一只酱缸此刻的状态，供界面显示（阶段决定缸口的颜色与文案） */
+export interface BrewInfo {
+  itemId: string;
+  /** 入缸第几天（0 = 今天刚放） */
+  days: number;
+  /** 现在起缸会得到什么 */
+  outItemId: string;
+  /** 距离下一档还差几天（已是顶档时为 undefined） */
+  nextStageIn?: number;
+  /** 当前档位 */
+  stage: 'fresh' | 'aged' | 'old';
 }
 
 /** 敲一下产出物的结果 */
@@ -85,6 +111,11 @@ export class FacilitySystem {
    * 玩家关掉游戏几天再回来，该长回来的正好长回来。
    */
   private regrow = new Map<string, number>();
+  /**
+   * 「设施id:点位序号」→ 缸里装着什么、哪天放进去的（2026-11-20）。
+   * 只有带 `brew` 的设施（晒场）会用到。
+   */
+  private brews = new Map<string, BrewState>();
   /** 这份计数属于哪一天 —— 读档跨天时要作废 */
   private usedDay: number;
 
@@ -134,9 +165,26 @@ export class FacilitySystem {
    * 没被拿走过、或已经等满再生周期的，都在。
    */
   isSpotAvailable(f: Facility, i: number): boolean {
+    // 酱缸常驻（2026-11-20）：空着能放、满着能起，没有「被拿走在长」这回事
+    if (f.brew) return true;
+    // 鱼汛（渡口）：点位不是长出来的东西，是每天轮转的鱼群
+    if (f.tide) return this.hasTide(f, i);
     const clearedDay = this.regrow.get(this.spotKey(f, i));
     if (clearedDay === undefined) return true;
     return hasRegrown(clearedDay, this.regrowPeriod(f), this.time.currentDay);
+  }
+
+  /**
+   * 今天这处点位有没有鱼汛（2026-11-20，渡口）。
+   *
+   * 规则写死成「每天恰好一处、按日期轮转」而不是随机：
+   * 随机会让玩家以为「这儿今天没鱼」是运气，而轮转能被他摸出来 ——
+   * 连去三天，看到水花换了地方，下一次就会先看水面再撒网。
+   */
+  hasTide(f: Facility, i: number): boolean {
+    if (!f.tide) return true;
+    const spots = Math.max(1, this.spotCount(f));
+    return i === this.time.currentDay % spots;
   }
 
   /** 这个点位还要几个游戏日才回来（0 = 已经回来了） */
@@ -175,6 +223,9 @@ export class FacilitySystem {
    * 写「今日 0/6」，而不是凭空又冒出 6 棵 —— 玩家据此知道**要等**。
    */
   remaining(f: Facility): number {
+    // 酱缸：能做的事数是**空缸数**，不是「今天还剩几次」。
+    // 三只缸都满着就是 0 —— 但这不是「额度用完」，是「都在腌，等它」。
+    if (f.brew) return Math.max(0, this.spotCount(f) - this.brews.size);
     const byQuota = Math.max(0, f.dailyUses - (this.used.get(f.id) ?? 0));
     const bySpots = this.availableSpotIndices(f).length;
     return Math.max(0, Math.min(byQuota, bySpots));
@@ -220,6 +271,20 @@ export class FacilitySystem {
    */
   use(f: Facility, heldTool?: ToolId, spotIndex?: number): FacilityUseResult {
     /**
+     * 酱缸不走「点数 / 额度」那套（2026-11-20）。
+     *
+     * 它没有「今天还能采几次」—— 空缸能放、满缸能起，全看缸位。
+     * 因此必须在下面的额度校验**之前**分流，否则「三缸都在腌」会被
+     * 说成「今天已经起酱过了」，那是错的：缸在腌，不是额度用完了。
+     */
+    if (f.action === 'brew') {
+      if (spotIndex === undefined) {
+        return { ok: false, reason: 'no-spot', message: `${f.name}要指着具体那一只缸` };
+      }
+      return this.brewAt(f, spotIndex);
+    }
+
+    /**
      * 「场上还有没有东西可动」要排在「今天还有没有额度」**之前**（2026-10-08）。
      *
      * 顺序反过来会骗人：砍光一片林子之后，次日额度确实回满了（6/6），
@@ -258,8 +323,6 @@ export class FacilitySystem {
     switch (f.action) {
       case 'gather':
         return this.gather(f, heldTool, spotIndex);
-      case 'craft':
-        return this.craft(f, spotIndex);
       default:
         return { ok: false, reason: 'unknown-action', message: `${f.name}暂时没有可做的事` };
     }
@@ -353,38 +416,116 @@ export class FacilitySystem {
     };
   }
 
-  /** 晒场：一份收成 → 一份酱菜 */
-  private craft(f: Facility, spotIndex?: number): FacilityUseResult {
-    const rule = f.craft;
-    if (!rule) {
-      return { ok: false, reason: 'no-rule', message: `${f.name}暂时没有可做的事` };
+  /**
+   * 酱缸：放一份收成进去，或从缸里起酱（2026-11-20）。
+   *
+   * 原来这里是 `craft()` —— 点一下坛子，一份收成**当场**变成酱菜。
+   * 问题有两层：一是「当场」让「晒场」这个词没有意义，腌菜本来就要时间，
+   * 二是「一份产一份」没有任何取舍，玩家只会无脑点，凑够就点，
+   * 和配方面板里的「辣椒晒成干辣椒」也是同一件事的两种入口。
+   *
+   * 现在的规则只有两条，但都要求玩家**等**：
+   *   - 空缸 → 放背包里售价最高的那份收成（好料配好酱）
+   *   - 有缸 → 起酱：入缸 3 天是陈酱、6 天是老酱，放着不起也能起新酱
+   * 「什么时候起缸」于是成了真决定：急着换钱就早取，忍住就贵。
+   */
+  brewAt(f: Facility, spotIndex: number): FacilityUseResult {
+    const rule = f.brew;
+    if (!rule) return { ok: false, reason: 'no-rule', message: `${f.name}暂时没有可做的事` };
+    const key = this.spotKey(f, spotIndex);
+
+    // ---- 缸里有东西：起酱 ----
+    const cur = this.brews.get(key);
+    if (cur) {
+      const days = Math.max(0, this.time.currentDay - cur.startDay);
+      const outItemId = this.brewOutput(rule, days);
+      const res = this.inventory.add(outItemId, 1);
+      if (!res.ok) {
+        // 背包满：缸里的东西**不动**，玩家腾出地方还能再来起
+        return { ok: false, reason: 'bag-full', message: '背包放不下了 —— 去货郎那儿卖掉一些' };
+      }
+      this.brews.delete(key);
+      this.commit(f, spotIndex);
+      const rawName = ITEM_BY_ID.get(cur.itemId)?.name ?? cur.itemId;
+      const outName = ITEM_BY_ID.get(outItemId)?.name ?? outItemId;
+      return {
+        ok: true,
+        message: `起了一缸${outName}（${rawName}腌了 ${days} 天）`,
+        gained: { itemId: outItemId, qty: 1 },
+      };
     }
 
-    // 原料只认未加工的收成：加工成品（酱菜与 A2 豆制品/干货/果酱/鱼干）与鲜鱼不算，
-    // 否则会出现成品二次回锅、自产自销的循环
-    const processed = new Set<string>([WILD_IDS.preserve, ...Object.values(PROCESSED_IDS)]);
-    const raw = this.inventory
-      .produces()
-      .find((s) => !processed.has(s.itemId) && s.itemId !== FISH_ID);
+    // ---- 空缸：放一份收成 ----
+    const raw = this.bestBrewable();
     if (!raw) {
-      return { ok: false, reason: 'no-material', message: `${f.name}要有收成才能腌制 —— 先去收点菜` };
+      return { ok: false, reason: 'no-material', message: `${f.name}要一份收成 —— 先去收点菜` };
     }
-
     this.inventory.remove(raw.itemId, 1);
-    const res = this.inventory.add(rule.outItemId, rule.outQty);
-    if (!res.ok) {
-      this.inventory.add(raw.itemId, 1);
-      return { ok: false, reason: 'bag-full', message: '背包放不下了 —— 去货郎那儿卖掉一些' };
-    }
-
-    this.commit(f, spotIndex);
+    this.brews.set(key, { itemId: raw.itemId, startDay: this.time.currentDay });
     const rawName = ITEM_BY_ID.get(raw.itemId)?.name ?? raw.itemId;
-    const outName = ITEM_BY_ID.get(rule.outItemId)?.name ?? rule.outItemId;
     return {
       ok: true,
-      message: `${f.name}${f.verb}：1 份${rawName} → ${outName} ×${rule.outQty}`,
-      gained: { itemId: rule.outItemId, qty: rule.outQty },
+      message: `把${rawName}放进酱缸 —— 满 ${rule.agedAfterDays} 天是陈酱，${rule.oldAfterDays} 天是老酱`,
     };
+  }
+
+  /** 入缸 days 天，起出来是什么 */
+  private brewOutput(rule: NonNullable<Facility['brew']>, days: number): string {
+    if (days >= rule.oldAfterDays) return AGED_IDS.preserveOld;
+    if (days >= rule.agedAfterDays) return AGED_IDS.preserveAged;
+    return WILD_IDS.preserve;
+  }
+
+  /** 背包里最该下缸的那一份（售价最高的未加工收成），没有就是 undefined */
+  private bestBrewable(): { itemId: string } | undefined {
+    // 只认未加工的收成：成品（酱菜/陈酱/老酱/豆腐/干货/鱼干）不再回锅，
+    // 鲜鱼与大鱼也不进酱缸 —— 鱼走的是「晒成鱼干」那条链
+    const excluded = new Set<string>([
+      WILD_IDS.preserve,
+      AGED_IDS.preserveAged,
+      AGED_IDS.preserveOld,
+      FISH_ID,
+      BIG_FISH_ID,
+      ...Object.values(PROCESSED_IDS),
+    ]);
+    const slots = this.inventory.produces().filter((s) => !excluded.has(s.itemId));
+    if (slots.length === 0) return undefined;
+    return slots
+      .slice()
+      .sort((a, b) => (ITEM_BY_ID.get(b.itemId)?.price ?? 0) - (ITEM_BY_ID.get(a.itemId)?.price ?? 0))[0];
+  }
+
+  /**
+   * 某只缸现在什么状态（空 = null）。
+   * 界面拿它画缸口的颜色、写「还要几天」—— 玩家不必问「这缸腌了几天」。
+   */
+  brewInfo(f: Facility, spotIndex: number): BrewInfo | null {
+    const rule = f.brew;
+    const cur = this.brews.get(this.spotKey(f, spotIndex));
+    if (!rule || !cur) return null;
+    const days = Math.max(0, this.time.currentDay - cur.startDay);
+    const stage: BrewInfo['stage'] =
+      days >= rule.oldAfterDays ? 'old' : days >= rule.agedAfterDays ? 'aged' : 'fresh';
+    const nextStageIn =
+      stage === 'old' ? undefined : (stage === 'aged' ? rule.oldAfterDays : rule.agedAfterDays) - days;
+    return {
+      itemId: cur.itemId,
+      days,
+      outItemId: this.brewOutput(rule, days),
+      nextStageIn,
+      stage,
+    };
+  }
+
+  /** 某处带酱缸的设施一共几只缸 / 几只有内容（界面写「空缸 2/3」） */
+  brewCounts(f: Facility): { total: number; filled: number } {
+    const total = f.brew ? this.spotCount(f) : 0;
+    if (!total) return { total: 0, filled: 0 };
+    let filled = 0;
+    for (let i = 0; i < total; i += 1) {
+      if (this.brews.has(this.spotKey(f, i))) filled += 1;
+    }
+    return { total, filled };
   }
 
   /**
@@ -563,6 +704,7 @@ export class FacilitySystem {
     this.used.clear();
     this.hitCounts.clear();
     this.regrow.clear();
+    this.brews.clear();
     this.usedDay = day;
   }
 
@@ -572,6 +714,9 @@ export class FacilitySystem {
       used: Object.fromEntries(this.used),
       hits: Object.fromEntries(this.hitCounts),
       regrow: Object.fromEntries(this.regrow),
+      brews: Object.fromEntries(
+        [...this.brews].map(([k, v]) => [k, { itemId: v.itemId, day: v.startDay }]),
+      ),
     };
   }
 
@@ -585,12 +730,19 @@ export class FacilitySystem {
     this.used.clear();
     this.hitCounts.clear();
     this.regrow.clear();
+    this.brews.clear();
     this.usedDay = today;
     if (!data) return;
 
     // 再生表先恢复：它不受「存档是不是今天的」影响
     for (const [k, day] of Object.entries(data.regrow ?? {})) {
       if (Number.isFinite(day) && day > 0) this.regrow.set(k, day);
+    }
+    // 酱缸同理：存的是入缸那天，跨天也不用补偿
+    for (const [k, v] of Object.entries(data.brews ?? {})) {
+      if (v && typeof v.itemId === 'string' && Number.isFinite(v.day)) {
+        this.brews.set(k, { itemId: v.itemId, startDay: v.day });
+      }
     }
 
     if (data.day !== today) return;

@@ -119,6 +119,7 @@ export const MATERIAL_IDS = {
  * 与酱菜同属「加工品」，不再作为晒场腌制的原料二次回锅（见 facilitySystem 排除名单）。
  */
 export const PROCESSED_IDS = {
+
   /** 豆腐：黄豆磨制 */
   tofu: 'produce:tofu',
   /** 干辣椒：辣椒晒制 */
@@ -128,6 +129,27 @@ export const PROCESSED_IDS = {
   /** 鱼干：鲜鱼风干 */
   fishDried: 'produce:fish-dried',
 } as const;
+
+/**
+ * 酱缸的成熟档位（2026-11-20，晒场机制重做）。
+ *
+ * 原来晒场是「点一下坛子，收成当场变酱菜」—— 没有等待、没有选择，
+ * 和配方面板里的「辣椒→干辣椒」是同一件事的两种入口，读不出「晒场」二字。
+ *
+ * 现在晒场的三只缸是**发酵容器**：放一份收成进去，日子越久越值钱。
+ * 三个档位各是一件独立物品（而不是给一件物品动态改价）——
+ * 卖价、图鉴、送礼全都复用既有物品系统，不必再给经济层开一个口子。
+ */
+export const AGED_IDS = {
+  /** 陈酱：入缸 3 天起 */
+  preserveAged: 'produce:preserve-aged',
+  /** 老酱：入缸 6 天起，一缸酱的终点 */
+  preserveOld: 'produce:preserve-old',
+} as const;
+
+/** 渡口撒网才网得到的大鱼（2026-11-20）：深水才有，河边抛竿钓不上来 */
+export const BIG_FISH_ID = 'produce:bigfish';
+
 
 function seed(cropId: string, name: string, price: number): ItemConfig {
   return { id: seedId(cropId), kind: 'seed', cropId, name: `${name}种子`, price };
@@ -190,6 +212,11 @@ const MISC_ITEMS: readonly ItemConfig[] = [
   { id: WILD_IDS.mushroom, kind: 'produce', cropId: 'wild', name: '蘑菇', price: 12 },
   { id: WILD_IDS.egg, kind: 'produce', cropId: 'wild', name: '鸡蛋', price: 14 },
   { id: WILD_IDS.preserve, kind: 'produce', cropId: 'wild', name: '酱菜', price: 45 },
+  // 酱缸的两档陈化（2026-11-20）：时间就是这份差价
+  { id: AGED_IDS.preserveAged, kind: 'produce', cropId: 'wild', name: '陈酱', price: 65, desc: '酱缸里放满 3 天的酱，比新酱醇' },
+  { id: AGED_IDS.preserveOld, kind: 'produce', cropId: 'wild', name: '老酱', price: 90, desc: '酱缸里放满 6 天的酱，一缸的终点' },
+  // 渡口撒网：深水大鱼，价高于河边抛竿的小鱼（多花一份鱼饵与一份等待）
+  { id: BIG_FISH_ID, kind: 'produce', cropId: 'fish', name: '河鲤', price: 30, desc: '渡口撒网才有的深水鱼' },
   { id: PROCESSED_IDS.tofu, kind: 'produce', cropId: 'wild', name: '豆腐', price: 26 },
   { id: PROCESSED_IDS.chiliDried, kind: 'produce', cropId: 'wild', name: '干辣椒', price: 34 },
   { id: PROCESSED_IDS.jam, kind: 'produce', cropId: 'wild', name: '果酱', price: 20 },

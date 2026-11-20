@@ -1,5 +1,5 @@
 import { TILE } from '../config';
-import { BAIT_ID, FISH_ID, MATERIAL_IDS, WILD_IDS } from './items';
+import { BAIT_ID, BIG_FISH_ID, MATERIAL_IDS, WILD_IDS } from './items';
 import type { ToolId } from './tools';
 
 /**
@@ -46,7 +46,7 @@ import type { ToolId } from './tools';
 export type FacilityKind = 'orchard' | 'coop' | 'workshop' | 'woods' | 'grove' | 'dock';
 
 /** 交互的种类，决定结算走哪条分支 */
-export type FacilityAction = 'gather' | 'craft' | 'sell';
+export type FacilityAction = 'gather' | 'craft' | 'brew';
 
 /** 产出物的样子（对应 art.ts 里 makePickupTextures 生成的那套图标） */
 export type PickupIcon = 'berry' | 'mushroom' | 'egg' | 'preserve' | 'fish';
@@ -158,6 +158,29 @@ export interface Facility {
    * 多个工具都可采时，产出由 use() 里的分流决定（斧头 → 木料，其余 → 林间产出）。
    */
   tools?: readonly ToolId[];
+  /**
+   * brew（酱缸发酵，2026-11-20）：
+   * 把一份收成放进缸里，按**放了多少个游戏日**分档出货。
+   *
+   * 为什么不是「点一下当场变酱菜」：腌菜本来就要时间，
+   * 当场变酱读起来像变戏法，也让「晒场」这个词失去意义 —— 它在晒什么？
+   * 给了等待，玩家才有「什么时候起缸」这个决定：
+   * 急着换钱就起新酱，忍住几天就是陈酱、老酱。
+   */
+  brew?: {
+    /** 入缸几天起算陈酱 */
+    agedAfterDays: number;
+    /** 入缸几天起算老酱 */
+    oldAfterDays: number;
+  };
+  /**
+   * 鱼汛（渡口，2026-11-20）：网不是撒在哪都行，鱼群只在某几处。
+   *
+   * 有这项的设施，点位不再是「拿走了等几天长回来」，
+   * 而是**每天按 period 轮换**——今天这两处有鱼汛、明天换到别处。
+   * 玩家要看水面（冒泡的水花）决定往哪撒网，而不是站定按空格。
+   */
+  tide?: { period: number };
 }
 
 export const FACILITIES: readonly Facility[] = [
@@ -210,16 +233,15 @@ export const FACILITIES: readonly Facility[] = [
     x: 44,
     y: 17,
     radius: 4,
+    // 三只酱缸各算一个「位置」。次数上限仍是 3，但实际多少取决于空缸：
+    // 三只都满着，今天就是 0 次（见 FacilitySystem.remaining 对 brew 的处理）
     dailyUses: 3,
-    // 晒场的产出物（待腌的坛子）4 天回一坛（2026-10-09 补上）。
-    // 不写就退回默认的 1 天 —— 等于「今天腌完，明天睡一觉又是满的」，
-    // 读起来像刷新而不是发酵。腌菜本来就该等几天。
-    regrowDays: 4,
-    action: 'craft',
-    verb: '腌制',
-    // 一份收成 → 一份酱菜。赚的是差价，代价是一天两次的机会
-    craft: { needsKind: 'produce', outItemId: WILD_IDS.preserve, outQty: 1 },
-    // 空手可做：腌菜要的是原料，不是农具（2026-10-09：坛子点 2→3）
+    action: 'brew',
+    verb: '起酱',
+    // 放 3 天出陈酱、6 天出老酱（2026-11-20 重做：原来的「点一下当场变酱菜」
+    // 既没有等待、也没有选择，和配方面板里的晒制重复）
+    brew: { agedAfterDays: 3, oldAfterDays: 6 },
+    // 空手可做：腌菜要的是原料和时间，不是农具
     visual: { icon: 'preserve', spots: [at(42, 16), at(44, 15), at(45, 18)] },
   },
   {
@@ -322,17 +344,21 @@ export const FACILITIES: readonly Facility[] = [
     x: 40,
     y: 66,
     radius: 7,
-    dailyUses: 3,
+    // 每天只有一处鱼汛（三处轮转）：能网几次取决于今天鱼群在哪，
+    // 而不是「今天还有 3 次额度」（见 tide 与 FacilitySystem.hasTide）
+    dailyUses: 1,
     action: 'gather',
-    verb: '下网',
-    yields: [{ itemId: FISH_ID, qty: 1 }],
-    // 下网的两处网次日重新下 —— 鱼是游过来的，不是长出来的，
-    // 所以它也保持 1 天（与鸡舍同理）
-    regrowDays: 1,
-    // 要鱼饵：不是白给，但比河边抛竿省事 —— 走远路换手感，两条钓鱼路径各有取舍
+    verb: '撒网',
+    // 网到的是**深水大鱼**，不是河边抛竿那种小鱼 ——
+    // 原来两边都给同一件「鲜鱼」，渡口就只是「不用玩抛竿的钓鱼」，纯重复
+    yields: [{ itemId: BIG_FISH_ID, qty: 1 }],
+    // 要鱼饵：撒网要有饵，这条保留（但不再要钓竿 —— 拿竿撒网说不通）
     requires: { itemId: BAIT_ID, name: '鱼饵' },
-    tool: 'rod',
-    // 下网点画在水面上（row≥70 是河面），不再像一条鱼搁在陆地上
+    // 撒得出四格远：点位画在水面（71–73 行），玩家最多站到 69 行，
+    // 最远那处网点的纵向差就是 4 格 —— 少一格它就成了「看得见撒不到」
+    reach: 4,
+    // 三处点位每 3 天轮一遍：今天东边有鱼汛，明天就换到别处
+    tide: { period: 3 },
     visual: { icon: 'fish', spots: [at(32, 71), at(37, 73), at(55, 72)] },
   },
 ];

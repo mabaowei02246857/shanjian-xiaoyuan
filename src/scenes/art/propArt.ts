@@ -1,0 +1,108 @@
+/**
+ * 晒场 / 渡口 / 村落的中式器物插画资源表（2026-11-20）。
+ *
+ * 这些位置原来是 Graphics 画的纯色方块 —— 陶缸是「深棕矩形 + 两层台阶」，
+ * 晒匾是「浅棕矩形 + 一边框」，摊位是「三层色条」。在 5 倍相机下全是色块，
+ * 和已经换成插画的房子、树、鸡鸭、角色躯干完全不是一套语言。
+ *
+ * 贴图尺寸已按调用处的用法反算（缸 34 高、匾 28 高、晒秋架 40 高、
+ * 竹 66 高、水车 56 高、灯笼 26 高、摊 72 高），
+ * 调用方直接按世界像素摆放，不再二次 setScale。
+ */
+import bambooUrl from '../../assets/props/bamboo.png?inline';
+import bridgePropUrl from '../../assets/props/bridge.png?inline';
+import chickenPropUrl from '../../assets/props/chicken.png?inline';
+import cowPropUrl from '../../assets/props/cow.png?inline';
+import jarUrl from '../../assets/props/jar.png?inline';
+import lanternUrl from '../../assets/props/lantern.png?inline';
+import npcChenUrl from '../../assets/props/npc-chen.png?inline';
+import npcManUrl from '../../assets/props/npc-man.png?inline';
+import npcYunUrl from '../../assets/props/npc-yun.png?inline';
+import pigPropUrl from '../../assets/props/pig.png?inline';
+import rackUrl from '../../assets/props/rack.png?inline';
+import stallUrl from '../../assets/props/stall.png?inline';
+import trayUrl from '../../assets/props/tray.png?inline';
+import treeOakUrl from '../../assets/props/tree-oak.png?inline';
+import treePineUrl from '../../assets/props/tree-pine.png?inline';
+import waterwheelUrl from '../../assets/props/waterwheel.png?inline';
+
+export interface PropArtAsset {
+  key: string;
+  url: string;
+}
+
+/** 陶土酱缸（斗笠盖 + 红绳 + 「酱」字）：晒场三只，也是可交互点位本体 */
+export const PROP_JAR: PropArtAsset = { key: 'sjy-prop-jar', url: jarUrl };
+
+/** 竹编晒匾（摊着红辣椒与南瓜片）：晒场随手摆两三只 */
+export const PROP_TRAY: PropArtAsset = { key: 'sjy-prop-tray', url: trayUrl };
+
+/** 晒秋竹架（挂辣椒串 / 玉米 / 葫芦）：晒场的竖向景物 */
+export const PROP_RACK: PropArtAsset = { key: 'sjy-prop-rack', url: rackUrl };
+
+/** 中式竹丛：村口与河岸的绿化 */
+export const PROP_BAMBOO: PropArtAsset = { key: 'sjy-prop-bamboo', url: bambooUrl };
+
+/** 木制水车：渡口引水用，轮子会转 */
+export const PROP_WATERWHEEL: PropArtAsset = { key: 'sjy-prop-waterwheel', url: waterwheelUrl };
+
+/** 红灯笼：挂在集市摊棚的檐杆下 */
+export const PROP_LANTERN: PropArtAsset = { key: 'sjy-prop-lantern', url: lanternUrl };
+
+/** 乡集布棚摊（米瓦 + 靛蓝布顶、筐菜、木案、秤杆）：替代原来的三顶色条伞 */
+export const PROP_STALL: PropArtAsset = { key: 'sjy-prop-stall', url: stallUrl };
+
+/** 可砍阔叶树（树疤 + 团簇树冠 + 根部短草）：树林的两个变体之一 */
+export const PROP_TREE_OAK: PropArtAsset = { key: 'sjy-prop-tree-oak', url: treeOakUrl };
+
+/** 可砍松柏（弯干 + 三层云片针叶）：树林的另一变体，中式山野的常见树 */
+export const PROP_TREE_PINE: PropArtAsset = { key: 'sjy-prop-tree-pine', url: treePineUrl };
+
+/**
+ * 三位邻居的全身插画（2026-11-20）。
+ *
+ * 原先是 makeNpcTextures 画的方块小人：一顶方块帽 + 一块纯色身体 +
+ * 两条深色裤腿。玩家自己已经是「草帽 + 衬衫 + 背带裤」的插画躯干，
+ * 一屏里站着两种画风的人，NPC 那边的方块感特别扎眼。
+ * 现在按 NPC id 给每人一张全身插画，与角色同一套语言（粗描边 + 扁平色块）。
+ */
+export const NPC_ART: Record<string, PropArtAsset> = {
+  N01: { key: 'sjy-npc-chen', url: npcChenUrl },
+  N02: { key: 'sjy-npc-yun', url: npcYunUrl },
+  N03: { key: 'sjy-npc-man', url: npcManUrl },
+};
+
+/** 缺图（单文件版 / 加载失败）时回退 makeNpcTextures 的方块小人 */
+export const NPC_ART_LIST: PropArtAsset[] = Object.values(NPC_ART);
+
+/**
+ * 院子里三只家畜的插画（2026-11-20）。
+ *
+ * 原来是 style/*.png 的 16px 像素帧、2.4–2.7 倍放大 —— 一格鸡被拉到 25px，
+ * 每根羽毛都是一块方形色，是全场最明显的「像素残留」。
+ * 换成按世界像素出图的插画后，调用处不再乘放大系数（scale = 1）。
+ */
+export const PROP_COW: PropArtAsset = { key: 'sjy-prop-cow', url: cowPropUrl };
+export const PROP_PIG: PropArtAsset = { key: 'sjy-prop-pig', url: pigPropUrl };
+export const PROP_CHICKEN: PropArtAsset = { key: 'sjy-prop-chicken', url: chickenPropUrl };
+
+/** 院中池塘上的中式小板桥：原来的 style/bridge 是像素帧，缩 0.68 后满桥面都是方块 */
+export const PROP_BRIDGE: PropArtAsset = { key: 'sjy-prop-bridge', url: bridgePropUrl };
+
+/** 场景 preload 逐一 load.image；create 里统一切线性过滤（柔边描边图放大不能走 NEAREST） */
+export const PROP_ART_LIST: PropArtAsset[] = [
+  PROP_JAR,
+  PROP_TRAY,
+  PROP_RACK,
+  PROP_BAMBOO,
+  PROP_WATERWHEEL,
+  PROP_LANTERN,
+  PROP_STALL,
+  PROP_TREE_OAK,
+  PROP_TREE_PINE,
+  ...NPC_ART_LIST,
+  PROP_COW,
+  PROP_PIG,
+  PROP_CHICKEN,
+  PROP_BRIDGE,
+];

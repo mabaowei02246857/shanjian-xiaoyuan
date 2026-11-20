@@ -26,3 +26,4 @@ export * from './art/yardStyle';
 export * from './art/toolIcons';
 export * from './art/charArt';
 export * from './art/debrisArt';
+export * from './art/propArt';

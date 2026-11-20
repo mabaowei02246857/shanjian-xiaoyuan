@@ -1,7 +1,9 @@
 import { describe, expect, it } from 'vitest';
 
 import { FACILITIES, facilityById } from '../src/data/facilities';
-import { BAIT_ID, FISH_ID, MATERIAL_IDS, PROCESSED_IDS, WILD_IDS, produceId } from '../src/data/items';
+import { TILE } from '../src/config';
+import { RIVERBANK_RECT } from '../src/data/worldMap';
+import { AGED_IDS, BAIT_ID, BIG_FISH_ID, FISH_ID, MATERIAL_IDS, PROCESSED_IDS, WILD_IDS, produceId } from '../src/data/items';
 import { SaveSystem } from '../src/systems/saveSystem';
 import { TOOLS_BY_ID, toolHotkey, type ToolId } from '../src/data/tools';
 import { upgrades } from '../src/session';
@@ -74,6 +76,12 @@ describe('设施表本身', () => {
         }
         continue;
       }
+      // 鱼汛例外（2026-11-20）：渡口画了三处水面，每天只有一处有鱼群，
+      // 「三个点、一天一次」对得上 —— 玩家看到冒水花那处就知道能撒
+      if (x.tide) {
+        expect(x.visual.spots.length, `${x.name} 至少要有一处水面可撒网`).toBeGreaterThan(1);
+        continue;
+      }
       expect(
         x.visual.spots.length,
         `${x.name} 画了 ${x.visual.spots.length} 个产出物，但每日 ${x.dailyUses} 次`,
@@ -109,18 +117,23 @@ describe('工具前置 —— 拿错工具就干不了活', () => {
     expect(use(w, 'orchard', 'basket').ok).toBe(true);
   });
 
-  it('没声明工具的设施（晒场）空手也能用', () => {
+  it('没声明工具的设施（晒场/渡口）不看手里拿什么', () => {
+    // 2026-11-20：晒场改成酱缸发酵、渡口改成撒网，两者都不再用农具 ——
+    // 「撒网要拿钓竿」「腌菜要拿锄头」本来就说不过去
+    expect(f('workshop').tool, '晒场要的是原料与时间，不是农具').toBeUndefined();
+    expect(f('dock').tool, '撒网要网，不是钓竿').toBeUndefined();
+
     const w = makeWorld();
     w.inventory.add(produceId('C03'), 1);
-    expect(f('workshop').tool, '晒场要的是原料，不是农具').toBeUndefined();
-    expect(w.facility.use(f('workshop')).ok).toBe(true);
+    // 拿着锄头也能往缸里放东西：工具既不拦，也不参与结算
+    expect(w.facility.use(f('workshop'), 'hoe', 0).ok).toBe(true);
   });
 
-  it('工具校验排在材料校验之前（先说更靠前的那件事）', () => {
+  it('晒场只认原料：没有收成时给的是「先去收菜」，不是工具提示', () => {
     const w = makeWorld();
-    // 渡口既缺鱼饵又拿错工具 —— 应当报工具，因为换工具是玩家马上能做的一步
-    const r = w.facility.use(f('dock'), 'hoe');
-    expect(r.reason).toBe('wrong-tool');
+    const r = w.facility.use(f('workshop'), 'hoe', 0);
+    expect(r.ok).toBe(false);
+    expect(r.reason).toBe('no-material');
   });
 });
 
@@ -184,16 +197,45 @@ describe('采集类：果园 / 鸡舍 / 林间 / 渡口', () => {
     expect(r.reason).toBe('missing-item');
     // 提示里要写清「去哪儿弄」，不能只说「不能这样做」
     expect(r.message).toContain('小满');
-    expect(w.inventory.countOf(FISH_ID)).toBe(0);
+    expect(w.inventory.countOf(BIG_FISH_ID)).toBe(0);
   });
 
-  it('渡口有鱼饵时消耗 1 个换 1 条鱼', () => {
+  it('渡口有鱼饵时消耗 1 个换 1 条深水鱼（不再是河边那种小鱼）', () => {
     const w = makeWorld();
     w.inventory.add(BAIT_ID, 2);
     const r = use(w, 'dock');
     expect(r.ok).toBe(true);
-    expect(w.inventory.countOf(FISH_ID)).toBe(1);
+    // 2026-11-20：渡口改成撒网网大鱼 —— 原来两边都给「鲜鱼」，
+    // 渡口就只是「不用玩抛竿的钓鱼」，纯重复
+    expect(w.inventory.countOf(BIG_FISH_ID)).toBe(1);
+    expect(w.inventory.countOf(FISH_ID)).toBe(0);
     expect(w.inventory.countOf(BAIT_ID)).toBe(1);
+  });
+
+  it('渡口三处水面都够得着（画在水面上不等于撒得到）', () => {
+    // 2026-11-20 的老 bug：网点画在 71–73 行，而玩家最多站到 69 行，
+    // 原来 reach 只有 1 格（32px），最远那处差 128px —— 渡口其实一直点不到。
+    // 这条断言把「看得见 / 够得着」绑在一起，别再靠 feel 判断
+    const dock = f('dock');
+    const shoreY = (RIVERBANK_RECT.y2 + 0.5) * TILE;
+    for (const s of dock.visual!.spots) {
+      const dy = Math.abs(s.y - shoreY);
+      expect(dy, `网点 y=${s.y} 离岸边 ${dy}px，reach 只有 ${(dock.reach ?? 1) * TILE}px`).toBeLessThanOrEqual(
+        (dock.reach ?? 1) * TILE,
+      );
+    }
+  });
+
+  it('鱼汛每天轮转：三处水面里恰好一处有鱼', () => {
+    const w = makeWorld();
+    const dock = f('dock');
+    const today = w.facility.availableSpotIndices(dock);
+    expect(today, '今天该恰好有一处冒水花').toHaveLength(1);
+    // 第二天换地方（而不是「同一个点永远是鱼窝」）
+    w.time.advanceDay();
+    const tomorrow = w.facility.availableSpotIndices(dock);
+    expect(tomorrow).toHaveLength(1);
+    expect(tomorrow[0], '鱼汛没有轮转，玩家学不到「看水面」这件事').not.toBe(today[0]);
   });
 
   it('背包满时失败，且不算用掉当日那一次机会', () => {
@@ -213,43 +255,131 @@ describe('采集类：果园 / 鸡舍 / 林间 / 渡口', () => {
   });
 });
 
-describe('晒场：把收成加工成酱菜', () => {
-  it('消耗一份收成产出一份酱菜', () => {
+describe('晒场：酱缸发酵（2026-11-20 重做）', () => {
+  const workshop = () => f('workshop');
+
+  it('空缸放一份收成：原料进缸，**不当场**变酱', () => {
     const w = makeWorld();
     w.inventory.add(produceId('C03'), 2);
-    const r = use(w, 'workshop');
+    const r = w.facility.brewAt(workshop(), 0);
     expect(r.ok).toBe(true);
-    expect(w.inventory.countOf(WILD_IDS.preserve)).toBe(1);
     expect(w.inventory.countOf(produceId('C03'))).toBe(1);
+    // 🔴 核心断言：放进去 ≠ 拿到酱。
+    // 旧机制「点一下当场变酱菜」正是「没有逻辑」的来源 —— 腌菜不需要时间，
+    // 「晒场」二字就无从解释，也没有「什么时候起缸」这个决定
+    expect(w.inventory.countOf(WILD_IDS.preserve)).toBe(0);
+    expect(w.facility.brewInfo(workshop(), 0)?.days).toBe(0);
   });
 
-  it('背包里没有收成时失败，并提示先去收菜', () => {
+  it('入缸越久越值钱：当天 = 新酱、满 3 天 = 陈酱、满 6 天 = 老酱', () => {
     const w = makeWorld();
-    const r = use(w, 'workshop');
+    w.inventory.add(produceId('C03'), 1);
+    w.facility.brewAt(workshop(), 0);
+    // 当天就起：新酱
+    expect(w.facility.brewInfo(workshop(), 0)?.outItemId).toBe(WILD_IDS.preserve);
+    expect(w.facility.brewInfo(workshop(), 0)?.stage).toBe('fresh');
+    for (let i = 0; i < 3; i += 1) w.time.advanceDay();
+    expect(w.facility.brewInfo(workshop(), 0)?.stage).toBe('aged');
+    expect(w.facility.brewInfo(workshop(), 0)?.outItemId).toBe(AGED_IDS.preserveAged);
+    for (let i = 0; i < 3; i += 1) w.time.advanceDay();
+    expect(w.facility.brewInfo(workshop(), 0)?.stage).toBe('old');
+    expect(w.facility.brewInfo(workshop(), 0)?.outItemId).toBe(AGED_IDS.preserveOld);
+    expect(w.facility.brewInfo(workshop(), 0)?.nextStageIn).toBeUndefined();
+
+    const r = w.facility.brewAt(workshop(), 0);
+    expect(r.ok).toBe(true);
+    expect(w.inventory.countOf(AGED_IDS.preserveOld)).toBe(1);
+    expect(w.facility.brewInfo(workshop(), 0), '起酱后缸要空出来').toBeNull();
+  });
+
+  it('起缸按当时的天数给档，中途不升级也不会替玩家「攒着」', () => {
+    const w = makeWorld();
+    w.inventory.add(produceId('C03'), 1);
+    w.facility.brewAt(workshop(), 0);
+    w.time.advanceDay();
+    w.time.advanceDay();
+    const r = w.facility.brewAt(workshop(), 0);
+    expect(r.ok).toBe(true);
+    // 2 天还不到 3 天，只能给新酱 —— 差一天就是差一档，价格差 20 文
+    expect(w.inventory.countOf(WILD_IDS.preserve)).toBe(1);
+    expect(w.inventory.countOf(AGED_IDS.preserveAged)).toBe(0);
+  });
+
+  it('三只缸各自独立：一只在腌，别两只照样能放', () => {
+    const w = makeWorld();
+    w.inventory.add(produceId('C03'), 3);
+    w.facility.brewAt(workshop(), 0);
+    w.facility.brewAt(workshop(), 1);
+    expect(w.facility.brewCounts(workshop())).toEqual({ total: 3, filled: 2 });
+    expect(w.facility.remaining(workshop()), '空缸数为准').toBe(1);
+    w.facility.brewAt(workshop(), 2);
+    expect(w.facility.remaining(workshop())).toBe(0);
+    // 满了再放 → 没有空缸，明确说「都在腌」
+    const r = w.facility.brewAt(workshop(), 0);
+    expect(r.ok).toBe(true); // 0 号缸有内容 → 这是起酱，不是「没空缸」
+  });
+
+  it('没有收成时失败，并提示先去收菜', () => {
+    const w = makeWorld();
+    const r = w.facility.brewAt(workshop(), 0);
     expect(r.ok).toBe(false);
     expect(r.reason).toBe('no-material');
     expect(r.message).toContain('收');
   });
 
-  it('不会拿酱菜去腌酱菜（自产自销的循环）', () => {
+  it('不会拿酱菜/陈酱/老酱去腌（自产自销的循环）', () => {
     const w = makeWorld();
     w.inventory.add(WILD_IDS.preserve, 3);
-    const r = use(w, 'workshop');
+    w.inventory.add(AGED_IDS.preserveAged, 1);
+    w.inventory.add(AGED_IDS.preserveOld, 1);
+    const r = w.facility.brewAt(workshop(), 0);
     expect(r.ok).toBe(false);
+    expect(r.reason).toBe('no-material');
     expect(w.inventory.countOf(WILD_IDS.preserve)).toBe(3);
   });
 
-  it('加工成品（豆腐/干辣椒/果酱/鱼干）也不回锅再腌', () => {
+  it('加工成品（豆腐/干辣椒/果酱/鱼干）与鱼都不回锅下缸', () => {
     const w = makeWorld();
     for (const id of Object.values(PROCESSED_IDS)) {
       w.inventory.add(id, 2);
     }
-    const r = use(w, 'workshop');
+    w.inventory.add(FISH_ID, 2);
+    w.inventory.add(BIG_FISH_ID, 1);
+    const r = w.facility.brewAt(workshop(), 0);
     expect(r.ok).toBe(false);
     expect(r.reason).toBe('no-material');
     for (const id of Object.values(PROCESSED_IDS)) {
       expect(w.inventory.countOf(id)).toBe(2);
     }
+  });
+
+  it('好料先下缸：背包里有多份收成时，放进去的是售价最高的那份', () => {
+    const w = makeWorld();
+    w.inventory.add(produceId('C01'), 1); // 黄瓜 12 文
+    w.inventory.add(produceId('C07'), 1); // 南瓜 36 文
+    w.facility.brewAt(workshop(), 0);
+    expect(w.facility.brewInfo(workshop(), 0)?.itemId).toBe(produceId('C07'));
+    expect(w.inventory.countOf(produceId('C01'))).toBe(1);
+  });
+
+  it('存档往返：缸里的内容与入缸那天都保住（跨天不补偿天数）', () => {
+    const w = makeWorld();
+    w.inventory.add(produceId('C04'), 1);
+    w.facility.brewAt(workshop(), 1);
+    const startDay = w.time.currentDay;
+    w.time.advanceDay();
+    w.time.advanceDay();
+
+    const saved = JSON.parse(JSON.stringify(w.facility.toJSON()));
+    // 存的是**入缸那天**而不是倒计时 —— 关游戏几天再回来，天数照样对得上
+    const one = (saved.brews as Record<string, { itemId: string; day: number }>)['workshop:1'];
+    expect(one.itemId).toBe(produceId('C04'));
+    expect(one.day).toBe(startDay);
+
+    const w2 = makeWorld();
+    w2.facility.load(saved, w.time.currentDay);
+    expect(w2.facility.brewCounts(workshop())).toEqual({ total: 3, filled: 1 });
+    expect(w2.facility.brewInfo(workshop(), 1)?.itemId).toBe(produceId('C04'));
   });
 });
 
@@ -375,6 +505,10 @@ describe('树林（2026-10-04 合并林间与树林）：拿什么工具决定�
     // 这个断言防的是「又有人加了新设施但忘了配周期」：
     // 那处设施会静默退化成次日回满，而且**所有测试都照样通过**。
     for (const f of FACILITIES) {
+      // 酱缸与鱼汛两类没有「点位被拿走、等几天再长回来」这回事（2026-11-20）：
+      //   - 酱缸常驻：产出节奏由入缸天数决定
+      //   - 鱼汛每天轮转：点位不是长出来的，是鱼群游到哪
+      if (f.brew || f.tide) continue;
       expect(f.regrowDays, `设施「${f.name}」没写 regrowDays → 会退化成换日就满`).toBeDefined();
     }
   });

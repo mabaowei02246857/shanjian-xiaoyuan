@@ -120,6 +120,23 @@ import pigStyleUrl from '../assets/style/pig.png?inline';
 import { TOOL_GRIP, TOOL_ICON, TOOL_ICON_LIST } from './art/toolIcons';
 import { BODY_ART_LIST } from './art/charArt';
 import { DEBRIS_ART_LIST } from './art/debrisArt';
+import {
+  NPC_ART,
+  PROP_ART_LIST,
+  PROP_BAMBOO,
+  PROP_BRIDGE,
+  PROP_CHICKEN,
+  PROP_COW,
+  PROP_JAR,
+  PROP_LANTERN,
+  PROP_PIG,
+  PROP_RACK,
+  PROP_STALL,
+  PROP_TRAY,
+  PROP_TREE_OAK,
+  PROP_TREE_PINE,
+  PROP_WATERWHEEL,
+} from './art/propArt';
 
 // ---------------------------------------------------------------------------
 // 绘制参数
@@ -169,6 +186,13 @@ const STEP_DISTANCE = 30;
  * 期间走路摆动自动暂停 —— 一边走一边抡读不出在干什么。
  */
 const SWING_MS = 320;
+/**
+ * 渡口撒网到收网之间的等待（2026-11-20）。
+ *
+ * 1.8 秒是手感值：短到不用干等，长到能看出「网确实在水里」——
+ * 再短就还是「点一下给鱼」，再长会让玩家以为网卡住了。
+ */
+const NET_WAIT_MS = 1800;
 
 /**
  * 农具要「指向」某个朝向时，在屏幕坐标系里的角度（x 向右为正、y 向下为正）。
@@ -386,6 +410,25 @@ export class FarmScene extends Phaser.Scene {
   private pickedSpots = new Map<string, Set<number>>();
   /** 上次砍/采的时间戳：抡斧节奏冷却，防止连点把树瞬间砍空（2026-10-09） */
   private lastFacilityHitAt = 0;
+  /**
+   * 酱缸旁的小字（2026-11-20）：写「腌了几天 / 再等几天成陈酱」。
+   *
+   * 光靠缸口变色说不清「还要几天」，而玩家站在缸前无从判断该不该起酱 ——
+   * 这类「等多久」在星露谷里也是靠牌子/文字回答的，不能让人猜。
+   */
+  private brewBadges: Phaser.GameObjects.Text[] = [];
+  /** 渡口鱼汛水面的水花标记，与 spots 同序（只对带 tide 的设施建） */
+  private tideMarks: Phaser.GameObjects.Container[] = [];
+  /**
+   * 撒在渡口水面上的那张网（2026-11-20）。
+   *
+   * 撒网不是一个「点一下给鱼」的按钮：网要沉一会儿，期间水面上有个浮标，
+   * 到点才起网。这样「撒」和「收」是两件事，玩家能看见自己的网在水里，
+   * 也能在等待的十几秒里去做别的事 —— 而不是站桩连点。
+   */
+  private netDrop:
+    | { facilityId: string; spotIndex: number; readyAt: number; mark: Phaser.GameObjects.Container }
+    | undefined;
   /** 黑夜遮罩：按当天进度从黄昏渐入到入夜（盖在场景上、UI 之下） */
   private nightOverlay!: Phaser.GameObjects.Rectangle;
   /** 天气氛围遮罩（B1）：晴透明 / 阴天灰 / 雨天冷蓝，深度在黑夜遮罩之下 */
@@ -530,6 +573,9 @@ export class FarmScene extends Phaser.Scene {
     // 与工具栏图标共用「生成图 → 去白底 → 按目标像素缩图 → 内联」这一条链路
     for (const body of BODY_ART_LIST) this.load.image(body.key, body.url);
     for (const art of DEBRIS_ART_LIST) this.load.image(art.key, art.url);
+    // 中式器物插画（酱缸 / 晒匾 / 晒秋架 / 竹丛 / 水车 / 灯笼 / 集市布棚）：
+    // 同样是「生成图 → 去白底 → 按目标像素缩图 → 内联」，替换原先的纯色方块
+    for (const art of PROP_ART_LIST) this.load.image(art.key, art.url);
   }
 
   create(): void {
@@ -540,6 +586,12 @@ export class FarmScene extends Phaser.Scene {
     // 插画杂物是柔边粗描边图形，必须逐张切线性过滤：默认的 NEAREST 会把
     // 24px 的草叶放大成台阶状色块，插画的意义就没了
     for (const art of DEBRIS_ART_LIST) {
+      if (this.textures.exists(art.key)) {
+        this.textures.get(art.key).setFilter(Phaser.Textures.FilterMode.LINEAR);
+      }
+    }
+    // 器物插画同理：32px 不到的缸、26px 的灯笼，NEAREST 放大后描边全是台阶
+    for (const art of PROP_ART_LIST) {
       if (this.textures.exists(art.key)) {
         this.textures.get(art.key).setFilter(Phaser.Textures.FilterMode.LINEAR);
       }
@@ -790,6 +842,8 @@ export class FarmScene extends Phaser.Scene {
     if (!this.inputGateOpen) return;
 
     this.animatePlayer(delta);
+    // 撒下去的网：到点自动起（见 tickNet）
+    this.tickNet();
 
     // 过渡状态兜底：黑幕已经透明却还标着「过渡中」= 状态不一致，1 秒后强制复位。
     // 这条不依赖定时器、也不挑「是谁把状态弄脏的」—— 只要出现不一致就自愈，
@@ -1660,28 +1714,30 @@ export class FarmScene extends Phaser.Scene {
       (WORKSHOP_RECT.y2 - WORKSHOP_RECT.y1 + 1) * TILE,
     );
 
-    // 晒场酱缸（2026-10-09）：原来只是一片空地，太简陋。
-    // 一排粗陶缸 + 缸口，腌菜/晒酱就靠它们；与可交互产出物 (42,16)/(45,18) 错开，不挡点击。
-    for (const [col, row] of [[43, 15], [45, 16], [46, 18]] as const) {
-      const cx = (col + 0.5) * TILE;
-      const cy = (row + 0.5) * TILE;
-      // 方块酱缸：缸身 + 缸口台阶
-      g.fillStyle(0x7a4a32, 1);
-      g.fillRect(cx - 11, cy - 8, 22, 17);
-      g.fillStyle(0x5a3222, 1);
-      g.fillRect(cx - 7, cy - 11, 13, 7);
-      g.fillStyle(0x3a1e12, 1);
-      g.fillRect(cx - 4, cy - 11, 9, 4);
+    // 晒场摆件（2026-11-20 插画化）：原来这里是一排「深棕矩形 + 两层台阶」的方块缸
+    // 和两块「浅棕矩形 + 一边框」的竹匾 —— 在 5 倍相机下全是色块，与已经换成插画的
+    // 房子、树、鸡鸭、角色躯干不是一套语言。
+    //
+    // 三只**可交互**的酱缸不在这里画：它们就是 facility 的产出物点位本体，
+    // 由 createFacilities 的 brew 分支直接摆缸的插画（点它 = 放料/起酱）。
+    // 这里只摆不参与判定的晒匾与晒秋架，让晒场看起来真在晒东西。
+    const traySpots: ReadonlyArray<readonly [number, number]> = [
+      [41.6, 16.8],
+      [46.4, 18.4],
+      [43.2, 19.1],
+    ];
+    for (const [tc, tr] of traySpots) {
+      this.add
+        .image((tc + 0.5) * TILE, (tr + 0.5) * TILE, PROP_TRAY.key)
+        .setOrigin(0.5, 0.7)
+        .setDepth(DEPTH_SCENERY + 0.4);
     }
-    // 晒匾：一块扁方块竹匾摊在边上，丰富晒场层次
-    for (const [col, row] of [[42, 18], [44, 15]] as const) {
-      const cx = (col + 0.5) * TILE;
-      const cy = (row + 0.5) * TILE;
-      g.fillStyle(0xc9a86a, 0.95);
-      g.fillRect(cx - 12, cy - 4, 24, 8);
-      g.lineStyle(1, 0x9a7d44, 0.9);
-      g.strokeRect(cx - 12, cy - 4, 24, 8);
-    }
+    // 晒秋架：两根竹竿挂辣椒串、玉米、葫芦 —— 晒场唯一竖起来的东西，
+    // 隔着一屏也能认出「这是晒场」，不用看牌子
+    this.add
+      .image((47 + 0.5) * TILE, (WORKSHOP_RECT.y2 + 0.9) * TILE, PROP_RACK.key)
+      .setOrigin(0.5, 1)
+      .setDepth(DEPTH_SCENERY + 0.4);
 
     // ---- 村东：树林（2026-10-04 合并林间 + 树林，捡菌与伐木同一处）----
     // 一整片林子的地面。原来是两块（林间 30–44、树林 45–49），
@@ -1765,22 +1821,22 @@ export class FarmScene extends Phaser.Scene {
       (MARKET_RECT.x2 - MARKET_RECT.x1 + 1) * TILE,
       (MARKET_RECT.y2 - MARKET_RECT.y1 + 1) * TILE,
     );
-    // 三顶摊位伞棚：靠颜色区分（与货郎摊的区分方式一致）
-    const stalls: Array<[number, number]> = [
-      [MARKET_RECT.x1 + 2, 0xa45252],
-      [MARKET_RECT.x1 + 6, 0x4e6b58],
-      [MARKET_RECT.x1 + 10, 0x8d5a3e],
-    ];
-    for (const [gx, color] of stalls) {
-      const x = (gx + 0.5) * TILE;
-      const y = (MARKET_RECT.y1 + 0.5) * TILE;
-      // 台阶式顶棚（逐层收窄横条，不用三角）
-      g.fillStyle(color, 0.95);
-      g.fillRect(x - 20, y - 2, 40, 6);
-      g.fillRect(x - 14, y - 8, 28, 6);
-      g.fillRect(x - 8, y - 14, 16, 6);
-      g.fillStyle(0x6b5a3a, 1);
-      g.fillRect(x - 1, y + 4, 3, 12);
+    // 摊位（2026-11-20 插画化）：原来是三顶「三层色条撑一根柱子」——
+    // 近看像一堆积木，远看是三块彩色横条，读不出「这是集市」。
+    // 换成中式乡集布棚插画（米瓦 + 靛蓝布顶、筐菜、木案、斜靠的秤杆），
+    // 三座沿集市顶行排开、间架 4 格，互不重叠。
+    for (const gx of [MARKET_RECT.x1 + 2, MARKET_RECT.x1 + 6, MARKET_RECT.x1 + 10]) {
+      const cx = (gx + 0.5) * TILE;
+      const baseY = (MARKET_RECT.y1 + 1.7) * TILE;
+      this.add
+        .image(cx, baseY, PROP_STALL.key)
+        .setOrigin(0.5, 1)
+        .setDepth(DEPTH_SCENERY + 0.3);
+      // 檐杆下挂一只红灯笼：中式乡集最直接的记号，也给摊位补一点暖色
+      this.add
+        .image(cx + 30, baseY - 56, PROP_LANTERN.key)
+        .setOrigin(0.5, 0)
+        .setDepth(DEPTH_SCENERY + 0.31);
     }
 
     // ---- 河东：渡口 ----
@@ -1799,6 +1855,22 @@ export class FarmScene extends Phaser.Scene {
     // 渡口不另立「回村里」路牌：河边已经有一块（createRiver），
     // 这里再立一块就是两块牌子、只有一个能用，是重复。渡口的交互点是
     // createFacilities 里那块「渡口 · 下网 今日 N/N」的设施牌
+
+    // 渡口的木水车（2026-11-20）：立在码头**西侧**的岸边，轮子贴水面 ——
+    // 河岸原本只有一条木板码头和一大片水，隔着屏幕看是「一条棕色横条」；
+    // 加一台提水车，这一带的用途（取水、灌溉、鱼汛）才看得出来。
+    // 放西侧而不是东侧：玩家站在渡口（约 36 格）时，东侧 42 格已经压到右侧面板底下
+    this.add
+      .image((DOCK_RECT.x1 - 1) * TILE, (WATER_RECT.y1 - 0.3) * TILE, PROP_WATERWHEEL.key)
+      .setOrigin(0.5, 1)
+      .setDepth(DEPTH_SCENERY + 0.5);
+    // 河岸竹丛：中式水岸的常见景，也是「岸边 ≠ 空地」的边界提示
+    for (const [bc, br] of [[27 * TILE, 69.5 * TILE], [47 * TILE, 69.4 * TILE]] as const) {
+      this.add
+        .image(bc, br, PROP_BAMBOO.key)
+        .setOrigin(0.5, 1)
+        .setDepth(DEPTH_SCENERY + 0.6);
+    }
   }
 
   /**
@@ -1814,6 +1886,8 @@ export class FarmScene extends Phaser.Scene {
   private createFacilities(): void {
     this.facilityLabels = [];
     this.facilityPickups.clear();
+    this.brewBadges = [];
+    this.tideMarks = [];
     const picks = makePickupTextures(this);
 
     for (const f of FACILITIES) {
@@ -1880,7 +1954,12 @@ export class FarmScene extends Phaser.Scene {
          */
         // 只有带树的设施（目前是合并后的树林）才需要树贴图
         const hasTrees = (f.woodSpots?.length ?? 0) > 0;
-        const groveKey = hasTrees ? makeSceneryTextures(this).tree : null;
+        // 树插画两个变体（阔叶 / 松柏），按点位序号轮换 —— 一片林子全长一个样
+        // 读起来像贴图铺地。缺图（file:// 单文件版、加载失败）回退程序化像素树
+        const groveArt = hasTrees
+          ? [PROP_TREE_OAK, PROP_TREE_PINE].filter((a) => this.textures.exists(a.key))
+          : [];
+        const groveFallback = hasTrees ? makeSceneryTextures(this).tree : null;
         this.facilityPickups.set(
           f.id,
           spots.map((s, i) => {
@@ -1893,10 +1972,22 @@ export class FarmScene extends Phaser.Scene {
             // 砍倒时也不必再改 scale（原来是靠 1.15/1 区分树与图标）
             const img = isTree
               ? this.add
-                  .image(s.x, s.y + 10, groveKey!)
+                  .image(
+                    s.x,
+                    s.y + 10,
+                    groveArt.length ? groveArt[i % groveArt.length].key : groveFallback!,
+                  )
                   .setOrigin(0.5, 1)
-                  .setScale(TREE_SCALE)
-              : this.add.image(s.x, s.y, picks[f.visual!.icon]);
+                  // 插画已按世界像素出图（62 高），不再放大；程序化树仍按 TREE_SCALE
+                  .setScale(groveArt.length ? 1 : TREE_SCALE)
+              // 酱缸（2026-11-20）：交互点位**本体就是那只缸** —— 原来点位是不可见的，
+              // 玩家点的是「一地空地上某个看不见的点」，全靠旁边另一排方块装饰缸暗示。
+              // 现在缸自己可点：看见哪只空、哪只满，也就不用猜点在哪
+              : f.brew
+                ? this.add
+                    .image(s.x, s.y + TILE / 2 - 2, PROP_JAR.key)
+                    .setOrigin(0.5, 1)
+                : this.add.image(s.x, s.y, picks[f.visual!.icon]);
             img.setDepth(DEPTH_SCENERY + 2).setInteractive({ useHandCursor: true });
 
             // 可砍的树要**看得出来能砍**（2026-10-04）。
@@ -1914,6 +2005,32 @@ export class FarmScene extends Phaser.Scene {
             return img;
           }),
         );
+      }
+
+      // 酱缸旁的小字：写缸里腌的是什么、已经几天、再等几天升级（2026-11-20）。
+      // 只在带 brew 的设施上建，且按点位序号与 pickups 一一对应
+      if (f.brew) {
+        this.brewBadges = spots.map((s) =>
+          // 缸顶上方 12px：缸贴图 34 高、底边落在格底，字挂在 s.y - 34 才不会压到
+          // 站在缸前的角色（原来的 -26 正好落在头顶高度）
+          addText(this, s.x, s.y - 34, '', {
+            fontFamily: FONT_FAMILY,
+            // 8px：缸旁的注脚，不能和人物抢视线（10px 时在缩放后压到脸上了）
+            fontSize: '8px',
+            color: '#f4e6c8',
+            align: 'center',
+            lineSpacing: 0,
+          })
+            .setOrigin(0.5, 1)
+            .setDepth(DEPTH_SCENERY + 3),
+        );
+      }
+
+      // 鱼汛水面的水花（2026-11-20）：只靠一尾小鱼图标藏在 HUD 底下，
+      // 玩家根本看不出「今天这处水面有鱼群」。改成一处持续冒水花的水面，
+      // 三处水面里只有一处有 —— 「看哪冒水花就往哪撒」这句话才有东西可看。
+      if (f.tide) {
+        this.tideMarks = spots.map((s) => this.makeTideMark(s.x, s.y));
       }
     }
 
@@ -1957,6 +2074,7 @@ export class FarmScene extends Phaser.Scene {
   private renderFacilityState(): void {
     this.renderFacilityLabels();
     this.renderFacilityPickups();
+    this.renderBrewBadges();
   }
 
   /** 刷新每块牌子上的「剩余次数」，以及工具不对时的可执行提示 */
@@ -1964,6 +2082,17 @@ export class FarmScene extends Phaser.Scene {
     for (const item of this.facilityLabels) {
       const f = FACILITIES.find((x) => x.id === item.id);
       if (!f) continue;
+
+      // 酱缸（2026-11-20）：牌子上要说「空缸几只」，而不是「今天还能做几次」——
+      // 三缸都在腌的时候，「今日 0/3」会被读成额度用完了，其实只是都在等
+      if (f.brew) {
+        const c = facility.brewCounts(f);
+        const empty = c.total - c.filled;
+        item.text.setText(`${f.name} · ${f.verb}\n空缸 ${empty}/${c.total}`);
+        item.text.setColor(empty === 0 ? '#9c8f78' : '#f4e6c8');
+        continue;
+      }
+
       const left = facility.remaining(f);
 
       // 工具不对就把提示直接写进牌子 —— 玩家不必先点一下才知道拿错了工具。
@@ -2029,14 +2158,34 @@ export class FarmScene extends Phaser.Scene {
       // 换日时画面会把还没长回来的树又画回林子里。
       const f = FACILITIES.find((x) => x.id === id);
       const regrowing = f ? new Set(facility.regrowingSpotIndices(f)) : new Set<number>();
+      // 酱缸常驻（2026-11-20）：空着能放、满着能起，不该因为它「有内容」就藏起来
+      const isBrew = f?.brew !== undefined;
       list.forEach((img, i) => {
-        const gone = (taken?.has(i) ?? false) || regrowing.has(i);
+        // 鱼汛（渡口）：今天没鱼群的水面就不画鱼 —— 画面上只剩冒水花那处，
+        // 玩家不必记「昨天是哪个点位」，看水面即可。
+        // 当天已经撒过网，鱼群就算走了（remaining 归零）—— 否则会画出
+        // 一尾「看得见却撒不动」的鱼，那是这类交互最容易招骂的落差
+        const tideGone = f?.tide
+          ? !facility.hasTide(f, i) || facility.remaining(f) <= 0
+          : false;
+        const gone = isBrew
+          ? false
+          : (taken?.has(i) ?? false) || regrowing.has(i) || tideGone;
+        // 水花与鱼影同生共死：鱼汛走了就不该还在冒泡。
+        // 只在带 tide 的这处设施上动 —— tideMarks 按 spots 序号排，
+        // 别的设施（果园/鸡舍）同样的序号不能去碰它
+        if (f?.tide) this.tideMarks[i]?.setVisible(!tideGone);
         img.setVisible(!gone);
         // 连 alpha / scale 一起复位：finishSpot 的 tween 结束才恢复，
         // 若中途被重绘打断（换日、读档），会留下一棵半透明的树
-        img.setAlpha(1);
         img.setAngle(0);
         img.setScale(img.texture.key === this.sceneryTree?.texture.key ? TREE_SCALE : 1);
+        if (isBrew && f) {
+          // 空缸半透明、装了东西就满亮：不用凑近看小字也知道哪只空着
+          img.setAlpha(facility.brewInfo(f, i) ? 1 : 0.55);
+        } else {
+          img.setAlpha(1);
+        }
         // 标记与对象同生共死：对象回来（「可砍」/「可采」），标记也得回来
         this.groveMarks[i]?.setVisible(!gone);
         // 摘过的点不再响应点击 —— 它已经不在画面上了
@@ -2157,6 +2306,16 @@ export class FarmScene extends Phaser.Scene {
    * （东西晃一下、飘出「1/3」），玩家才知道「我在砍它，还差两下」。
    */
   private hitFacilitySpot(f: Facility, spotIndex: number): void {
+    // 酱缸与撒网都不该走「敲几下」那套（2026-11-20）：
+    // 缸是放/起，网是撒/收，一次点击就是一个完整意图，没有进度可数
+    if (f.brew) {
+      this.brewSpot(f, spotIndex);
+      return;
+    }
+    if (f.tide) {
+      this.castNet(f, spotIndex);
+      return;
+    }
     // 抡斧节奏冷却：500ms 内不重复结算，动作看起来是一斧一斧抡出来的，不是连点
     const now = this.time.now;
     if (now - this.lastFacilityHitAt < 500) return;
@@ -2227,6 +2386,204 @@ export class FarmScene extends Phaser.Scene {
         `${r.hits}/${r.needed}`,
         '#ffd54f',
       );
+    });
+  }
+
+  /**
+   * 点酱缸：空的放料、满的起酱（2026-11-20）。
+   *
+   * 与 hitFacilitySpot 的分工：缸没有「敲几下」这个中间态，
+   * 一次点击要么放入、要么起出，所以这里直接走系统层的 brewAt，
+   * 不再经过 hit 的进度计数。
+   */
+  private brewSpot(f: Facility, spotIndex: number): void {
+    const now = this.time.now;
+    if (now - this.lastFacilityHitAt < 400) return;
+    this.lastFacilityHitAt = now;
+
+    this.deferAction(() => {
+      const spot = f.visual?.spots[spotIndex];
+      if (!spot) return;
+      const reach = (f.reach ?? 1) * TILE;
+      if (Math.abs(spot.x - this.px) > reach || Math.abs(spot.y - this.py) > reach) {
+        this.nearestOutOfReach = spotIndex;
+        bus.emit('ui:message', { text: this.reachHint(f), kind: 'warn' });
+        return;
+      }
+
+      const r = facility.use(f, this.tool, spotIndex);
+      if (!r.ok) {
+        if (r.message) bus.emit('ui:message', { text: r.message, kind: 'warn' });
+        return;
+      }
+
+      bus.emit('ui:message', { text: r.message, kind: 'success' });
+      // 放料是「沉下去」，起酱是「弹出来」—— 两种反馈方向相反，玩家一眼能分清
+      const img = this.facilityPickups.get(f.id)?.[spotIndex];
+      if (img) {
+        const put = r.gained === undefined;
+        this.tweens.add({
+          targets: img,
+          scale: put ? img.scale * 0.9 : img.scale * 1.18,
+          duration: 110,
+          yoyo: true,
+          onComplete: () => img.setScale(1),
+        });
+      }
+      this.floatTextAt(spot.x, spot.y - 24, r.gained ? `+1 ${ITEM_BY_ID.get(r.gained.itemId)?.name ?? ''}` : '入缸', '#ffd54f');
+      this.renderFacilityState();
+      saveNow();
+    });
+  }
+
+  /**
+   * 渡口撒网（2026-11-20）：先看鱼汛、再撒、等网沉住再收。
+   *
+   * 原来这里是「点一下 → 直接给鱼」，和河边抛竿是同一件事的两种入口，
+   * 而且撒网竟然要求手上拿钓竿。现在拆成两步：
+   *   ① 只有**今天冒水花的那处水面**才有鱼（tide 轮转，见 facilities.ts）
+   *   ② 撒下去后网里有浮标，`NET_WAIT_MS` 之后才收得起来
+   * 于是「撒在哪」和「什么时候收」都由玩家判断，不再是站桩连点。
+   */
+  private castNet(f: Facility, spotIndex: number): void {
+    if (this.netDrop) {
+      bus.emit('ui:message', { text: '网还在水里 —— 等浮标沉住再收', kind: 'info' });
+      return;
+    }
+    const now = this.time.now;
+    if (now - this.lastFacilityHitAt < 400) return;
+    this.lastFacilityHitAt = now;
+
+    this.deferAction(() => {
+      const spot = f.visual?.spots[spotIndex];
+      if (!spot) return;
+      const reach = (f.reach ?? 1) * TILE;
+      if (Math.abs(spot.x - this.px) > reach || Math.abs(spot.y - this.py) > reach) {
+        this.nearestOutOfReach = spotIndex;
+        bus.emit('ui:message', { text: this.reachHint(f), kind: 'warn' });
+        return;
+      }
+
+      // 鱼汛：这片水面今天没有鱼群。提示要指路 —— 说「看哪儿冒水花」，
+      // 而不是一句「这里没鱼」让玩家自己在三处水面之间瞎试
+      if (!facility.hasTide(f, spotIndex)) {
+        bus.emit('ui:message', { text: '这片水面没有鱼汛 —— 看哪处冒水花就往哪撒', kind: 'warn' });
+        return;
+      }
+      if (!inventory.has(BAIT_ID, 1)) {
+        bus.emit('ui:message', { text: '撒网要鱼饵 —— 去村里找小满买（5 文），或用纤维搓', kind: 'warn' });
+        return;
+      }
+      if (facility.remaining(f) <= 0) {
+        bus.emit('ui:message', { text: `${f.name}今天已经${f.verb}过了，明天鱼群才回来`, kind: 'warn' });
+        return;
+      }
+
+      inventory.remove(BAIT_ID, 1);
+      const mark = this.spawnNetMark(spot.x, spot.y);
+      this.netDrop = { facilityId: f.id, spotIndex, readyAt: now + NET_WAIT_MS, mark };
+      this.swingTool();
+      this.waterRipple(spot.x, spot.y);
+      bus.emit('ui:message', { text: '网撒下去了 —— 等浮标沉住', kind: 'info' });
+    });
+  }
+
+  /**
+   * 鱼汛水面「在冒水花」的标记（2026-11-20）。
+   *
+   * 三处水面每天只有一处有鱼汛，但如果画面上什么都没变，
+   * 「看哪处冒水花就往哪撒」这句提示等于让玩家自己瞎点三下试出来。
+   * 这里给每处水面配一枚标记：一圈淡蓝光晕（缓慢呼吸，表达「水面不平静」）
+   * + 三颗水珠从水面弹起落下（错开相位，读起来像鱼群在翻水）。
+   *
+   * 只在**今天有鱼汛、且还没撒过网**时可见 —— 由 renderFacilityPickups 同步，
+   * 与鱼影图标同生共死，避免出现「水花在冒、鱼却没了」的矛盾画面。
+   */
+  private makeTideMark(x: number, y: number): Phaser.GameObjects.Container {
+    const halo = this.add.ellipse(0, 1, 30, 14, 0x8ecae6, 0.22);
+    const parts: Phaser.GameObjects.GameObject[] = [halo];
+    for (let i = 0; i < 3; i += 1) {
+      const drop = this.add.circle(-6 + i * 6, 1, i === 1 ? 2.4 : 1.8, 0xe4f6ff, 0.95);
+      parts.push(drop);
+      // 弹起 → 落回：用 yoyo 而不是 repeat 重置，省得每轮手写 alpha 复位
+      this.tweens.add({
+        targets: drop,
+        y: -9,
+        alpha: 0.2,
+        duration: 480 + i * 90,
+        delay: i * 180,
+        yoyo: true,
+        repeat: -1,
+        ease: 'Sine.easeOut',
+      });
+    }
+    const c = this.add.container(x, y, parts).setDepth(DEPTH_CROP + 0.6);
+    this.tweens.add({
+      targets: halo,
+      scaleX: 1.35,
+      scaleY: 1.15,
+      alpha: 0.06,
+      duration: 950,
+      yoyo: true,
+      repeat: -1,
+      ease: 'Sine.easeInOut',
+    });
+    return c;
+  }
+
+  /** 水面上的浮标（一个小圈 + 一根竖杆），收网时销毁 */
+  private spawnNetMark(x: number, y: number): Phaser.GameObjects.Container {
+    const ring = this.add.circle(0, 0, 4, 0xe8f4ff, 0.9).setStrokeStyle(1, 0x5b8aa6, 0.9);
+    const pole = this.add.rectangle(0, -5, 1.5, 6, 0x8a5a2b, 0.9);
+    const c = this.add.container(x, y, [ring, pole]);
+    c.setDepth(DEPTH_CROP + 2);
+    c.setData('baseY', y);
+    // 浮标随水轻轻起伏：玩家能看出「这是我的网，还在等」
+    this.tweens.add({ targets: c, y: y - 3, duration: 700, yoyo: true, repeat: -1, ease: 'Sine.easeInOut' });
+    return c;
+  }
+
+  /** 每帧检查网有没有沉够时间，到点就起网结算 */
+  private tickNet(): void {
+    if (!this.netDrop) return;
+    if (this.time.now < this.netDrop.readyAt) return;
+
+    const { facilityId, spotIndex, mark } = this.netDrop;
+    this.netDrop = undefined;
+    this.tweens.killTweensOf(mark);
+    mark.destroy();
+
+    const f = FACILITIES.find((x) => x.id === facilityId);
+    if (!f || !f.visual) return;
+    const spot = f.visual.spots[spotIndex];
+    const r = facility.use(f, this.tool, spotIndex);
+    if (!r.ok) {
+      if (r.message) bus.emit('ui:message', { text: r.message, kind: 'warn' });
+      return;
+    }
+    // 鱼汛当天只有一次：拉起网后这处水面就空了（renderFacilityState 会把它收掉）
+    this.floatTextAt(spot.x, spot.y - 20, `+1 ${r.gained ? (ITEM_BY_ID.get(r.gained.itemId)?.name ?? '') : ''}`, '#8ecae6');
+    bus.emit('ui:message', { text: `收网 —— ${r.message}`, kind: 'success' });
+    this.waterRipple(spot.x, spot.y);
+    this.renderFacilityState();
+    saveNow();
+  }
+
+  /** 酱缸旁的小字（目前只有晒场一处带 brew） */
+  private renderBrewBadges(): void {
+    const f = FACILITIES.find((x) => x.brew !== undefined);
+    if (!f?.visual) return;
+    f.visual.spots.forEach((_s, i) => {
+      const badge = this.brewBadges[i];
+      if (!badge) return;
+      const info = facility.brewInfo(f, i);
+      if (!info) {
+        badge.setText('');
+        return;
+      }
+      const name = ITEM_BY_ID.get(info.itemId)?.name ?? info.itemId;
+      const tail = info.nextStageIn !== undefined ? `再等${info.nextStageIn}天` : '可起老酱';
+      badge.setText(`${name} ${info.days}天\n${tail}`);
     });
   }
 
@@ -2856,10 +3213,21 @@ export class FarmScene extends Phaser.Scene {
       .setOrigin(0.5, 0.5)
       .setDepth(DEPTH_SCENERY - 0.8);
     const hasBridgeSprite = this.textures.exists(YARD_TEXTURE.bridge);
+    // 桥优先用中式小板桥插画（2026-11-20）：原来的 style/bridge 缩到 0.68 后
+    // 满桥面都是 16px 方块，池塘中央最显眼的一块像素。
+    const bridgeArt = this.textures.exists(PROP_BRIDGE.key) ? PROP_BRIDGE : null;
     this.add
-      .image(pondX + 4, pondY + 22, hasBridgeSprite ? YARD_TEXTURE.bridge : style.bridge)
+      .image(
+        pondX + 4,
+        pondY + 22,
+        bridgeArt
+          ? bridgeArt.key
+          : hasBridgeSprite
+            ? YARD_TEXTURE.bridge
+            : style.bridge,
+      )
       .setOrigin(0.5, 0.5)
-      .setScale(hasBridgeSprite ? 0.68 : 1.02)
+      .setScale(bridgeArt ? 1 : hasBridgeSprite ? 0.68 : 1.02)
       .setDepth(DEPTH_SCENERY - 0.55);
     this.tweens.add({
       targets: pond,
@@ -2870,19 +3238,31 @@ export class FarmScene extends Phaser.Scene {
       ease: 'Sine.easeInOut',
     });
 
+    // 家畜（2026-11-20 插画化）：原来用的是 style/*.png 的 16px 像素帧，
+    // 再放大 2.4–2.7 倍 —— 一只鸡被拉到 25px，每片羽毛都是一块方形色，
+    // 与旁边的插画树、插画角色、插画摊位是两种语言。
+    // art 给出按世界像素出好的插画（scale = 1）；缺图则退回像素帧那条路径。
     const animals = [
-      { key: YARD_TEXTURE.cow, fallback: style.cow, x: pondX - 112, y: pondY + 45, scale: 2.7, fallbackScale: 1.1 },
-      { key: YARD_TEXTURE.pig, fallback: style.pig, x: pondX + 116, y: pondY + 42, scale: 2.45, fallbackScale: 1.05 },
-      { key: YARD_TEXTURE.chicken, fallback: style.chicken, x: pondX - 148, y: pondY + 8, scale: 1.55, fallbackScale: 1.1 },
-      { key: YARD_TEXTURE.chicken, fallback: style.chicken, x: pondX - 112, y: pondY + 38, scale: 1.3, fallbackScale: 0.92 },
+      { art: PROP_COW, key: YARD_TEXTURE.cow, fallback: style.cow, x: pondX - 112, y: pondY + 45, scale: 2.7, fallbackScale: 1.1 },
+      { art: PROP_PIG, key: YARD_TEXTURE.pig, fallback: style.pig, x: pondX + 116, y: pondY + 42, scale: 2.45, fallbackScale: 1.05 },
+      // 两只鸡挪到池塘外围的草地上（2026-11-20）：原来站在 pondY+8 / +38，
+      // 那是池水区域内，被水面盖住只露出一点鸡冠；也正好贴着左侧面板边缘。
+      // 现在放到池东、池西南的草地空处，鹅黄的鸡群在绿地上才看得见
+      { art: PROP_CHICKEN, key: YARD_TEXTURE.chicken, fallback: style.chicken, x: pondX + 180, y: pondY + 84, scale: 1.55, fallbackScale: 1.1 },
+      { art: PROP_CHICKEN, key: YARD_TEXTURE.chicken, fallback: style.chicken, x: pondX - 60, y: pondY - 70, scale: 1.3, fallbackScale: 0.92 },
     ];
     animals.forEach((animal, index) => {
-      const styled = this.textures.exists(animal.key);
-      const sprite = (styled
-        ? this.add.image(animal.x, animal.y, animal.key, 0)
-        : this.add.image(animal.x, animal.y, animal.fallback))
+      const art = this.textures.exists(animal.art.key) ? animal.art : null;
+      const styled = !art && this.textures.exists(animal.key);
+      const sprite = (
+        art
+          ? this.add.image(animal.x, animal.y, art.key)
+          : styled
+            ? this.add.image(animal.x, animal.y, animal.key, 0)
+            : this.add.image(animal.x, animal.y, animal.fallback)
+      )
         .setOrigin(0.5, 1)
-        .setScale(styled ? animal.scale : animal.fallbackScale)
+        .setScale(art ? 1 : styled ? animal.scale : animal.fallbackScale)
         .setDepth(DEPTH_SCENERY + 0.3);
       this.tweens.add({
         targets: sprite,
@@ -2998,8 +3378,13 @@ export class FarmScene extends Phaser.Scene {
 
       // 深度沿用 DEPTH_NPC：屋子在 DEPTH_SCENERY(-1)，本来就压不过 NPC，
       // 改成「比屋子高一点」反而会掉到地块/光标下面去
+      //
+      // 贴图优先用插画全身像（2026-11-20）；缺图退回 makeNpcTextures 的方块小人，
+      // 两者高度相近（46 / 44），origin 0.9 让脚底落在同一条线上
+      const art = NPC_ART[spot.npcId];
+      const texKey = art && this.textures.exists(art.key) ? art.key : this.npcKeys[spot.npcId];
       const npcImg = this.add
-        .image(x, y, this.npcKeys[spot.npcId])
+        .image(x, y, texKey)
         .setOrigin(0.5, 0.9)
         .setDepth(DEPTH_NPC);
 
@@ -4257,6 +4642,28 @@ export class FarmScene extends Phaser.Scene {
         duration: 420 + Math.random() * 160,
         ease: 'Cubic.easeIn',
         onComplete: () => drop.destroy(),
+      });
+    }
+  }
+
+  /**
+   * 一处水面泛起两圈扩散的涟漪（2026-11-20，渡口撒网/收网用）。
+   *
+   * 与 waterSplash 的区别：那个是浇地的水珠（按格、往上跳），
+   * 这个是**水面被扰动**的同心圆，横向铺开、不飞起来 ——
+   * 同一套「水」的动作不该在两种场合长得一样。
+   */
+  private waterRipple(x: number, y: number): void {
+    for (let i = 0; i < 2; i += 1) {
+      const ring = this.add.circle(x, y, 5, 0xffffff, 0).setStrokeStyle(1, 0xbfe6ff, 0.8);
+      ring.setDepth(DEPTH_CROP + 1);
+      this.tweens.add({
+        targets: ring,
+        scale: 3.4,
+        alpha: 0,
+        duration: 480,
+        delay: i * 90,
+        onComplete: () => ring.destroy(),
       });
     }
   }
