@@ -1715,6 +1715,55 @@ async function main() {
   );
 
   await saveShot(client, 'final');
+
+  // ---- 场景 6.5：钓鱼落空收竿后必须能抛第二杆（2026-11-20 回归护栏）----
+  // 原来落空那竿的定时器回调只清了浮标，fishing 一直停在 waiting；onDown 被
+  // 「非 idle 不入蓄力」挡住，第二杆永远抛不出去。这里用最短力度抛一竿（落点
+  // 最近岸，必落空），验回调结束后状态机真的回到 idle，并且可以再进蓄力。
+  console.log('\n[6.5] 钓鱼：落空收竿后回到闲置，可再抛第二杆');
+  await evaluate(client, `window.__SJY__.debug.warp(20, 69)`);
+  await sleep(600);
+  await evaluate(client, `window.__SJY__.debug.tool('rod')`);
+  await evaluate(client, `window.__SJY__.debug.give('bait:bait', 10)`);
+  await sleep(200);
+
+  const fishCam = JSON.parse(await evaluate(client, `JSON.stringify(window.__SJY__.debug.camera())`));
+  const fishRect = JSON.parse(
+    await evaluate(
+      client,
+      `JSON.stringify((() => { const r = document.querySelector('canvas').getBoundingClientRect(); return { l: r.left, t: r.top, w: r.width, h: r.height }; })())`,
+    ),
+  );
+  const fishWorld = { x: (20 + 0.5) * L.tile, y: (72 + 0.5) * L.tile };
+  const fishPt = {
+    x: fishRect.l + ((fishWorld.x - fishCam.x) / fishCam.w) * fishRect.w,
+    y: fishRect.t + ((fishWorld.y - fishCam.y) / fishCam.h) * fishRect.h,
+  };
+
+  // 第一竿：按住不到一帧就松手（力度≈0，落点最近岸，与鱼影距离必落空）
+  await client.send('Input.dispatchMouseEvent', { type: 'mousePressed', x: fishPt.x, y: fishPt.y, button: 'left', clickCount: 1 });
+  await sleep(30);
+  await client.send('Input.dispatchMouseEvent', { type: 'mouseReleased', x: fishPt.x, y: fishPt.y, button: 'left', clickCount: 1 });
+  // 等入水 350ms + 落空回调 1200ms，留足余量
+  await sleep(2300);
+  const afterMiss = JSON.parse(await evaluate(client, `JSON.stringify(window.__SJY__.debug.fishing())`));
+  check(
+    '落空收竿后状态回到闲置（不会卡在 waiting）',
+    afterMiss.state === 'idle',
+    `state=${afterMiss.state}，power=${Number(afterMiss.power).toFixed(2)}`,
+  );
+
+  // 第二杆：再按下，必须进入 charging
+  await client.send('Input.dispatchMouseEvent', { type: 'mousePressed', x: fishPt.x, y: fishPt.y, button: 'left', clickCount: 1 });
+  await sleep(300);
+  const secondCast = JSON.parse(await evaluate(client, `JSON.stringify(window.__SJY__.debug.fishing())`));
+  check(
+    '闲置后可以再抛第二杆（进入蓄力）',
+    secondCast.state === 'charging',
+    `state=${secondCast.state}`,
+  );
+  await client.send('Input.dispatchMouseEvent', { type: 'mouseReleased', x: fishPt.x, y: fishPt.y, button: 'left', clickCount: 1 });
+
   // ---- 场景 7：平行时空（多存档）----
   // 菜单里原来的「清档重开」已改成「时空管理」（menuLayout.ts，2026-10-09）：
   // 不再删档重来，而是保留多条进度、随时切换。

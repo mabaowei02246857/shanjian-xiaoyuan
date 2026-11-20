@@ -2897,8 +2897,27 @@ export class FarmScene extends Phaser.Scene {
     let quality: CastQuality = 'poor';
     if (this.fishGoal) {
       const goal = this.fishGoal;
-      g.fillStyle(0x1c3a44, 0.55);
-      g.fillEllipse(goal.x, goal.y, 20, 10);
+      // 鱼影：半潜水面的一尾鱼 + 一圈呼吸涟漪。原来只画一个 20×10 的深青半透明
+      // 椭圆，压在 0x2f6f8f 的蓝水面上几乎融成一片，玩家根本找不到该瞄哪儿。
+      const pulse = 0.5 + 0.5 * Math.sin(this.time.now / 210);
+      // 涟漪：半径随呼吸微微胀缩，让静止的鱼影「在动」，一眼能注意到
+      g.lineStyle(1.5, 0xdff3ff, 0.22 + 0.22 * pulse);
+      g.strokeCircle(goal.x, goal.y, 17 + 3 * pulse);
+      g.lineStyle(1, 0xdff3ff, 0.14);
+      g.strokeCircle(goal.x, goal.y, 22 + 4 * pulse);
+
+      // 鱼身：扁椭圆 + 右侧尾鳍，深色压水、浅青描边提对比
+      g.fillStyle(0x12303a, 0.9);
+      g.fillEllipse(goal.x, goal.y, 22, 11);
+      g.fillTriangle(goal.x + 10, goal.y, goal.x + 17, goal.y - 5, goal.x + 17, goal.y + 5);
+      g.lineStyle(1, 0xdff3ff, 0.75);
+      g.strokeEllipse(goal.x, goal.y, 22, 11);
+      // 眼睛 + 背部高光，让剪影读得出「鱼头朝左」
+      g.fillStyle(0xffffff, 0.85);
+      g.fillCircle(goal.x - 6, goal.y - 1, 1.4);
+      g.fillStyle(0x9ed4ea, 0.5);
+      g.fillEllipse(goal.x - 1, goal.y - 3, 10, 3);
+
       g.lineStyle(1, 0x9ed4ea, 0.5);
       g.strokeCircle(goal.x, goal.y, GOOD_RADIUS);
       g.lineStyle(2, 0x9ed4ea, 0.85);
@@ -2972,6 +2991,11 @@ export class FarmScene extends Phaser.Scene {
           bus.emit('ui:message', { text: '落点离鱼影太远 —— 靠近目标圈再抛', kind: 'info' });
           this.clearBobber();
           this.fishGoal = null;
+          // 必须把状态机收回 idle：原来这里只清浮标，fishing 一直停在 waiting，
+          // onDown 被「非 idle 不入蓄力」挡住，第二杆永远抛不出去（实测卡死）。
+          this.fishing = 'idle';
+          this.chargePower = 0;
+          this.biteTimer = undefined;
         });
         return;
       }
