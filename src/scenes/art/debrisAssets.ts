@@ -6,20 +6,28 @@ import {
   TINY_FARM_SHEET,
   WEED_OUTLINE_TINT,
 } from '../../data/assets';
+import { BRANCH_ART, ROCK_ART, WEED_ART } from './debrisArt';
 
 /**
  * 杂物纹理解析结果。
  *
+ * - 插画已加载（正常情况）：`key` 为插画纹理，`base` 为 1 ——
+ *   插画是从生成图裁切后按目标世界像素出图，尺寸已对齐各调用处的缩放系数。
  * - 素材图集已加载：`key` 为图集 key，`frame` 为帧号；素材单格 16px，
  *   程序化占位是 32px，`base` 给 2 把素材放大到同一占位尺寸。
- * - 图集缺失（file:// 单文件版 / 加载失败）：回退到程序化纹理 key，
+ * - 两者都缺失（file:// 单文件版 / 加载失败）：回退到程序化纹理 key，
  *   `frame` 为空、`base` 为 1，缩放行为与接入前完全一致。
  */
 export interface DebrisTex {
   key: string;
   frame?: number;
-  /** 基准缩放：素材帧放大到占位尺寸的倍率；回退程序化纹理为 1 */
+  /** 基准缩放：素材帧放大到占位尺寸的倍率；插画与程序化纹理为 1 */
   base: number;
+}
+
+/** 插画纹理是否可用 */
+function artReady(scene: Phaser.Scene, key: string): boolean {
+  return scene.textures.exists(key);
 }
 
 /** 图集是否已成功加载到纹理缓存 */
@@ -87,12 +95,16 @@ export function prepareSheetTexture(scene: Phaser.Scene): boolean {
   return true;
 }
 
-/** 草簇变体：按变体索引取素材帧，缺失则回退对应程序化杂草纹理 */
+/** 草簇变体：按变体索引取插画，其次素材帧，最后回退程序化杂草纹理 */
 export function resolveWeedTex(
   scene: Phaser.Scene,
   fallbackKeys: readonly string[],
   index: number,
 ): DebrisTex {
+  const art = WEED_ART[index % WEED_ART.length];
+  if (artReady(scene, art.key)) {
+    return { key: art.key, base: 1 };
+  }
   if (sheetReady(scene)) {
     const frames = TINY_FARM_DEBRIS.weed;
     return {
@@ -104,16 +116,32 @@ export function resolveWeedTex(
   return { key: fallbackKeys[index % fallbackKeys.length], base: 1 };
 }
 
-/** 石头：素材两灰石，缺失回退程序化石块 */
-export function resolveRockTex(scene: Phaser.Scene, fallbackKey: string): DebrisTex {
+/** 石头：按变体索引取插画，其次素材灰石，最后回退程序化石块 */
+export function resolveRockTex(
+  scene: Phaser.Scene,
+  fallbackKey: string,
+  index = 0,
+): DebrisTex {
+  const art = ROCK_ART[index % ROCK_ART.length];
+  if (artReady(scene, art.key)) {
+    return { key: art.key, base: 1 };
+  }
   if (sheetReady(scene)) {
     return { key: TINY_FARM_SHEET.key, frame: TINY_FARM_DEBRIS.rock[0], base: 2 };
   }
   return { key: fallbackKey, base: 1 };
 }
 
-/** 枯枝：素材交叉木棍，缺失回退程序化枯枝 */
-export function resolveBranchTex(scene: Phaser.Scene, fallbackKey: string): DebrisTex {
+/** 枯枝：按变体索引取插画，其次素材交叉木棍，最后回退程序化枯枝 */
+export function resolveBranchTex(
+  scene: Phaser.Scene,
+  fallbackKey: string,
+  index = 0,
+): DebrisTex {
+  const art = BRANCH_ART[index % BRANCH_ART.length];
+  if (artReady(scene, art.key)) {
+    return { key: art.key, base: 1 };
+  }
   if (sheetReady(scene)) {
     return { key: TINY_FARM_SHEET.key, frame: TINY_FARM_DEBRIS.branch[0], base: 2 };
   }

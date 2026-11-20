@@ -24,3 +24,5 @@ export * from './art/item';
 export * from './art/debrisAssets';
 export * from './art/yardStyle';
 export * from './art/toolIcons';
+export * from './art/charArt';
+export * from './art/debrisArt';

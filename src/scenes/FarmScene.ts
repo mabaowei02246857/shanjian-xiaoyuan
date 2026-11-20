@@ -117,7 +117,9 @@ import bridgeStyleUrl from '../assets/style/bridge.png?inline';
 import chickenStyleUrl from '../assets/style/chicken.png?inline';
 import cowStyleUrl from '../assets/style/cow.png?inline';
 import pigStyleUrl from '../assets/style/pig.png?inline';
-import { TOOL_ICON_LIST } from './art/toolIcons';
+import { TOOL_GRIP, TOOL_ICON, TOOL_ICON_LIST } from './art/toolIcons';
+import { BODY_ART_LIST } from './art/charArt';
+import { DEBRIS_ART_LIST } from './art/debrisArt';
 
 // ---------------------------------------------------------------------------
 // 绘制参数
@@ -284,6 +286,10 @@ export class FarmScene extends Phaser.Scene {
   private stepPhase = 0;
   /** 挥工具动画的截止时刻（this.time.now） */
   private swingUntil = 0;
+  /** 手上那件农具（跟着右臂末端走，见 createPlayer 与 showTool） */
+  private handTool: Phaser.GameObjects.Image | null = null;
+  /** 农具收回去的时刻；到点只是隐藏，不销毁 —— 每格地都要用，反复建对象没必要 */
+  private handToolUntil = 0;
   /** 此刻是否在移动（走路动画的开关） */
   private movingNow = false;
   private cursor!: Phaser.GameObjects.Graphics;
@@ -500,6 +506,10 @@ export class FarmScene extends Phaser.Scene {
     this.load.spritesheet(YARD_TEXTURE.pig, pigStyleUrl, { frameWidth: 16, frameHeight: 16 });
     // 工具栏插画图标（UIScene 建底栏时取用；本场景 preload 早于 UIScene，纹理此时已全局可用）
     for (const icon of TOOL_ICON_LIST) this.load.image(icon.key, icon.url);
+    // 角色躯干（正/背/侧）与地面杂物（草簇/石/枯枝）插画：同样 ?inline，
+    // 与工具栏图标共用「生成图 → 去白底 → 按目标像素缩图 → 内联」这一条链路
+    for (const body of BODY_ART_LIST) this.load.image(body.key, body.url);
+    for (const art of DEBRIS_ART_LIST) this.load.image(art.key, art.url);
   }
 
   create(): void {
@@ -507,6 +517,13 @@ export class FarmScene extends Phaser.Scene {
     applyRenderScale(this);
     // 图集后处理：草帧描边重着色为深绿（失败/未加载则跳过，解析层回退程序化纹理）
     prepareSheetTexture(this);
+    // 插画杂物是柔边粗描边图形，必须逐张切线性过滤：默认的 NEAREST 会把
+    // 24px 的草叶放大成台阶状色块，插画的意义就没了
+    for (const art of DEBRIS_ART_LIST) {
+      if (this.textures.exists(art.key)) {
+        this.textures.get(art.key).setFilter(Phaser.Textures.FilterMode.LINEAR);
+      }
+    }
     // 抵达过场：接住开屏的淡出，做一次淡入 —— 两段拼成一次穿黑转场
     // （刻度见 scenes/ui/theme.ts 的 MOTION.arriveMs / splashOutMs）
     this.cameras.main.fadeIn(260, 0, 0, 0);
@@ -3531,13 +3548,13 @@ export class FarmScene extends Phaser.Scene {
             .setFlipX(rnd() < 0.5)
             .setDepth(DEPTH_CROP + 1);
         } else if (roll < 0.78) {
-          const rockTex = resolveRockTex(this, rockKey);
+          const rockTex = resolveRockTex(this, rockKey, Math.floor(rnd() * 2));
           this.add
             .image(x, y, rockTex.key, rockTex.frame)
             .setScale(rockTex.base * 0.5)
             .setDepth(DEPTH_CROP + 1);
         } else {
-          const branchTex = resolveBranchTex(this, branchKey);
+          const branchTex = resolveBranchTex(this, branchKey, Math.floor(rnd() * 2));
           this.add
             .image(x, y, branchTex.key, branchTex.frame)
             .setScale(branchTex.base * 0.52)
@@ -3572,7 +3589,8 @@ export class FarmScene extends Phaser.Scene {
     const cy = this.cellY(row);
 
     if (kind === 'rock') {
-      const tex = resolveRockTex(this, rockKey);
+      // 变体按格子坐标定：同一格反复补画不会变造型，整片地里两种石头交错
+      const tex = resolveRockTex(this, rockKey, (col + row) % 2);
       const rock = this.add
         .image(cx, cy, tex.key, tex.frame)
         .setScale(tex.base * 0.7)
@@ -3581,7 +3599,7 @@ export class FarmScene extends Phaser.Scene {
       return;
     }
     if (kind === 'branch') {
-      const tex = resolveBranchTex(this, branchKey);
+      const tex = resolveBranchTex(this, branchKey, (col + row) % 2);
       const branch = this.add
         .image(cx, cy, tex.key, tex.frame)
         .setScale(tex.base * 0.66)
@@ -3690,6 +3708,13 @@ export class FarmScene extends Phaser.Scene {
     this.player.add(shadow);
 
     this.buildParts('down');
+
+    // 手持农具（2026-11-20）：一个常驻 Image，操作时显形并跟着右臂末端走。
+    // 原来是「在角色旁闪一个图标再上浮淡出」，读不出「是他拿着锄头在锄」——
+    // 工具和手不在一个坐标系里，怎么调都像贴纸。
+    this.handTool = this.add.image(0, 0, this.toolKeys.hoe).setVisible(false);
+    this.handTool.setDepth(5); // armR 是 4，工具压在手前面
+    this.player.add(this.handTool);
   }
 
   /**
@@ -3711,14 +3736,19 @@ export class FarmScene extends Phaser.Scene {
     const set = this.farmerParts[facing];
     for (const [name, part] of Object.entries(set)) {
       const img = this.add.image(0, 0, part.key);
-      // setOrigin 让图片的「枢轴像素」落在图片对象的原点上
-      img.setOrigin(part.pivotX / FARMER_W, part.pivotY / FARMER_H);
+      // setOrigin 让图片的「枢轴像素」落在图片对象的原点上。
+      // 分母用部件自己的贴图尺寸：插画躯干是裁切后的实际边长，不是 32×44
+      img.setOrigin(part.pivotX / part.w, part.pivotY / part.h);
       // 再把该枢轴挪到它在角色身上的位置
       img.setPosition(part.atX - FarmScene.BASE_X, part.atY - FarmScene.BASE_Y);
       img.setDepth(part.depth);
       this.player.add(img);
       this.partImgs.set(name, img);
     }
+    // 容器里的子对象按**添加顺序**渲染，setDepth 对它们不生效 ——
+    // 不排这一次，四肢就全压在躯干上面：手臂像两根柱子挂在胸前，
+    // 大腿也会盖住背带裤下摆。sort('depth') 才是让 part.depth 真正生效的那一步。
+    this.player.sort('depth');
   }
 
   /**
@@ -3755,8 +3785,8 @@ export class FarmScene extends Phaser.Scene {
     this.stepPhase += delta * (walking ? 0.014 : 0.004);
     const phase = this.stepPhase;
 
-    // 腿：髋部为轴，±14° 摆动。侧身时幅度略大（轮廓更明显）
-    const legSwing = walking ? Math.sin(phase) * 0.24 : 0;
+    // 腿：髋部为轴，±17° 摆动。原来 ±14° 太收，接插画躯干后几乎看不出来
+    const legSwing = walking ? Math.sin(phase) * 0.3 : 0;
     const setLeg = (name: string, sign: number): void => {
       const img = this.partImgs.get(name);
       if (img) img.setRotation(sign * legSwing);
@@ -3766,7 +3796,7 @@ export class FarmScene extends Phaser.Scene {
 
     // 手臂：与**对侧**腿同相（左腿前摆时右臂前摆），避免同手同脚顺拐。
     // legL=+sin、legR=-sin；故 armR=+sin 跟左腿、armL=-sin 跟右腿。
-    const armSwing = walking ? Math.sin(phase) * 0.16 : 0;
+    const armSwing = walking ? Math.sin(phase) * 0.24 : 0;
     this.partImgs.get('armL')?.setRotation(-armSwing);
     if (swinging) {
       // 挥砍：0 → −0.9 rad → 回位，用 sin 的一个完整周期表达「抡起-落下」
@@ -3775,6 +3805,45 @@ export class FarmScene extends Phaser.Scene {
     } else {
       this.partImgs.get('armR')?.setRotation(armSwing);
     }
+
+    // 上下起伏：一步一颠（|sin| 让频率翻倍），幅度 1.6px。
+    // 只颠上身、脚底钉在地面 —— 只摆四肢不颠躯干是最典型的「木偶走路」，
+    // 加这一条立刻从「四肢在转」变成「人在走」。
+    const upperPart = this.farmerParts[
+      this.facing === 'up' ? 'up' : this.facing === 'down' ? 'down' : 'side'
+    ].upper;
+    const upper = this.partImgs.get('upper');
+    if (upper) {
+      const bob = walking ? Math.abs(Math.sin(phase)) * 1.6 : 0;
+      upper.setY(upperPart.atY - FarmScene.BASE_Y - bob);
+    }
+
+    // 手上的农具：位置与角度都从右臂反算，所以手臂摆到哪、工具就跟到哪，
+    // 不会出现「人已经抡到一半，锄头还在旁边飘」的脱节。
+    this.syncHandTool();
+  }
+
+  /**
+   * 把手持农具对齐到右臂末端。
+   *
+   * 右臂是绕肩（枢轴 23）旋转的图，手中心在枢轴正下方 10.4px：
+   * 旋转 θ 后手点 = 臂原点 + (−10.4·sinθ, 10.4·cosθ)；朝左时整臂 flipX，
+   * x 分量要跟着取反，否则工具在朝左时会跑到另一侧手上。
+   */
+  private syncHandTool(): void {
+    const img = this.handTool;
+    const arm = this.partImgs.get('armR');
+    if (!img || !arm || !img.visible) return;
+    if (this.time.now > this.handToolUntil) {
+      img.setVisible(false);
+      return;
+    }
+    const reach = 11.4;
+    const rot = arm.rotation;
+    const sign = arm.flipX ? -1 : 1;
+    img.setPosition(arm.x - Math.sin(rot) * reach * sign, arm.y + Math.cos(rot) * reach);
+    img.setRotation(-rot * sign);
+    img.setFlipX(arm.flipX);
   }
 
   /** 触发一次挥工具动画（锄地 / 砍树 / 割草 / 钓鱼都走它） */
@@ -4009,22 +4078,33 @@ export class FarmScene extends Phaser.Scene {
     if (result.ok) saveNow();
   }
 
-  /** 工具闪现：在角色旁亮出农具，380ms 缩放淡出 */
+  /**
+   * 手持农具（2026-11-20 重做）。
+   *
+   * 旧版是「在角色右侧闪一个图标、上浮 10px 淡出」—— 工具和身体是两套坐标系，
+   * 观感上像天上掉下来一件东西，读不出「他正拿着锄头锄地」。
+   * 现在工具挂在右臂末端（见 syncHandTool），跟着手臂甩出去、收势后一起收回。
+   */
   private showTool(kind: ToolKind): void {
-    const icon = this.add
-      .image(this.player.x + 16, this.player.y - 30, this.toolKeys[kind])
-      .setDepth(DEPTH_PLAYER + 1)
-      .setScale(0.6);
-
-    this.tweens.add({
-      targets: icon,
-      y: icon.y - 10,
-      alpha: 0,
-      scale: 1,
-      duration: 380,
-      ease: 'Cubic.easeOut',
-      onComplete: () => icon.destroy(),
-    });
+    const img = this.handTool;
+    if (!img) return;
+    const icon = TOOL_ICON[kind];
+    const hasArt = this.textures.exists(icon.key);
+    img.setTexture(hasArt ? icon.key : this.toolKeys[kind]);
+    if (hasArt) {
+      // 锚点用图标里量出来的握持点（锄头在左下、斧头在右下），
+      // 按底边中点挂会悬空一截；容器类是双手托着，握点本来就在底部中间
+      const grip = TOOL_GRIP[kind];
+      img.setOrigin(grip.x, grip.y);
+      img.setScale(kind === 'pouch' || kind === 'basket' ? 0.12 : 0.14);
+    } else {
+      img.setOrigin(0.5, 0.5);
+      img.setScale(1.1);
+    }
+    img.setAlpha(1);
+    img.setVisible(true);
+    this.handToolUntil = this.time.now + SWING_MS + 320;
+    this.syncHandTool();
   }
 
   /**

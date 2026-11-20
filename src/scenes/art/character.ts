@@ -1,6 +1,21 @@
 import Phaser from 'phaser';
 
 import { PALETTE, offscreen } from './shared';
+import { BODY_ART, BODY_ART_ANCHOR } from './charArt';
+
+/**
+ * 四肢配色：从生成好的躯干插画里直接取样的同一套颜色。
+ *
+ * 四肢保持程序化（见 charArt.ts 顶部说明），但如果继续用旧的方块化
+ * 调色板，插画躯干配一排纯色方块会显得像两个不同游戏的角色。
+ */
+const LIMB = {
+  outline: 0x14100c,
+  shirt: 0x5088b0,
+  pants: 0x284868,
+  boot: 0xc89050,
+  skin: 0xf0c890,
+} as const;
 
 export const FARMER_W = 32;
 export const FARMER_H = 44;
@@ -136,6 +151,12 @@ export interface FarmerPart {
   atY: number;
   /** 绘制顺序：小的先画，大的后画（头要盖住肩膀） */
   depth: number;
+  /**
+   * 贴图自身尺寸。悬挂时算 origin 要用它 —— 程序化部件是 32×44 整画布，
+   * 插画躯干是裁切后的实际边长，混用同一常量会让 origin 直接算错位。
+   */
+  w: number;
+  h: number;
 }
 
 /** 部件贴图名 → 各部件。down = 正面、up = 背面、side = 侧面 */
@@ -143,22 +164,54 @@ export type FarmerParts = Record<'down' | 'up' | 'side', Record<string, FarmerPa
 
 const KEY_PART = (facing: string, part: string): string => `sjy-part-${facing}-${part}`;
 
-/** 画一条腿（裤 + 鞋），方块化硬边 */
-function drawPartLeg(g: Phaser.GameObjects.Graphics, side: 'left' | 'right'): void {
-  const x = side === 'left' ? 9 : 17;
-  g.fillStyle(PALETTE.pants);
-  g.fillRect(x, 31, 7, 10);
-  g.fillStyle(PALETTE.boot);
-  g.fillRect(x - 1, 41, 7, 3);
+/**
+ * 画一条腿：裤腿 + 圆头靴。
+ *
+ * 从「两个纯色方块」改成「描边 + 圆角 + 圆头鞋」，是为了跟插画躯干对上：
+ * 插画是粗描边扁平色块，四肢如果还是硬边方块，走路时一眼就能看出是两套画风。
+ *
+ * 位置压在躯干左右两侧（左 8 / 右 17）：躯干插画只有 19px 宽（6.5~25.5），
+ * 腿并排 7~26 正好落在里面，中间那道 2px 缝被躯干的深蓝背带裤盖住，
+ * 看上去是「一人两条腿」而不是「一条宽裤腿」。
+ */
+function drawPartLeg(
+  g: Phaser.GameObjects.Graphics,
+  side: 'left' | 'right',
+  shiftX = 0,
+): void {
+  const x = (side === 'left' ? 9 : 17) + shiftX;
+  g.fillStyle(LIMB.outline);
+  g.fillRoundedRect(x - 1, 29, 8, 13, 3);
+  g.fillStyle(LIMB.pants);
+  g.fillRoundedRect(x, 30, 6, 10, 2);
+  // 靴：鞋头比裤腿宽 1px，摆到脚底正好落在 44
+  g.fillStyle(LIMB.outline);
+  g.fillRoundedRect(x - 1, 37, 9, 7, 2);
+  g.fillStyle(LIMB.boot);
+  g.fillRoundedRect(x, 38, 7, 5, 1.5);
 }
 
-/** 画一条手臂（袖 + 方块手） */
-function drawPartArm(g: Phaser.GameObjects.Graphics, side: 'left' | 'right'): void {
-  const x = side === 'left' ? 4 : 22;
-  g.fillStyle(PALETTE.shirtDark);
-  g.fillRect(x, 21, 6, 12);
-  g.fillStyle(PALETTE.skin);
-  g.fillRect(x + 2, 33, 4, 4);
+/**
+ * 画一条手臂：短袖 + 圆团手掌（不画手指，和插画里那只手一致）。
+ *
+ * x 的取法保证「手掌中心 = 贴图枢轴 x」—— 手持农具的位置是从这个枢轴反算的，
+ * 偏 1px 工具就悬在手外面。
+ */
+function drawPartArm(
+  g: Phaser.GameObjects.Graphics,
+  side: 'left' | 'right',
+  shiftX = 0,
+): void {
+  const x = (side === 'left' ? 4 : 22) + shiftX;
+  g.fillStyle(LIMB.outline);
+  g.fillRoundedRect(x - 1, 20, 8, 14, 3);
+  g.fillStyle(LIMB.shirt);
+  g.fillRoundedRect(x, 21, 6, 11, 2);
+  // 手团画到 34：躯干下摆压在 33，手掌再多露 4px，走路时看得出在摆
+  g.fillStyle(LIMB.outline);
+  g.fillCircle(x + 3, 34.4, 3.9);
+  g.fillStyle(LIMB.skin);
+  g.fillCircle(x + 3, 34.0, 2.9);
 }
 
 /**
@@ -183,18 +236,43 @@ export function makeFarmerParts(scene: Phaser.Scene): FarmerParts {
         const g = offscreen(scene);
         draw(g);
         g.generateTexture(key, FARMER_W, FARMER_H);
-        // 像素风：最近邻硬边，禁止平滑
-        scene.textures.get(key).setFilter(Phaser.Textures.FilterMode.NEAREST);
+        // 部件是矢量圆角形，跟着插画走平滑过滤；原来 NEAREST 会让描边出现锯齿
+        scene.textures.get(key).setFilter(Phaser.Textures.FilterMode.LINEAR);
         g.destroy();
       }
-      return { key, pivotX, pivotY, atX, atY, depth };
+      return { key, pivotX, pivotY, atX, atY, depth, w: FARMER_W, h: FARMER_H };
+    };
+
+    /**
+     * 躯干优先取插画；纹理没加载成功就退回程序化躯干，
+     * 保证任何情况下角色都不会变成隐形人。
+     */
+    const artUpper = (bank: (g: Phaser.GameObjects.Graphics) => void): FarmerPart => {
+      const art = BODY_ART[facing];
+      const tex = scene.textures.exists(art.key) ? scene.textures.get(art.key) : null;
+      if (tex) {
+        const src = tex.getSourceImage() as { width: number; height: number };
+        tex.setFilter(Phaser.Textures.FilterMode.LINEAR);
+        return {
+          key: art.key,
+          // 锚点取贴图底边中点：插画主体就在腰部收口
+          pivotX: src.width / 2,
+          pivotY: src.height,
+          atX: BODY_ART_ANCHOR.x,
+          atY: BODY_ART_ANCHOR.y,
+          depth: 3,
+          w: src.width,
+          h: src.height,
+        };
+      }
+      return mk('upper', 16, 34, 16, 34, 3, bank);
     };
 
     if (facing === 'down' || facing === 'up') {
       // 背面与正面布局相同，区别只在头（后脑勺是头发、无五官）与衣襟
       const back = facing === 'up';
       return {
-        upper: mk('upper', 16, 34, 16, 34, 3, (g) => {
+        upper: artUpper((g) => {
           drawHat(g, 16, 0);
           if (back) {
             // 后脑勺：方块头发（略收窄，避免头身同宽）
@@ -219,12 +297,14 @@ export function makeFarmerParts(scene: Phaser.Scene): FarmerParts {
         armL: mk('armL', 7, 23, 7, 23, 1, (g) => drawPartArm(g, 'left')),
         legL: mk('legL', 12, 32, 12, 32, 0, (g) => drawPartLeg(g, 'left')),
         legR: mk('legR', 20, 32, 20, 32, 2, (g) => drawPartLeg(g, 'right')),
-        armR: mk('armR', 25, 23, 25, 23, 4, (g) => drawPartArm(g, 'right')),
+        // 近侧手也压在躯干之下（2.9 < 3）：插画自带泡泡袖，程序化直筒袖叠上去
+        // 会变成「两层袖子」。压到下面后只露出手掌，袖子交给插画。
+        armR: mk('armR', 25, 23, 25, 23, 2.9, (g) => drawPartArm(g, 'right')),
       };
     }
 
     return {
-      upper: mk('upper', 16, 34, 16, 34, 3, (g) => {
+      upper: artUpper((g) => {
         drawHat(g, 17, 1);
         // 方侧脸 + 一只方块眼（头略收短，躯干拉长）
         g.fillStyle(PALETTE.skin);
@@ -235,18 +315,15 @@ export function makeFarmerParts(scene: Phaser.Scene): FarmerParts {
         g.fillRect(10, 20, 13, 15);
       }),
       armL: mk('armL', 12, 23, 12, 23, 0, (g) => {
-        // 侧身时只有一条手臂明显，另一条藏在身体里
-        g.fillStyle(PALETTE.shirtDark);
-        g.fillRect(8, 21, 5, 12);
+        // 侧身时近侧手臂藏在躯干后面，只从肩头露一点袖口（手中心对齐枢轴 12）
+        drawPartArm(g, 'left', 5);
       }),
-      legL: mk('legL', 14, 32, 14, 32, 1, (g) => drawPartLeg(g, 'left')),
-      legR: mk('legR', 18, 32, 18, 32, 2, (g) => drawPartLeg(g, 'right')),
-      armR: mk('armR', 20, 23, 20, 23, 4, (g) => {
-        // 前臂：略微前伸，是侧面视角的手臂 + 方块手
-        g.fillStyle(PALETTE.shirtDark);
-        g.fillRect(19, 22, 6, 12);
-        g.fillStyle(PALETTE.skin);
-        g.fillRect(21, 33, 4, 4);
+      legL: mk('legL', 14, 32, 14, 32, 1, (g) => drawPartLeg(g, 'left', 2)),
+      legR: mk('legR', 18, 32, 18, 32, 2, (g) => drawPartLeg(g, 'right', -2)),
+      armR: mk('armR', 22, 23, 22, 23, 2.9, (g) => {
+        // 侧身只留一条前臂，位置压在躯干轮廓内（22px 宽，5~27）——
+        // 插画的肩是斜肩+泡泡袖，程序化直筒袖放在外面会像挂在身上的零件
+        drawPartArm(g, 'right', -3);
       }),
     };
   };

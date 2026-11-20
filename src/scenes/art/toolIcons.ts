@@ -38,3 +38,20 @@ export const TOOL_ICON: Record<ToolId, ToolIconAsset> = {
 };
 
 export const TOOL_ICON_LIST: ToolIconAsset[] = Object.values(TOOL_ICON);
+
+/**
+ * 每张图标里的「握持点」，按图标宽高的比例给。
+ *
+ * 图标是斜着画的农具（锄头柄末端在左下、斧头柄末端在右下），
+ * 直接按底边中点当锚点会让农具悬在手上方 10px 以上。这里的数值是量出来的：
+ * 取 alpha 不透明区的最下面几行，算这一行的 x 加权中心；y 取主体底边。
+ */
+export const TOOL_GRIP: Record<ToolId, { x: number; y: number }> = {
+  hoe: { x: 0.14, y: 0.98 },
+  can: { x: 0.39, y: 0.9 },
+  pouch: { x: 0.5, y: 0.98 },
+  basket: { x: 0.5, y: 0.98 },
+  sickle: { x: 0.77, y: 0.82 },
+  axe: { x: 0.86, y: 0.98 },
+  rod: { x: 0.8, y: 0.86 },
+};
