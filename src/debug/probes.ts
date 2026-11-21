@@ -100,6 +100,21 @@ export function buildProbes(game: Phaser.Game): Record<string, unknown> {
   // 「状态没变」这个断言的本质是状态本身，直接读它比对比截图更可靠。
   debug: {
     plot: (col: number, row: number) => ({ ...farm.plotAt(col, row) }),
+    // 农田屏那块田（2026-11-21）：与 plot 同一形状，供端到端验证分区与存档
+    fieldPlot: (col: number, row: number) => ({ ...farm.fieldPlotAt(col, row) }),
+    fieldLifecycle: (col: number, row: number) => farm.fieldLifecycleAt(col, row),
+    fieldSize: () => ({ cols: farm.fieldWidth, rows: farm.fieldHeight }),
+    // 端到端用：直接在农田格上做一次操作（不传工具 = 跳过工具门槛）
+    fieldAct: (col: number, row: number, seedItemId: string | null = null) =>
+      farm.actField(col, row, { seedItemId }),
+    // 端到端用：探针直接改数据后重铺农田精灵（正常玩法由 act() 自己刷新）
+    fieldRefresh: () => {
+      const scene = game.scene.getScene('FarmScene') as unknown as {
+        debugRefreshFieldPlots: () => void;
+      };
+      scene.debugRefreshFieldPlots();
+      return true;
+    },
     day: () => time.currentDay,
     // 立刻存盘（测试「读档后一次性节点不重播」用）
     save: () => saveNow(),

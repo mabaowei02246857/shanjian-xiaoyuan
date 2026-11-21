@@ -4,7 +4,7 @@ import { CROPS, CROP_BY_ID } from '../src/data/crops';
 import { FERTILIZER_ID, produceId, seedId } from '../src/data/items';
 import { DEBRIS_REGROW_DAYS } from '../src/data/regrow';
 import { WILT_AFTER_DRY_DAYS } from '../src/systems/cropSystem';
-import { DEBRIS_MATERIAL } from '../src/systems/farmSystem';
+import { DEBRIS_MATERIAL, FIELD_COLS, FIELD_ROWS } from '../src/systems/farmSystem';
 import { collect, makeWorld } from './helpers';
 
 /**
@@ -759,5 +759,90 @@ describe('院区点缀杂物 —— 框外的枯枝杂草同样可拾取、会�
 
     for (let i = 0; i < DEBRIS_REGROW_DAYS.weed! - 1; i += 1) other.time.advanceDayManually();
     expect(other.farm.yardDebrisAt(47, 10)).toBe('weed');
+  });
+});
+
+describe('农田屏 —— 第二块田与作物分区（2026-11-21）', () => {
+  const WHEAT = 'C15';
+  const CORN = 'C04';
+  const CUCUMBER = 'C01';
+
+  it('两块田各自独立：农田锄地不改变院子地块', () => {
+    const w = makeWorld();
+    expect(w.farm.lifecycleAt(0, 0)).toBe('wild');
+    expect(w.farm.fieldLifecycleAt(0, 0)).toBe('wild');
+
+    w.farm.actField(0, 0);
+
+    expect(w.farm.fieldLifecycleAt(0, 0)).toBe('tilled');
+    expect(w.farm.lifecycleAt(0, 0)).toBe('wild');
+  });
+
+  it('农田只能种大田作物：小麦可种下，蔬菜被拒且不扣种子', () => {
+    const w = makeWorld();
+    w.inventory.add(seedId(WHEAT), 2);
+    w.inventory.add(seedId(CUCUMBER), 2);
+    w.farm.actField(0, 0);
+
+    const ok = w.farm.actField(0, 0, { seedItemId: seedId(WHEAT) });
+    expect(ok.ok).toBe(true);
+    expect(w.farm.fieldPlotAt(0, 0).cropId).toBe(WHEAT);
+
+    w.farm.actField(1, 0);
+    const before = w.inventory.countOf(seedId(CUCUMBER));
+    const veg = w.farm.actField(1, 0, { seedItemId: seedId(CUCUMBER) });
+    expect(veg.ok).toBe(false);
+    expect(w.farm.fieldPlotAt(1, 0).cropId).toBe(null);
+    expect(w.inventory.countOf(seedId(CUCUMBER))).toBe(before);
+  });
+
+  it('院子只能种蔬菜：玉米在菜畦里被拒且不扣种子', () => {
+    const w = makeWorld();
+    w.inventory.add(seedId(CORN), 1);
+    w.farm.act(0, 0);
+
+    const corn = w.farm.act(0, 0, { seedItemId: seedId(CORN) });
+    expect(corn.ok).toBe(false);
+    expect(w.inventory.countOf(seedId(CORN))).toBe(1);
+    expect(w.farm.plotAt(0, 0).cropId).toBe(null);
+  });
+
+  it('农田事件带 field 标记，与院子的同名字段区分得开', () => {
+    const w = makeWorld();
+    const planted = collect(w.bus, 'crop:planted');
+    w.inventory.add(seedId(WHEAT), 1);
+    w.farm.actField(0, 0);
+    w.farm.actField(0, 0, { seedItemId: seedId(WHEAT) });
+
+    expect(planted).toHaveLength(1);
+    expect(planted[0]).toMatchObject({ cropId: WHEAT, field: true });
+  });
+
+  it('存档往返：农田里的小麦与院子的菜都能读回来', () => {
+    const w = makeWorld();
+    w.inventory.add(seedId(WHEAT), 1);
+    w.inventory.add(seedId(CUCUMBER), 1);
+    w.farm.actField(0, 0);
+    w.farm.actField(0, 0, { seedItemId: seedId(WHEAT) });
+    w.farm.act(0, 0);
+    w.farm.act(0, 0, { seedItemId: seedId(CUCUMBER) });
+
+    const data = w.farm.toJSON();
+    const w2 = makeWorld();
+    expect(w2.farm.load(data)).toBe(true);
+    expect(w2.farm.fieldPlotAt(0, 0).cropId).toBe(WHEAT);
+    expect(w2.farm.plotAt(0, 0).cropId).toBe(CUCUMBER);
+  });
+
+  it('旧档没有 field 段时整局不回退，农田是一块新田', () => {
+    const w = makeWorld();
+    const data = w.farm.toJSON();
+    delete (data as { field?: unknown }).field;
+
+    const w2 = makeWorld();
+    expect(w2.farm.load(data)).toBe(true);
+    expect(w2.farm.fieldLifecycleAt(0, 0)).toBe('wild');
+    expect(w2.farm.fieldWidth).toBe(FIELD_COLS);
+    expect(w2.farm.fieldHeight).toBe(FIELD_ROWS);
   });
 });

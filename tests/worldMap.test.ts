@@ -14,6 +14,9 @@ import {
   FARM_PIXEL_RECT,
   FARM_TILE_X,
   FARM_TILE_Y,
+  FIELD_GATE,
+  FIELD_PIXEL_RECT,
+  YARD_FIELD_GATE,
   MARKET_RECT,
   MINE_RECT,
   NEIGHBOR_ROOM_RECTS,
@@ -409,5 +412,29 @@ describe('牲畜围栏：四面封合 + 小门出入（2026-11-21）', () => {
         `鸡窝 (${col},${row}) 应严格落在栏内，不压栏线`,
       ).toBe(true);
     }
+  });
+});
+
+describe('农田屏（2026-11-21 追加第 8 区）', () => {
+  it('第 140 行起属于「农田」，世界高度随之扩到 8 屏', () => {
+    expect(regionOfRow(140)).toBe('field');
+    expect(REGIONS.field.top).toBe(REGION_HEIGHT * 7);
+    expect(WORLD_HEIGHT).toBe(REGION_HEIGHT * 8);
+  });
+
+  it('农田田块与北口门格都在世界范围内、可走', () => {
+    expect(isWalkableTile(FIELD_GATE.x, FIELD_GATE.y)).toBe(true);
+    expect(isWalkableTile(FIELD_GATE.x, FIELD_GATE.y + 1)).toBe(true);
+    expect(isWalkableTile(YARD_FIELD_GATE.x, YARD_FIELD_GATE.y)).toBe(true);
+    expect(isWalkableTile(YARD_FIELD_GATE.x, YARD_FIELD_GATE.y + 1)).toBe(true);
+    expect(FIELD_PIXEL_RECT.x + FIELD_PIXEL_RECT.w).toBeLessThan(WORLD_WIDTH);
+    expect(FIELD_PIXEL_RECT.y + FIELD_PIXEL_RECT.h).toBeLessThan(WORLD_HEIGHT);
+  });
+
+  it('院子与农田的两扇门互为终点，落点不压在门槛格上', () => {
+    const out = DOORS.find((d) => d.at.x === YARD_FIELD_GATE.x && d.at.y === YARD_FIELD_GATE.y)!;
+    const back = DOORS.find((d) => d.at.x === FIELD_GATE.x && d.at.y === FIELD_GATE.y)!;
+    expect(out.to).toEqual({ x: FIELD_GATE.x, y: FIELD_GATE.y + 2 });
+    expect(back.to).toEqual({ x: YARD_FIELD_GATE.x, y: YARD_FIELD_GATE.y + 2 });
   });
 });

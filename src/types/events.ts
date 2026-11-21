@@ -54,7 +54,7 @@ export interface GameEventMap {
   'hint:shown': { hintId: string; x: number; y: number; day: number };
 
   /** 地块被操作（锄地等玩家主动动作的通用事件） */
-  'plot:acted': { x: number; y: number; action: 'till' | 'water' | 'harvest' };
+  'plot:acted': { x: number; y: number; action: 'till' | 'water' | 'harvest'; field?: boolean };
   /**
    * 地块状态机发生一次成功迁移 —— 任务 2.4 的信号。
    * 与 `plot:acted` 的分工：后者记录「玩家做了什么」，
@@ -67,6 +67,8 @@ export interface GameEventMap {
     to: PlotLifecycle;
     action: PlotAction;
     day: number;
+    /** true = 坐标属于「农田」屏的田，false/缺省 = 院子的菜畦 */
+    field?: boolean;
   };
   /** 地块操作被状态机拒绝（用于 H1 的误操作率指标） */
   'plot:actionRejected': {
@@ -76,6 +78,7 @@ export interface GameEventMap {
     from: PlotLifecycle;
     reason: string;
     day: number;
+    field?: boolean;
   };
 
   /** 播种成功 */
@@ -86,20 +89,21 @@ export interface GameEventMap {
     day: number;
     /** 播种时的节气是否为该作物的适播节气 */
     seasonFit: boolean;
+    field?: boolean;
   };
   /** 浇水 */
-  'crop:watered': { x: number; y: number; day: number };
+  'crop:watered': { x: number; y: number; day: number; field?: boolean };
   /** 收获 */
-  'crop:harvested': { cropId: string; yield: number; day: number; quality: Quality };
+  'crop:harvested': { cropId: string; yield: number; day: number; quality: Quality; field?: boolean };
   /** 作物枯萎 */
-  'crop:wilted': { cropId: string; daysSincePlanted: number };
+  'crop:wilted': { cropId: string; daysSincePlanted: number; field?: boolean };
 
   /** 背包变化。载荷为全量快照而非增量，界面无需维护镜像状态 */
   'inventory:changed': { slots: InventorySlotPayload[] };
   /** 工具栏选中的种子 / 肥料改变 */
   'selection:changed': { seedItemId: string | null; fertilizerItemId: string | null };
   /** 一块生长中的作物被施肥（提质） */
-  'crop:fertilized': { x: number; y: number; cropId: string; day: number };
+  'crop:fertilized': { x: number; y: number; cropId: string; day: number; field?: boolean };
   /**
    * 选中的农具改变（工具栏点击 / 数字键 / 测试探针共用这一个事件）。
    * UIScene 负责发出并据此刷新高亮，FarmScene 订阅以知道「手里的活该不该干」。

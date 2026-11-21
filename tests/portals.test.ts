@@ -43,8 +43,9 @@ describe('门户覆盖面 —— DOORS 的每一条都有人接管', () => {
     expect(PORTALS.length).toBe(DOORS.length);
   });
 
-  it('门的数量与出口的数量都对得上（8 扇门 + 4 个出口）', () => {
-    expect(doorIds.length).toBe(8);
+  it('门的数量与出口的数量都对得上（10 扇门 + 4 个出口）', () => {
+    // 2026-11-21：院子 ↔ 农田两扇院门加入，8 → 10
+    expect(doorIds.length).toBe(10);
     expect(EXIT_PORTALS.length).toBe(4);
   });
 });
@@ -100,7 +101,15 @@ describe('门的几何 —— 必须由门洞格推出来', () => {
 
   it('自家屋与室内门挡路，村屋门不挡（开在村道上，挡了就是街心一道隐形墙）', () => {
     const solidIds = cases.filter(([, solid]) => solid).map(([id]) => id);
-    expect(solidIds.sort()).toEqual(['home-room', 'home-yard', 'n1-in', 'n2-in', 'n3-in']);
+    expect(solidIds.sort()).toEqual([
+      'field-to-yard',
+      'home-room',
+      'home-yard',
+      'n1-in',
+      'n2-in',
+      'n3-in',
+      'yard-to-field',
+    ]);
     for (const p of DOOR_PORTALS) {
       if (p.id.endsWith('-out') && p.id !== 'home-yard') {
         expect(p.solid, `${p.id} 开在村道上，不该挡路`).toBe(false);

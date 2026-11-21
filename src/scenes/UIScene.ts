@@ -109,9 +109,10 @@ const MINIMAP_OUTDOOR: readonly string[] = ['yard', 'village', 'river'];
 const MINIMAP_BAND_W = 104;
 const MINIMAP_SCALE = MINIMAP_BAND_W / WORLD_WIDTH;
 const MINIMAP_CHIP_X = MINIMAP_BAND_W + 6;
-/** 室内侧标：挂在父区域色带旁（屋内挂院子，三邻居家挂邻居村） */
+/** 侧标：挂在父区域色带旁（屋内挂院子，三邻居家挂邻居村；农田屏挂在院子旁）。 */
 const MINIMAP_CHIPS: ReadonlyArray<{ id: string; label: string; band: number; frac: number }> = [
   { id: 'room', label: '屋', band: 0, frac: 0.5 },
+  { id: 'field', label: '田', band: 0, frac: 0.16 },
   { id: 'n1', label: '陈', band: 1, frac: 0.25 },
   { id: 'n2', label: '云', band: 1, frac: 0.5 },
   { id: 'n3', label: '满', band: 1, frac: 0.75 },
@@ -1933,12 +1934,15 @@ export class UIScene extends Phaser.Scene {
       n1: 0x6b5238,
       n2: 0x745a3c,
       n3: 0x5f4c34,
+      field: 0x8f7b3f,
     };
     MINIMAP_OUTDOOR.forEach((id, i) => {
       g.fillStyle(bandColor[id] ?? 0x5b7a4a, 0.95);
       g.fillRect(0, i * REGION_HEIGHT * scale, MINIMAP_BAND_W, REGION_HEIGHT * scale);
     });
-    // 室内侧标芯片 + 单字标签（屋/陈/云/满），挂在父区域旁
+    // 侧标芯片 + 单字标签（屋/田/陈/云/满），挂在父区域旁。
+    // 「田」不是室内，但同样是**从院子推开一扇门才到的一屏** —— 用侧标而不是
+    // 再排一条色带，河边仍是户外可达链的最后一站（2026-11-21）。
     for (const c of MINIMAP_CHIPS) {
       const cy = (c.band + c.frac) * REGION_HEIGHT * scale;
       g.fillStyle(bandColor[c.id] ?? 0x6b5238, 0.95);

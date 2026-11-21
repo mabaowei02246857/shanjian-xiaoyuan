@@ -1,4 +1,4 @@
-import { FARM_COLS, FARM_ROWS } from '../systems/farmSystem';
+import { FARM_COLS, FARM_ROWS, FIELD_COLS, FIELD_ROWS } from '../systems/farmSystem';
 import { GRID_ORIGIN_Y, REGION_ROWS, TILE, VIEW_HEIGHT, VIEW_WIDTH, WORLD_HEIGHT, WORLD_WIDTH } from '../config';
 
 /**
@@ -25,7 +25,7 @@ import { GRID_ORIGIN_Y, REGION_ROWS, TILE, VIEW_HEIGHT, VIEW_WIDTH, WORLD_HEIGHT
 /** 每个区域的高度（像素）= 一屏。见 config.ts 的 REGION_ROWS */
 export const REGION_HEIGHT = REGION_ROWS * TILE;
 
-export const REGION_IDS = ['yard', 'room', 'village', 'river', 'n1', 'n2', 'n3'] as const;
+export const REGION_IDS = ['yard', 'room', 'village', 'river', 'n1', 'n2', 'n3', 'field'] as const;
 export type RegionId = (typeof REGION_IDS)[number];
 
 /** 室内区域：自家屋内与三间邻居室内。室内隐藏户外工具条、脚步声/门音效按室内处理。 */
@@ -41,13 +41,17 @@ export interface RegionSpec {
 }
 
 /**
- * 七个区域 —— 上下相接，每个正好一屏。
+ * 八个区域 —— 上下相接，每个正好一屏。
  *
  * 为什么是「一屏一区」而不是「一张大地图」：见 config.ts 里 WORLD_HEIGHT 的注释。
  * 一句话：拼接会让每一区都留下一段走不到的边，看起来像被隐形的墙挡住。
  *
  * n1/n2/n3 是三座村屋各自的室内，从邻居村对应门口的门格进入；与自家屋内
  * （room）同属室内模型：四周留一圈墙，可走区比本区小一圈。
+ *
+ * field（2026-11-21 追加）：专门的农田屏，只种玉米/小麦/高粱这类大田作物。
+ * 追加在世界末尾而不是插在中间，是为了**一格都不动**既有区域的行号 ——
+ * 院子/屋内/村/河边/三座村屋的坐标与门户早已验证过，整体下移会大面积失效。
  */
 export const REGIONS: Record<RegionId, RegionSpec> = {
   yard: { id: 'yard', name: '院子', row: 0, top: 0 },
@@ -57,6 +61,7 @@ export const REGIONS: Record<RegionId, RegionSpec> = {
   n1: { id: 'n1', name: '陈伯家', row: 80, top: 2560 },
   n2: { id: 'n2', name: '阿云家', row: 100, top: 3200 },
   n3: { id: 'n3', name: '小满家', row: 120, top: 3840 },
+  field: { id: 'field', name: '农田', row: 140, top: 4480 },
 };
 
 /** 遍历顺序（小地图与测试用它） */
@@ -204,6 +209,35 @@ export const DOCK_RECT: Rect = { x1: 30, y1: 63, x2: 40, y2: 69 }; // 渡口（�
 export const MINE_RECT: Rect = { x1: 3, y1: 50, x2: 12, y2: 58 };
 export const STAGE_RECT: Rect = { x1: 14, y1: 47, x2: 19, y2: 52 };
 
+/**
+ * 农田屏（2026-11-21）：独立一屏，只种玉米/小麦/高粱。
+ *
+ * 可走区从第 141 行起 —— 农田北口的院门开在第 141 行（门格单列放行），
+ * 第 140 行留作树篱，门扇上半截才不会被相机顶边裁掉。
+ */
+export const FIELD_RECT: Rect = { x1: 0, y1: 141, x2: COLS, y2: 159 };
+
+/** 农田田块在世界格里的原点（左上角）。16×8 格，门正下方，横向居中 */
+export const FIELD_PLOT_TILE = { x: 10, y: 144 };
+
+/** 农田田块的世界像素范围（FarmScene 的绘制与点选都按它换算） */
+export const FIELD_PIXEL_RECT = {
+  x: FIELD_PLOT_TILE.x * TILE,
+  y: FIELD_PLOT_TILE.y * TILE,
+  w: FIELD_COLS * TILE,
+  h: FIELD_ROWS * TILE,
+};
+
+/**
+ * 院子北口通往农田的那扇门（门洞格 / 门前格）。
+ *
+ * 2026-11-21 第二轮：从第 0 行挪到第 1 行 —— 门扇是「门槛之上 40px」，
+ * 开在第 0 行时上半扇会被相机顶边裁掉；退一格整扇门才完整可见。
+ */
+export const YARD_FIELD_GATE = { x: 18, y: 1 };
+/** 农田屏北口回院子的那扇门（同理退到第 141 行，整扇可见） */
+export const FIELD_GATE = { x: 18, y: 141 };
+
 
 const WALKABLE_RECTS: readonly Rect[] = [
   YARD_RECT,
@@ -212,6 +246,7 @@ const WALKABLE_RECTS: readonly Rect[] = [
   RIVERBANK_RECT,
   PORCH_RECT,
   ...NEIGHBOR_ROOM_RECTS,
+  FIELD_RECT,
 ];
 
 /** 自家农舍的占地：屋宽 112、高 100，底面在 y=118 → 格 13..16、0..3 */
@@ -329,6 +364,20 @@ export const DOORS: readonly DoorSpec[] = [
   { at: { x: 16, y: REGIONS.n2.row }, to: { x: 16, y: 46 }, face: 'down', msg: '从阿云家出来' },
   { at: { x: 23, y: 44 }, to: { x: 23, y: REGIONS.n3.row + 2 }, face: 'down', msg: '走进小满家' },
   { at: { x: 23, y: REGIONS.n3.row }, to: { x: 23, y: 46 }, face: 'down', msg: '从小满家出来' },
+  // 院子 ↔ 农田（2026-11-21）：两扇都开在各自屏的北口，与全地图「门在北、朝上推」一致。
+  // 落点取 +2 行，避开门口那格，避免落地即被第二次判定接管（老坑，见上）。
+  {
+    at: YARD_FIELD_GATE,
+    to: { x: FIELD_GATE.x, y: FIELD_GATE.y + 2 },
+    face: 'down',
+    msg: '来到农田。玉米、小麦、高粱都种在这片大田里',
+  },
+  {
+    at: FIELD_GATE,
+    to: { x: YARD_FIELD_GATE.x, y: YARD_FIELD_GATE.y + 2 },
+    face: 'down',
+    msg: '回到院子。菜畦就在南边',
+  },
 ];
 
 /** 村屋底面在世界像素里的 y。屋与 NPC 都按它定位 */

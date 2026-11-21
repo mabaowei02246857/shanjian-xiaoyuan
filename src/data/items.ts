@@ -184,6 +184,7 @@ const ITEM_LIST: readonly ItemConfig[] = [
   seed('C12', '白菜', 7),
   seed('C13', '高粱', 8),
   seed('C14', '菠菜', 4),
+  seed('C15', '小麦', 7),
 
   produce('C01', '黄瓜', 12),
   produce('C02', '番茄', 20),
@@ -199,6 +200,7 @@ const ITEM_LIST: readonly ItemConfig[] = [
   produce('C12', '白菜', 22),
   produce('C13', '高粱', 26),
   produce('C14', '菠菜', 14),
+  produce('C15', '小麦', 24),
 ];
 
 /** 非作物物品（鱼饵 / 鱼）。与 ITEMS 分开列，避免和「每作物一对」的惯例混淆 */

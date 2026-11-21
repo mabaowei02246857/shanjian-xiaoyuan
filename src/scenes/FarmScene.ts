@@ -67,6 +67,8 @@ import {
   RIVERBANK_RECT,
   ROOM_RECT,
   WATER_RECT,
+  FIELD_PIXEL_RECT,
+  FIELD_PLOT_TILE,
   isWalkableTile,
   regionAtPlayer,
   regionFirstRow,
@@ -384,6 +386,19 @@ export class FarmScene extends Phaser.Scene {
    */
   private tilledEdges?: Phaser.GameObjects.Graphics;
   private cropSprites: Phaser.GameObjects.Image[][] = [];
+
+  // ---- 农田屏的第二块田（2026-11-21）--------------------------------------
+  // 与院子地块**分开存一套精灵**：院子用全局 ORIGIN_X/GRID_ORIGIN_Y 定位，
+  // 农田在另一屏、另一套像素原点。共用一张表会把两处的坐标混成一套，
+  // 于是刷新院子会把农田的画到院子上去。
+  /** 农田地块土色矩形 */
+  private fieldSoilRects: Phaser.GameObjects.Rectangle[][] = [];
+  /** 农田地块颗粒质感 */
+  private fieldGrains: Phaser.GameObjects.Image[][] = [];
+  /** 农田作物精灵 */
+  private fieldCrops: Phaser.GameObjects.Image[][] = [];
+  /** 农田已锄地的垄沟与外沿（整片一张，按连通块重绘） */
+  private fieldEdges?: Phaser.GameObjects.Graphics;
   /** 杂物精灵（杂草/石块），key = "col,row" */
   /** 每格杂物对应的精灵（一格可能叠了多株草，所以是数组） */
   private debrisSprites = new Map<string, Phaser.GameObjects.Image[]>();
@@ -789,7 +804,7 @@ export class FarmScene extends Phaser.Scene {
     this.createEastAreas();
     this.createFacilities();
     this.createGrid();
-    this.createDebris();
+    this.createField();    this.createDebris();
     this.createYardScatter();
     this.createNpcs();
     this.createCursor();
@@ -4585,9 +4600,10 @@ export class FarmScene extends Phaser.Scene {
    * 斜向操作取主轴（格差绝对值大的那条）：32px 的小人做不出 45° 朝向，
    * 取主轴比强算斜角更像人在「侧身对着那格」。
    */
-  private faceToCell(col: number, row: number): void {
-    const dc = col + FARM_TILE_X - this.tx;
-    const dr = row + FARM_TILE_Y - this.ty;
+  private faceToCell(col: number, row: number, isField: boolean = false): void {
+    const w = isField ? this.fieldWorldCell(col, row) : { x: col + FARM_TILE_X, y: row + FARM_TILE_Y };
+    const dc = w.x - this.tx;
+    const dr = w.y - this.ty;
     if (dc === 0 && dr === 0) {
       // 操作脚下这一格（站在田埂上锄面前的地）：保持当前朝向，农具同向
       this.actionFacing = this.facing;
@@ -4757,7 +4773,10 @@ export class FarmScene extends Phaser.Scene {
         return;
       }
 
-      const cell = this.farmCellUnderPlayer() ?? this.farmCellFacing();
+      const inField = this.regionId === 'field';
+      const cell = inField
+        ? this.fieldCellUnderPlayer() ?? this.fieldCellFacing()
+        : this.farmCellUnderPlayer() ?? this.farmCellFacing();
       if (!cell) {
         // 站在农田框外（院区草地）：空格同样能拾取身边/面前的枯枝杂草，
         // 与鼠标点击是同一条结算路径 —— 键盘玩家不该少一块功能
@@ -4775,6 +4794,10 @@ export class FarmScene extends Phaser.Scene {
       // 两条路径必须一致 —— 否则键盘玩家割不掉草、搬不走石头，
       // 会以为「键盘少了一块功能」（F 键与右键当初的差异就是这么来的）。
       this.deferAction(() => {
+        if (inField) {
+          this.act(cell.col, cell.row, true);
+          return;
+        }
         const kind = farm.debrisAt(cell.col, cell.row);
         if (kind) this.clearDebris(cell.col, cell.row);
         else this.act(cell.col, cell.row);
@@ -4868,9 +4891,9 @@ export class FarmScene extends Phaser.Scene {
     bus.emit('ui:message', { text: def.text, kind: 'info' });
   }
 
-  private act(col: number, row: number): void {
+  private act(col: number, row: number, isField: boolean = false): void {
     // 先转身再看工具够不够：点哪块地人就朝哪块，工具不对也别用后脑勺对着它
-    this.faceToCell(col, row);
+    this.faceToCell(col, row, isField);
     // 工具升级（需求 13 水壶 + A8 锄头 / 镰刀）：对应工具升级后，一次覆盖周围 3×3。
     // 放在这里而不是作物系统里 —— 「一次覆盖多大范围」是操作层的事，
     // 地块本身仍然只认「被操作了一次」。
@@ -4885,46 +4908,53 @@ export class FarmScene extends Phaser.Scene {
       let acted = 0;
       for (let dr = -1; dr <= 1; dr += 1) {
         for (let dc = -1; dc <= 1; dc += 1) {
-          const r = farm.act(col + dc, row + dr, {
-            seedItemId: hotbar.selectedSeedItemId,
-            tool: this.tool,
-          });
+          const r = isField
+            ? farm.actField(col + dc, row + dr, { seedItemId: hotbar.selectedSeedItemId, tool: this.tool })
+            : farm.act(col + dc, row + dr, { seedItemId: hotbar.selectedSeedItemId, tool: this.tool });
           if (r.ok) acted += 1;
         }
       }
       if (acted > 0) {
         const verb = this.tool === 'can' ? '浇' : this.tool === 'hoe' ? '翻' : '清';
         bus.emit('ui:message', { text: `一次${verb}了 ${acted} 块地`, kind: 'success' });
-        this.floatText(col, row, `${verb}了 ${acted} 块`, '#8ecae6');
-        if (this.tool === 'can') this.waterSplash(col, row);
+        this.floatText(col, row, `${verb}了 ${acted} 块`, '#8ecae6', isField);
+        if (this.tool === 'can') this.waterSplash(col, row, isField);
         // 3×3 一次改了九格：只有单格路径会 refreshPlot，
         // 这里不补一次整片刷新，翻过的九块地会停在旧画面上
-        this.refreshAllPlots();
+        if (isField) this.refreshAllFieldPlots();
+        else this.refreshAllPlots();
       }
       saveNow();
       return;
     }
 
     // 工具门槛在系统层判定：工具不对会拿到 ok=false 与一句「该用什么」的提示
-    const result = farm.act(col, row, {
-      seedItemId: hotbar.selectedSeedItemId,
-      fertilizerItemId: hotbar.selectedFertilizerItemId,
-      tool: this.tool,
-    });
+    const result = isField
+      ? farm.actField(col, row, {
+          seedItemId: hotbar.selectedSeedItemId,
+          fertilizerItemId: hotbar.selectedFertilizerItemId,
+          tool: this.tool,
+        })
+      : farm.act(col, row, {
+          seedItemId: hotbar.selectedSeedItemId,
+          fertilizerItemId: hotbar.selectedFertilizerItemId,
+          tool: this.tool,
+        });
 
-    this.refreshPlot(col, row);
+    if (isField) this.refreshFieldPlot(col, row);
+    else this.refreshPlot(col, row);
 
     // 收获的即时反馈：一个「+1」飘字向上浮起。
     // 收获是最有成就感的瞬间，光改数值不够，得让眼睛看到「东西到手了」。
     if (result.ok && result.action === 'harvest') {
-      this.floatText(col, row, '+1', '#ffd54f');
-      this.harvestBurst(col, row);
+      this.floatText(col, row, '+1', '#ffd54f', isField);
+      this.harvestBurst(col, row, isField);
     }
     if (result.ok && result.action === 'water') {
-      this.waterSplash(col, row);
+      this.waterSplash(col, row, isField);
     }
     if (result.ok && result.action === 'fertilize') {
-      this.floatText(col, row, '施肥', '#a5d6a7');
+      this.floatText(col, row, '施肥', '#a5d6a7', isField);
     }
 
     // 工具闪现：操作时角色旁亮出对应的农具 ——
@@ -4986,8 +5016,10 @@ export class FarmScene extends Phaser.Scene {
    * 收获的「+1」、清杂物的「+N 文」都走这里 —— 不打断操作，可连续触发。
    * 农田格坐标版：换算成世界像素后交给 floatTextAt。
    */
-  private floatText(col: number, row: number, text: string, color: string): void {
-    this.floatTextAt(this.cellX(col), this.cellY(row) - TILE * 0.4, text, color);
+  private floatText(col: number, row: number, text: string, color: string, isField: boolean = false): void {
+    const cx = isField ? this.fieldCellX(col) : this.cellX(col);
+    const cy = (isField ? this.fieldCellY(row) : this.cellY(row)) - TILE * 0.4;
+    this.floatTextAt(cx, cy, text, color);
   }
 
   /** 飘字的世界像素版：钓鱼等发生在农田网格之外的反馈也用它 */
@@ -5013,9 +5045,9 @@ export class FarmScene extends Phaser.Scene {
    * 收获庆祝：在格子处撒一小撮金色碎粒，向四周散开、上扬并淡出。
    * 只作氛围点缀，不打断操作，可与 +1 飘字同时出现。
    */
-  private harvestBurst(col: number, row: number): void {
-    const cx = this.cellX(col);
-    const cy = this.cellY(row) - TILE * 0.4;
+  private harvestBurst(col: number, row: number, isField: boolean = false): void {
+    const cx = isField ? this.fieldCellX(col) : this.cellX(col);
+    const cy = (isField ? this.fieldCellY(row) : this.cellY(row)) - TILE * 0.4;
     for (let i = 0; i < 7; i += 1) {
       const dot = this.add
         .rectangle(cx, cy, 4, 4, 0xffd54f)
@@ -5039,9 +5071,9 @@ export class FarmScene extends Phaser.Scene {
    * 浇水水花：在格子处溅起几滴水蓝色小珠，向两侧散开并落下淡出。
    * 与收获金色碎粒同构，只作氛围点缀。
    */
-  private waterSplash(col: number, row: number): void {
-    const cx = this.cellX(col);
-    const cy = this.cellY(row) - TILE * 0.3;
+  private waterSplash(col: number, row: number, isField: boolean = false): void {
+    const cx = isField ? this.fieldCellX(col) : this.cellX(col);
+    const cy = (isField ? this.fieldCellY(row) : this.cellY(row)) - TILE * 0.3;
     for (let i = 0; i < 6; i += 1) {
       const drop = this.add
         .rectangle(cx, cy, 3, 5, 0x8ecae6)
@@ -5239,6 +5271,420 @@ export class FarmScene extends Phaser.Scene {
     return '今天也是打理小院的好天气';
   }
 
+  // -------------------------------------------------------------------------
+  // 农田屏的大田（2026-11-21）
+  // -------------------------------------------------------------------------
+
+  /**
+   * 农田屏（世界最北那屏）的大田。
+   *
+   * 为什么与院子那块地分开画：院子用全局 ORIGIN_X / GRID_ORIGIN_Y 定位，
+   * 农田在另一屏、另一套像素原点（FIELD_PIXEL_RECT）。共用一套精灵表，
+   * 刷新院子就会把农田格画到院子上去 —— 这是两套坐标最典型的一类错位。
+   *
+   * 视觉上刻意做得「像大田」而不是「像菜畦」：整片板结地 + 木围栏 + 一块
+   * 写清三种谷物的木牌。玩家从北口推门进来，第一眼就该知道这里种什么。
+   */
+  private createField(): void {
+    const soilKey = makeSoilTexture(this);
+    const fx = FIELD_PIXEL_RECT.x;
+    const fy = FIELD_PIXEL_RECT.y;
+    const fw = FIELD_PIXEL_RECT.w;
+    const fh = FIELD_PIXEL_RECT.h;
+
+    // 板结地：与院子同一套犁沟节奏（7 + 9k），两块地看起来是同一种土
+    const bed = this.add.graphics().setDepth(DEPTH_SOIL - 0.1);
+    bed.fillStyle(0x8a6742, 0.62);
+    bed.fillRect(fx, fy, fw, fh);
+    for (let ly = fy + 7; ly < fy + fh - 2; ly += 9) {
+      bed.lineStyle(1, 0x79562f, 0.3);
+      bed.lineBetween(fx + 2, ly, fx + fw - 2, ly);
+      bed.lineStyle(1, 0xa07c56, 0.22);
+      bed.lineBetween(fx + 2, ly + 2, fx + fw - 2, ly + 2);
+    }
+    bed.fillStyle(0x6b4d2d, 0.35);
+    bed.fillRect(fx, fy, fw, 6);
+    bed.fillRect(fx, fy + fh - 6, fw, 6);
+    bed.fillRect(fx, fy, 6, fh);
+    bed.fillRect(fx + fw - 6, fy, 6, fh);
+
+    // 木围栏：四边两道横杆 + 立柱。纯装饰，可走格由 worldMap 的 FIELD_RECT 决定 ——
+    // 不把围栏做成碰撞，是因为田块本身要能走上去操作，围栏只负责「这是一片田」
+    const fence = this.add.graphics().setDepth(DEPTH_SOIL - 0.6);
+    const railY1 = fy - 10;
+    const railY2 = fy + fh + 4;
+    const railX1 = fx - 10;
+    const railX2 = fx + fw + 4;
+    fence.fillStyle(0x8a6a44, 1);
+    fence.fillRect(railX1, railY1, railX2 - railX1, 5);
+    fence.fillRect(railX1, railY2, railX2 - railX1, 5);
+    fence.fillRect(railX1, railY1, 5, railY2 - railY1 + 5);
+    fence.fillRect(railX2, railY1, 5, railY2 - railY1 + 5);
+    fence.fillStyle(0xa9885c, 0.9);
+    for (let px = railX1; px <= railX2; px += TILE * 3) {
+      fence.fillRect(px, railY1 - 6, 6, railY2 - railY1 + 16);
+    }
+    fence.fillStyle(0x5f452b, 0.5);
+    fence.fillRect(railX1, railY1 + 5, railX2 - railX1, 2);
+
+    // 木牌：进门就看得到「这里种什么」。偏到土路东侧 —— 正中间会被土路和
+    // 玩家挡个正着，也会被左侧 UI 面板切掉半边字
+    const signX = fx + fw / 2 + 88;
+    const signY = fy - 52;
+    const sign = this.add.graphics().setDepth(DEPTH_SOIL - 0.4);
+    sign.fillStyle(0x5f452b, 1);
+    sign.fillRect(signX - 3, signY + 8, 6, 30);
+    sign.fillStyle(0x8a6a44, 1);
+    sign.fillRect(signX - 82, signY - 12, 164, 26);
+    sign.fillStyle(0xd8c49a, 1);
+    sign.fillRect(signX - 78, signY - 8, 156, 18);
+    addText(this, signX, signY - 2, '农田 · 玉米 小麦 高粱', {
+      fontFamily: FONT_FAMILY,
+      fontSize: '11px',
+      color: '#4a3521',
+      fontStyle: 'bold',
+    })
+      .setOrigin(0.5)
+      .setDepth(DEPTH_SOIL - 0.3);
+
+    // 已锄地垄沟与外沿（与院子同一套画法，见 rebuildTilledEdges 的注释）
+    this.fieldEdges = this.add.graphics().setDepth(DEPTH_SOIL_EDGE);
+
+    // 从北口到田边的土路：门在南下三步就是田，没有路会像「从门口跳进土里」
+    const path = this.add.graphics().setDepth(DEPTH_SOIL - 0.7);
+    path.fillStyle(0xa78a5f, 0.55);
+    path.fillRect(18 * TILE + 3, 140 * TILE, TILE - 6, (FIELD_PLOT_TILE.y - 140) * TILE + 8);
+    path.fillStyle(0x8d7146, 0.35);
+    path.fillRect(18 * TILE + 6, 140 * TILE, 4, (FIELD_PLOT_TILE.y - 140) * TILE);
+    path.fillRect(18 * TILE + 20, 140 * TILE, 4, (FIELD_PLOT_TILE.y - 140) * TILE);
+
+    // 田东侧的稻草人与两捆干草：一眼看出「这是收谷物的田」，也让空着的东侧不荒
+    const decor = this.add.graphics().setDepth(DEPTH_SCENERY);
+    const sx = fx + fw + 64;
+    const sy = fy + 52;
+    decor.fillStyle(0x6b4f31, 1);
+    decor.fillRect(sx - 2, sy - 18, 5, 58);
+    decor.fillRect(sx - 22, sy + 4, 45, 4);
+    decor.fillStyle(0x8e6f45, 1);
+    decor.fillRect(sx - 13, sy + 8, 27, 30);
+    decor.fillStyle(0xc7a768, 0.95);
+    decor.fillRect(sx - 15, sy + 12, 31, 4);
+    decor.fillRect(sx - 15, sy + 24, 31, 4);
+    decor.fillStyle(0xd9c287, 1);
+    decor.fillRect(sx - 16, sy - 18, 33, 6);
+    decor.fillRect(sx - 9, sy - 26, 19, 8);
+    for (const [hx, hy] of [
+      [sx + 34, sy + 34],
+      [sx + 42, sy + 12],
+    ] as Array<[number, number]>) {
+      decor.fillStyle(0xc9a75b, 1);
+      decor.fillRect(hx, hy, 26, 20);
+      decor.fillStyle(0xb28f45, 0.9);
+      decor.fillRect(hx, hy + 6, 26, 2);
+      decor.fillRect(hx, hy + 13, 26, 2);
+      decor.lineStyle(1, 0x8a6c33, 0.8);
+      decor.strokeRect(hx, hy, 26, 20);
+    }
+
+    for (let row = 0; row < farm.fieldHeight; row += 1) {
+      this.fieldSoilRects[row] = [];
+      this.fieldGrains[row] = [];
+      this.fieldCrops[row] = [];
+
+      for (let col = 0; col < farm.fieldWidth; col += 1) {
+        const x = this.fieldCellX(col);
+        const y = this.fieldCellY(row);
+
+        const soil = this.add.rectangle(x, y, TILE, TILE, 0xffffff);
+        soil.setDepth(DEPTH_SOIL);
+        soil.setVisible(false);
+
+        const hit = this.add.rectangle(x, y, TILE - 2, TILE - 2, 0xffffff, 0.001);
+        hit.setDepth(DEPTH_CURSOR - 1);
+        hit.setInteractive({ useHandCursor: true });
+        hit.on('pointerover', () => this.showFieldCellHint(col, row));
+        hit.on('pointerout', () => this.hideCellHint());
+        hit.on('pointerdown', () => this.onFieldCellClicked(col, row));
+
+        const grain = this.add.image(x, y, soilKey);
+        grain.setDepth(DEPTH_GRAIN);
+        grain.setVisible(false);
+        grain.setFlipX(((col + row) & 1) === 1);
+        grain.setFlipY(((col + 145) & 1) === 1);
+
+        const crop = this.add.image(x, y, this.cropKeys.C01.seed);
+        crop.setDepth(DEPTH_CROP);
+        crop.setVisible(false);
+
+        this.fieldSoilRects[row][col] = soil;
+        this.fieldGrains[row][col] = grain;
+        this.fieldCrops[row][col] = crop;
+      }
+    }
+
+    this.refreshAllFieldPlots();
+
+    // 两扇通农田的院门各嵌进一段矮树篱（院子北口 / 农田北口），门才像门
+    this.drawNorthHedge(18, 0);
+    this.drawNorthHedge(18, 140);
+  }
+
+  private fieldCellX(col: number): number {
+    return FIELD_PIXEL_RECT.x + col * TILE + TILE / 2;
+  }
+
+  private fieldCellY(row: number): number {
+    return FIELD_PIXEL_RECT.y + row * TILE + TILE / 2;
+  }
+
+  /** 农田格的世界格坐标（给距离判定用） */
+  private fieldWorldCell(col: number, row: number): { x: number; y: number } {
+    return { x: FIELD_PLOT_TILE.x + col, y: FIELD_PLOT_TILE.y + row };
+  }
+
+  private refreshFieldPlot(col: number, row: number, rebuild: boolean = true): void {
+    const plot = farm.fieldPlotAt(col, row);
+    const soil = this.fieldSoilRects[row][col];
+    const colors = this.mixedColors();
+
+    if (!plot.tilled) {
+      soil.setVisible(false);
+      this.fieldGrains[row][col].setVisible(false);
+    } else {
+      soil.setVisible(true);
+      soil.setAlpha(1);
+      soil.setFillStyle(plot.wateredDays.includes(time.currentDay) ? colors.soilWet : colors.soilTilled);
+      this.fieldGrains[row][col].setVisible(true);
+    }
+
+    this.renderFieldCrop(col, row);
+    if (rebuild) this.rebuildFieldEdges();
+  }
+
+  private refreshAllFieldPlots(): void {
+    for (let row = 0; row < farm.fieldHeight; row += 1) {
+      for (let col = 0; col < farm.fieldWidth; col += 1) {
+        this.refreshFieldPlot(col, row, false);
+      }
+    }
+    this.rebuildFieldEdges();
+  }
+
+  /** 仅供调试探针：外部直接改农田数据（e2e 播种/推进）后，把农田精灵重铺一遍 */
+  debugRefreshFieldPlots(): void {
+    this.refreshAllFieldPlots();
+  }
+
+  /**
+   * 北侧矮树篱（2026-11-21）：中间给院门留一个缺口，两侧各一段。
+   * 纯装饰，不参与碰撞 —— 可走格仍由 worldMap 的矩形决定。
+   * 孤零零立在草地上的一扇门读不出「这是院墙上的门」，两侧一段灌木就够了。
+   */
+  private drawNorthHedge(gateTileX: number, row: number): void {
+    const g = this.add.graphics().setDepth(DEPTH_SCENERY);
+    const y = row * TILE;
+    const gapL = (gateTileX - 0.9) * TILE;
+    const gapR = (gateTileX + 1.9) * TILE;
+    for (const [x1, x2] of [
+      [(gateTileX - 9) * TILE, gapL],
+      [gapR, (gateTileX + 9) * TILE],
+    ] as Array<[number, number]>) {
+      g.fillStyle(0x36502c, 1);
+      g.fillRect(x1, y + 8, x2 - x1, 22);
+      g.fillStyle(0x4a6a39, 1);
+      g.fillRect(x1, y + 4, x2 - x1, 9);
+      for (let x = x1 + 3; x < x2 - 6; x += 13) {
+        g.fillStyle(0x587a42, 0.85);
+        g.fillRect(x, y + 4 + ((x / 13) % 2) * 2, 8, 4);
+        g.fillStyle(0x2b4022, 0.6);
+        g.fillRect(x + 2, y + 24, 8, 3);
+      }
+      g.fillStyle(0x22331b, 0.55);
+      g.fillRect(x1, y + 27, x2 - x1, 4);
+    }
+  }
+
+  private renderFieldCrop(col: number, row: number): void {
+    const plot = farm.fieldPlotAt(col, row);
+    const sprite = this.fieldCrops[row][col];
+
+    if (plot.cropId === null || plot.plantedDay === null) {
+      sprite.setVisible(false);
+      return;
+    }
+    const crop = CROP_BY_ID.get(plot.cropId);
+    if (!crop) {
+      sprite.setVisible(false);
+      return;
+    }
+
+    const stage = getStage(crop, plot.plantedDay, plot.wateredDays, time.currentDay);
+    sprite.setVisible(true);
+    sprite.setTexture(this.cropKeys[plot.cropId][stage]);
+    sprite.setPosition(this.fieldCellX(col), this.fieldCellY(row));
+    sprite.setAlpha(stage === 'wilted' ? 0.8 : 1);
+
+    if (stage === 'mature') {
+      if (!sprite.getData('breatheOn')) {
+        sprite.setData('breatheOn', true);
+        this.tweens.add({
+          targets: sprite,
+          scaleX: 1.07,
+          scaleY: 1.1,
+          yoyo: true,
+          repeat: -1,
+          duration: 850,
+          ease: 'Sine.easeInOut',
+        });
+      }
+    } else if (sprite.getData('breatheOn')) {
+      sprite.setData('breatheOn', false);
+      this.tweens.killTweensOf(sprite);
+      sprite.setScale(1, 1);
+    }
+  }
+
+  /** 农田的垄沟与外沿：与院子同一套几何，只是原点换成 FIELD_PIXEL_RECT */
+  private rebuildFieldEdges(): void {
+    const g = this.fieldEdges;
+    if (!g) return;
+    g.clear();
+
+    const cols = farm.fieldWidth;
+    const rows = farm.fieldHeight;
+    const tilled = (c: number, r: number): boolean =>
+      c >= 0 && r >= 0 && c < cols && r < rows && farm.fieldPlotAt(c, r).tilled;
+
+    for (let r = 0; r < rows; r += 1) {
+      let c = 0;
+      while (c < cols) {
+        if (!tilled(c, r)) {
+          c += 1;
+          continue;
+        }
+        let end = c;
+        while (end + 1 < cols && tilled(end + 1, r)) end += 1;
+
+        const x0 = FIELD_PIXEL_RECT.x + c * TILE + 1;
+        const x1 = FIELD_PIXEL_RECT.x + (end + 1) * TILE - 1;
+        const rowTop = FIELD_PIXEL_RECT.y + r * TILE;
+        const rowBottom = rowTop + TILE;
+        let ly = FIELD_PIXEL_RECT.y + 7;
+        while (ly < rowTop) ly += 9;
+        for (; ly < rowBottom; ly += 9) {
+          g.lineStyle(3, 0x64462a, 0.34);
+          g.lineBetween(x0, ly, x1, ly);
+          g.lineStyle(1, 0xc2a172, 0.22);
+          g.lineBetween(x0, ly + 2, x1, ly + 2);
+        }
+        c = end + 1;
+      }
+    }
+
+    for (let r = 0; r < rows; r += 1) {
+      for (let c = 0; c < cols; c += 1) {
+        if (!tilled(c, r)) continue;
+        let seed = ((c * 73856093) ^ (r * 19349663) ^ 20261121) >>> 0;
+        const rnd = () => {
+          seed = (seed * 1664525 + 1013904223) % 4294967296;
+          return seed / 4294967296;
+        };
+        const x0 = FIELD_PIXEL_RECT.x + c * TILE;
+        const y0 = FIELD_PIXEL_RECT.y + r * TILE;
+        for (let i = 0; i < 4; i += 1) {
+          const w = 3 + Math.floor(rnd() * 3);
+          const h = 2 + Math.floor(rnd() * 2);
+          const dx = 1 + Math.floor(rnd() * (TILE - w - 2));
+          const dy = 1 + Math.floor(rnd() * (TILE - h - 2));
+          g.fillStyle(rnd() > 0.5 ? 0xb08a5f : 0x77583a, 0.3);
+          g.fillRect(x0 + dx, y0 + dy, w, h);
+        }
+      }
+    }
+
+    g.fillStyle(0x5a4326, 0.18);
+    for (let r = 0; r < rows; r += 1) {
+      for (let c = 0; c < cols; c += 1) {
+        if (!tilled(c, r)) continue;
+        const x0 = FIELD_PIXEL_RECT.x + c * TILE;
+        const y0 = FIELD_PIXEL_RECT.y + r * TILE;
+        if (!tilled(c - 1, r)) g.fillRect(x0, y0, 3, TILE);
+        if (!tilled(c + 1, r)) g.fillRect(x0 + TILE - 3, y0, 3, TILE);
+        if (!tilled(c, r - 1)) g.fillRect(x0, y0, TILE, 3);
+        if (!tilled(c, r + 1)) g.fillRect(x0, y0 + TILE - 3, TILE, 3);
+      }
+    }
+  }
+
+  /** 农田格的悬停提示（无杂物，纯农活） */
+  private showFieldCellHint(col: number, row: number): void {
+    if (!this.inputGateOpen || !this.isWithinReachField(col, row)) {
+      this.hideCellHint();
+      return;
+    }
+    const text = this.describeFieldCell(col, row);
+    if (!text) {
+      this.hideCellHint();
+      return;
+    }
+    this.hoverLabel.setText(text);
+    this.hoverLabel.setPosition(this.fieldCellX(col), this.fieldCellY(row) - TILE / 2 - 6);
+    this.hoverLabel.setVisible(true);
+  }
+
+  private describeFieldCell(col: number, row: number): string | null {
+    const lifecycle = farm.fieldLifecycleAt(col, row);
+    const plot = farm.fieldPlotAt(col, row);
+
+    if (lifecycle === 'wild') return this.tool === 'hoe' ? '开垦这块田' : '需要锄头';
+    if (lifecycle === 'tilled') {
+      const seedId = hotbar.selectedSeedItemId;
+      if (!seedId) return '先在背包选谷物种子';
+      const crop = CROP_BY_ID.get(ITEM_BY_ID.get(seedId)?.cropId ?? '');
+      if (crop && !crop.fieldCrop) return `${crop.name}是蔬菜，院子菜畦里种`;
+      return `播种 ${ITEM_BY_ID.get(seedId)?.name ?? '种子'}`;
+    }
+    if (lifecycle === 'growing') {
+      const crop = plot.cropId ? CROP_BY_ID.get(plot.cropId) : undefined;
+      const name = crop?.name ?? '作物';
+      if (hotbar.selectedFertilizerItemId) {
+        return plot.fertilized ? `${name} 已施过肥` : `给 ${name} 施肥`;
+      }
+      if (plot.wateredDays.includes(time.currentDay)) return `${name} 今天已浇过`;
+      return this.tool === 'can' ? `给 ${name} 浇水` : '需要水壶';
+    }
+    if (lifecycle === 'harvestable') return this.tool === 'basket' ? '收获' : '需要篮子';
+    if (lifecycle === 'wilted') return this.tool === 'sickle' ? '割除枯株' : '需要镰刀';
+    return null;
+  }
+
+  private isWithinReachField(col: number, row: number): boolean {
+    const w = this.fieldWorldCell(col, row);
+    return Math.abs(w.x - this.tx) <= 1 && Math.abs(w.y - this.ty) <= 1;
+  }
+
+  private onFieldCellClicked(col: number, row: number): void {
+    this.hideCellHint();
+    if (!this.isWithinReachField(col, row)) {
+      bus.emit('ui:message', { text: '太远了，走到田边再操作', kind: 'warn' });
+      return;
+    }
+    this.deferAction(() => this.act(col, row, true));
+  }
+
+  private fieldCellUnderPlayer(): { col: number; row: number } | null {    const col = this.tx - FIELD_PLOT_TILE.x;
+    const row = this.ty - FIELD_PLOT_TILE.y;
+    return farm.isInsideField(col, row) ? { col, row } : null;
+  }
+
+  private fieldCellFacing(): { col: number; row: number } | null {
+    const dx = this.facing === 'left' ? -1 : this.facing === 'right' ? 1 : 0;
+    const dy = this.facing === 'up' ? -1 : this.facing === 'down' ? 1 : 0;
+    const col = this.tx + dx - FIELD_PLOT_TILE.x;
+    const row = this.ty + dy - FIELD_PLOT_TILE.y;
+    return farm.isInsideField(col, row) ? { col, row } : null;
+  }
+
   private refreshPlot(col: number, row: number, rebuild: boolean = true): void {
     const plot = farm.plotAt(col, row);
     const soil = this.soilRects[row][col];
@@ -5273,6 +5719,8 @@ export class FarmScene extends Phaser.Scene {
       }
     }
     this.rebuildTilledEdges();
+    // 农田屏那块田也在同一批刷新里 —— 推进一天后作物长大，两处都要重画
+    this.refreshAllFieldPlots();
   }
 
   private renderCrop(col: number, row: number): void {
@@ -6373,14 +6821,19 @@ export class FarmScene extends Phaser.Scene {
   private updateCursor(): void {
     // 光标只在「玩家站在农田格上」时显示该格 —— 此前「田埂上显示面前格」的
     // 设计让人和框看起来各在一处（试玩反馈）。非农田区域光标直接隐藏。
-    const cell = this.farmCellUnderPlayer();
+    // 农田屏有自己的一套格：按当前区选对应的一套，否则站在田里光标会停在院子里。
+    const inField = this.regionId === 'field';
+    const cell = inField ? this.fieldCellUnderPlayer() : this.farmCellUnderPlayer();
     this.cursor.clear();
     if (!cell) {
       this.cursor.setVisible(false);
       return;
     }
     this.cursor.setVisible(true);
-    this.cursor.setPosition(this.cellX(cell.col), this.cellY(cell.row));
+    this.cursor.setPosition(
+      inField ? this.fieldCellX(cell.col) : this.cellX(cell.col),
+      inField ? this.fieldCellY(cell.row) : this.cellY(cell.row),
+    );
     // 未选到种子时点圈变淡，提示「没有种子」
     const noSeed = hotbar.selectedSeedItemId === null;
     const alpha = noSeed ? 0.3 : 0.78;
@@ -6409,6 +6862,14 @@ export class FarmScene extends Phaser.Scene {
   }
 
   private isInsideGrid(x: number, y: number): boolean {
+    if (
+      x >= FIELD_PIXEL_RECT.x &&
+      x <= FIELD_PIXEL_RECT.x + FIELD_PIXEL_RECT.w &&
+      y >= FIELD_PIXEL_RECT.y &&
+      y <= FIELD_PIXEL_RECT.y + FIELD_PIXEL_RECT.h
+    ) {
+      return true;
+    }
     return (
       x >= ORIGIN_X &&
       x <= ORIGIN_X + GRID_W &&

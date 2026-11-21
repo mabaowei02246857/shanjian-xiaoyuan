@@ -278,8 +278,15 @@ export class ShopScene extends Phaser.Scene {
       this.addRowButton(LEFT_X + COL_W - 128, rowY, '买 1', COLOR_BTN_BUY, () => this.buy(itemId, 1));
       this.addRowButton(LEFT_X + COL_W - 66, rowY, '买 5', COLOR_BTN_BUY, () => this.buy(itemId, 5));
 
-      // 顺手标一句生长天数，让「买哪个」这件事有依据
-      this.addRowSubText(textX, rowY, `${crop.growDays} 日成熟`, UI.font.greenInk);
+      // 顺手标一句生长天数，让「买哪个」这件事有依据。
+      // 大田作物（玉米/小麦/高粱）再补一句「农田种」：种子都摆在一起，
+      // 不标的话玩家会把玉米买回院子、然后发现种不下去。
+      this.addRowSubText(
+        textX,
+        rowY,
+        crop.fieldCrop ? `${crop.growDays} 日成熟 · 农田` : `${crop.growDays} 日成熟`,
+        UI.font.greenInk,
+      );
     });
   }
 

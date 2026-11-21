@@ -89,8 +89,9 @@ describe('getStage —— 作物生长纯函数', () => {
 
 describe('getStage —— 覆盖全部作物与 5 个阶段', () => {
   /** 断言全部作物的配置字段都在合理范围内 */
-  it('作物表共 14 种，且编号与生长日合法', () => {
-    expect(CROPS).toHaveLength(14);
+  it('作物表共 15 种，且编号与生长日合法', () => {
+    // 2026-11-21：新增 C15 小麦（大田作物）
+    expect(CROPS).toHaveLength(15);
     for (const c of CROPS) {
       expect(c.id).toMatch(/^C\d{2}$/);
       expect(c.growDays).toBeGreaterThan(0);

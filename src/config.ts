@@ -45,11 +45,11 @@ export const REGION_ROWS = 20;
  * 现在换一屏一区之后，纵向不再有「区外的死区」；横向仍是连续的一条
  * （世界 50 格宽 > 视口宽），因此横向保留滚动，两端同样能走到屏幕边。
  *
- * 取值 = REGION_ROWS(20) × TILE(32) × 7 区 = 4480。
+ * 取值 = REGION_ROWS(20) × TILE(32) × 8 区 = 5120（2026-11-21 追加第 8 区「农田」）。
  * 这里写字面量而不是算式：TILE 在文件更下方才定义，写算式会踩 const 的 TDZ。
  * 两者是否仍然吻合由 tests/worldMap.test.ts 断言守着。
  */
-export const WORLD_HEIGHT = 4480;
+export const WORLD_HEIGHT = 5120;
 
 /**
  * 世界总宽度：**50 格 = 1600 px**。

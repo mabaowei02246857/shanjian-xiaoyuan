@@ -222,6 +222,16 @@ export const DOOR_PORTALS: readonly DoorPortalSpec[] = [
     id: 'n3-in', at: { x: 23, y: 120 }, front: { x: 23, y: 121 },
     art: 'leaf', tone: 'daylight', solid: true, w: 40, h: 40,
   }),
+  // 院子 ↔ 农田（2026-11-21）：院子北口的院门通大田，农田北口的门回院子。
+  // 两扇都是「北侧、朝上推」，与上面所有门同一套判定，不新增方向分支。
+  makeDoor({
+    id: 'yard-to-field', at: { x: 18, y: 1 }, front: { x: 18, y: 2 },
+    art: 'leaf', tone: 'daylight', solid: true, w: 40, h: 40,
+  }),
+  makeDoor({
+    id: 'field-to-yard', at: { x: 18, y: 141 }, front: { x: 18, y: 142 },
+    art: 'leaf', tone: 'daylight', solid: true, w: 40, h: 40,
+  }),
 ];
 
 /** 四个区域出口：两条南北向的村道 + 院子南口 + 河边北口 */

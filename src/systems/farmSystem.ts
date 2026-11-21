@@ -28,6 +28,21 @@ import type { TimeSystem } from './timeSystem';
 export const FARM_COLS = 20;
 export const FARM_ROWS = 13;
 
+/**
+ * 第二块田：农田屏（2026-11-21）。
+ *
+ * 院子的 20×13 只种蔬菜与经济作物；玉米/小麦/高粱这类大田作物在独立的
+ * 「农田」一屏里种。田块比院子小，让「专门的大田」与「院里的菜畦」在
+ * 体量上一眼分得开。
+ */
+/**
+ * 农田第二块网格（2026-11-21）：16×8 格，只种大田作物（玉米/小麦/高粱）。
+ * 比院子的 20×13 菜畦更宽、更浅，看起来像田而不像菜园；
+ * 16 格宽是为了在 32px 砖上填满镜头中部（12 格时田块窄得像块菜地）。
+ */
+export const FIELD_COLS = 16;
+export const FIELD_ROWS = 8;
+
 export type MessageKind = 'info' | 'success' | 'warn';
 
 /**
@@ -95,6 +110,8 @@ const STAGE_LABEL: Record<string, string> = {
 
 export class FarmSystem {
   private grid: PlotState[][] = [];
+  /** 农田屏的第二块田（只种大田作物）。结构与院子地块一致，故复用同一套动作 */
+  private fieldGrid: PlotState[][] = [];
   /** 已上报过枯萎的地块，避免同一茬重复发事件 */
   private readonly witherReported = new Set<string>();
   /** 杂物：key = "col,row"，value = 杂草/石块。独立于地块状态机 */
@@ -152,6 +169,28 @@ export class FarmSystem {
     return this.rows;
   }
 
+  /** 农田屏那块田的列数/行数（与院子不同尺寸，界面按它画） */
+  get fieldWidth(): number {
+    return FIELD_COLS;
+  }
+
+  get fieldHeight(): number {
+    return FIELD_ROWS;
+  }
+
+  /** 农田屏的地块状态 */
+  fieldPlotAt(col: number, row: number): PlotState {
+    return this.fieldGrid[row][col];
+  }
+
+  fieldLifecycleAt(col: number, row: number): PlotLifecycle {
+    return plotLifecycle(this.fieldPlotAt(col, row), this.time.currentDay);
+  }
+
+  isInsideField(col: number, row: number): boolean {
+    return col >= 0 && col < FIELD_COLS && row >= 0 && row < FIELD_ROWS;
+  }
+
   plotAt(col: number, row: number): PlotState {
     return this.grid[row][col];
   }
@@ -199,21 +238,42 @@ export class FarmSystem {
     row: number,
     opts: { seedItemId?: string | null; tool?: ToolId; fertilizerItemId?: string | null } = {},
   ): FarmActionResult {
+    return this.actGrid(this.grid, this.cols, this.rows, false, col, row, opts);
+  }
+
+  /** 农田屏那块田的一次操作（坐标是田的局部格） */
+  actField(
+    col: number,
+    row: number,
+    opts: { seedItemId?: string | null; tool?: ToolId; fertilizerItemId?: string | null } = {},
+  ): FarmActionResult {
+    return this.actGrid(this.fieldGrid, FIELD_COLS, FIELD_ROWS, true, col, row, opts);
+  }
+
+  private actGrid(
+    grid: PlotState[][],
+    cols: number,
+    rows: number,
+    isField: boolean,
+    col: number,
+    row: number,
+    opts: { seedItemId?: string | null; tool?: ToolId; fertilizerItemId?: string | null },
+  ): FarmActionResult {
     const day = this.time.currentDay;
 
-    if (!this.isInside(col, row)) {
+    if (col < 0 || row < 0 || col >= cols || row >= rows) {
       const reason = `地块坐标 (${col}, ${row}) 超出农田范围`;
-      this.bus.emit('plot:actionRejected', { x: col, y: row, action: 'till', from: 'wild', reason, day });
+      this.bus.emit('plot:actionRejected', { x: col, y: row, action: 'till', from: 'wild', reason, day, field: isField || undefined });
       return { ok: false, action: 'till', from: 'wild', to: 'wild', reason };
     }
 
-    const plot = this.grid[row][col];
+    const plot = grid[row][col];
     const from = plotLifecycle(plot, day);
 
     // 选中肥料时点地 → 施肥分支优先。施肥不改变地块生命周期（仍是生长中），
     // 因此不走浇水的工具门槛与状态机迁移；合法性在 applyFertilize 内校验。
     if (opts.fertilizerItemId === FERTILIZER_ID) {
-      return this.applyFertilize(col, row, plot, from, day);
+      return this.applyFertilize(col, row, plot, from, day, isField);
     }
 
     const action = this.actionFor(from);
@@ -225,7 +285,7 @@ export class FarmSystem {
       if (opts.tool !== need) {
         const needName = TOOLS_BY_ID.get(need)?.name ?? need;
         const reason = `这一步要用${needName}`;
-        this.reject(col, row, action, from, reason, day);
+        this.reject(col, row, action, from, reason, day, isField);
         return {
           ok: false,
           action,
@@ -242,21 +302,21 @@ export class FarmSystem {
     // actionFor，会在这一行立刻暴露，而不是悄悄执行一次非法迁移。
     const check = transition(from, action);
     if (!check.ok) {
-      this.reject(col, row, action, from, check.reason, day);
+      this.reject(col, row, action, from, check.reason, day, isField);
       return { ok: false, action, from, to: from, reason: check.reason };
     }
 
     switch (action) {
       case 'till':
-        return this.applyTill(col, row, plot, from, day);
+        return this.applyTill(col, row, plot, from, day, isField);
       case 'sow':
-        return this.applySow(col, row, plot, from, day, opts.seedItemId ?? null);
+        return this.applySow(col, row, plot, from, day, opts.seedItemId ?? null, isField);
       case 'water':
-        return this.applyWater(col, row, plot, from, day);
+        return this.applyWater(col, row, plot, from, day, isField);
       case 'harvest':
-        return this.applyHarvest(col, row, plot, from, day);
+        return this.applyHarvest(col, row, plot, from, day, isField);
       case 'clear':
-        return this.applyClear(col, row, plot, from, day);
+        return this.applyClear(col, row, plot, from, day, isField);
       case 'wither':
         // 枯萎由时间推进（refreshAfterDayAdvance）触发，永远不该由玩家点击发起。
         // 这里显式拒绝而不是靠 `default` 兜底，是为了让这条不变量写在代码里 ——
@@ -281,14 +341,19 @@ export class FarmSystem {
   autoWaterAll(): number {
     const day = this.time.currentDay;
     let n = 0;
-    for (let row = 0; row < this.rows; row += 1) {
-      for (let col = 0; col < this.cols; col += 1) {
-        const plot = this.grid[row][col];
-        if (plot.cropId === null || plot.plantedDay === null) continue;
-        if (plot.wateredDays.includes(day)) continue;
-        plot.wateredDays.push(day);
-        this.bus.emit('crop:watered', { x: col, y: row, day });
-        n += 1;
+    for (const [grid, cols, rows, isField] of [
+      [this.grid, this.cols, this.rows, false] as const,
+      [this.fieldGrid, FIELD_COLS, FIELD_ROWS, true] as const,
+    ]) {
+      for (let row = 0; row < rows; row += 1) {
+        for (let col = 0; col < cols; col += 1) {
+          const plot = grid[row][col];
+          if (plot.cropId === null || plot.plantedDay === null) continue;
+          if (plot.wateredDays.includes(day)) continue;
+          plot.wateredDays.push(day);
+          this.bus.emit('crop:watered', { x: col, y: row, day, field: isField || undefined });
+          n += 1;
+        }
       }
     }
     return n;
@@ -301,30 +366,37 @@ export class FarmSystem {
   refreshAfterDayAdvance(): void {
     const day = this.time.currentDay;
 
-    for (let row = 0; row < this.rows; row += 1) {
-      for (let col = 0; col < this.cols; col += 1) {
-        const plot = this.grid[row][col];
-        if (plot.cropId === null || plot.plantedDay === null) continue;
+    for (const [grid, cols, rows, isField] of [
+      [this.grid, this.cols, this.rows, false] as const,
+      [this.fieldGrid, FIELD_COLS, FIELD_ROWS, true] as const,
+    ]) {
+      for (let row = 0; row < rows; row += 1) {
+        for (let col = 0; col < cols; col += 1) {
+          const plot = grid[row][col];
+          if (plot.cropId === null || plot.plantedDay === null) continue;
 
-        const crop = CROP_BY_ID.get(plot.cropId);
-        if (!crop) continue;
+          const crop = CROP_BY_ID.get(plot.cropId);
+          if (!crop) continue;
 
-        const state = plotLifecycle(plot, day);
-        const key = this.key(col, row);
-        if (state === 'wilted' && !this.witherReported.has(key)) {
-          this.witherReported.add(key);
-          this.bus.emit('crop:wilted', {
-            cropId: crop.id,
-            daysSincePlanted: day - plot.plantedDay,
-          });
-          this.bus.emit('plot:stateChanged', {
-            x: col,
-            y: row,
-            from: 'growing',
-            to: 'wilted',
-            action: 'wither',
-            day,
-          });
+          const state = plotLifecycle(plot, day);
+          const key = isField ? `field:${col},${row}` : this.key(col, row);
+          if (state === 'wilted' && !this.witherReported.has(key)) {
+            this.witherReported.add(key);
+            this.bus.emit('crop:wilted', {
+              cropId: crop.id,
+              daysSincePlanted: day - plot.plantedDay,
+              field: isField || undefined,
+            });
+            this.bus.emit('plot:stateChanged', {
+              x: col,
+              y: row,
+              from: 'growing',
+              to: 'wilted',
+              action: 'wither',
+              day,
+              field: isField || undefined,
+            });
+          }
         }
       }
     }
@@ -334,6 +406,9 @@ export class FarmSystem {
   reset(): void {
     this.grid = Array.from({ length: this.rows }, () =>
       Array.from({ length: this.cols }, () => createEmptyPlot()),
+    );
+    this.fieldGrid = Array.from({ length: FIELD_ROWS }, () =>
+      Array.from({ length: FIELD_COLS }, () => createEmptyPlot()),
     );
     this.witherReported.clear();
     this.spawnDebris();
@@ -519,11 +594,19 @@ export class FarmSystem {
     debris: Array<[string, DebrisKind]>;
     /** 被清掉、等再生的格子。旧档没有这一段，缺省为空 */
     clearedDebris: Array<[string, DebrisCell]>;
+    /** 农田屏第二块田（2026-11-21）。旧档没有这一段，读档按新田处理 */
+    field?: { cols: number; rows: number; plots: PlotState[] };
   } {
     const plots: PlotState[] = [];
     for (let row = 0; row < this.rows; row += 1) {
       for (let col = 0; col < this.cols; col += 1) {
         plots.push(this.grid[row][col]);
+      }
+    }
+    const fieldPlots: PlotState[] = [];
+    for (let row = 0; row < FIELD_ROWS; row += 1) {
+      for (let col = 0; col < FIELD_COLS; col += 1) {
+        fieldPlots.push(this.fieldGrid[row][col]);
       }
     }
     return {
@@ -532,6 +615,7 @@ export class FarmSystem {
       plots,
       debris: [...this.debris.entries()],
       clearedDebris: [...this.clearedDebris.entries()],
+      field: { cols: FIELD_COLS, rows: FIELD_ROWS, plots: fieldPlots },
     };
   }
 
@@ -548,6 +632,7 @@ export class FarmSystem {
           plots?: PlotState[];
           debris?: Array<[string, DebrisKind]>;
           clearedDebris?: Array<[string, DebrisCell]>;
+          field?: { cols?: number; rows?: number; plots?: PlotState[] };
         }
       | undefined,
   ): boolean {
@@ -566,6 +651,26 @@ export class FarmSystem {
       for (let col = 0; col < this.cols; col += 1) {
         const raw = plots[row * this.cols + col];
         this.grid[row][col] = normalizePlot(raw);
+      }
+    }
+
+    // 农田屏第二块田：旧档没有 field 段 → 一块干净的新田（而不是重置整局）。
+    // 尺寸对不上（未来改了田块大小）也只把这块退回新田，院子地块照常恢复。
+    this.fieldGrid = Array.from({ length: FIELD_ROWS }, () =>
+      Array.from({ length: FIELD_COLS }, () => createEmptyPlot()),
+    );
+    const savedField = data.field;
+    if (
+      savedField &&
+      savedField.cols === FIELD_COLS &&
+      savedField.rows === FIELD_ROWS &&
+      Array.isArray(savedField.plots) &&
+      savedField.plots.length === FIELD_COLS * FIELD_ROWS
+    ) {
+      for (let row = 0; row < FIELD_ROWS; row += 1) {
+        for (let col = 0; col < FIELD_COLS; col += 1) {
+          this.fieldGrid[row][col] = normalizePlot(savedField.plots[row * FIELD_COLS + col]);
+        }
       }
     }
 
@@ -606,10 +711,11 @@ export class FarmSystem {
     plot: PlotState,
     from: PlotLifecycle,
     day: number,
+    isField: boolean,
   ): FarmActionResult {
     plot.tilled = true;
-    this.bus.emit('plot:acted', { x: col, y: row, action: 'till' });
-    this.afterTransition(col, row, from, 'tilled', 'till', day);
+    this.bus.emit('plot:acted', { x: col, y: row, action: 'till', field: isField || undefined });
+    this.afterTransition(col, row, from, 'tilled', 'till', day, isField);
     this.time.countAction();
     return {
       ok: true,
@@ -627,10 +733,11 @@ export class FarmSystem {
     from: PlotLifecycle,
     day: number,
     seedItemId: string | null,
+    isField: boolean,
   ): FarmActionResult {
     if (!seedItemId) {
       const reason = '没有可用的种子';
-      this.reject(col, row, 'sow', from, reason, day);
+      this.reject(col, row, 'sow', from, reason, day, isField);
       return {
         ok: false,
         action: 'sow',
@@ -644,21 +751,42 @@ export class FarmSystem {
     const item = ITEM_BY_ID.get(seedItemId);
     if (!item || item.kind !== 'seed') {
       const reason = `选中的不是种子：${seedItemId}`;
-      this.reject(col, row, 'sow', from, reason, day);
+      this.reject(col, row, 'sow', from, reason, day, isField);
       return { ok: false, action: 'sow', from, to: from, reason };
     }
 
     const crop = CROP_BY_ID.get(item.cropId);
     if (!crop) {
       const reason = `未找到作物配置：${item.cropId}`;
-      this.reject(col, row, 'sow', from, reason, day);
+      this.reject(col, row, 'sow', from, reason, day, isField);
       return { ok: false, action: 'sow', from, to: from, reason };
+    }
+
+    /**
+     * 分区限制（2026-11-21）：院子 ↔ 农田各管一类。
+     *
+     * 放在扣种子之前 —— 种错地方不能把种子吃掉，这是「操作没成功就不该有代价」
+     * 的同一条纪律。提示直接告诉玩家该去哪儿种，而不是只说「不行」。
+     */
+    if (isField !== Boolean(crop.fieldCrop)) {
+      const reason = isField
+        ? `${crop.name}是蔬菜，要种在院子里的菜畦`
+        : `${crop.name}是大田作物，要种到农田去（院子北面东侧的门）`;
+      this.reject(col, row, 'sow', from, reason, day, isField);
+      return {
+        ok: false,
+        action: 'sow',
+        from,
+        to: from,
+        reason,
+        message: { text: reason, kind: 'warn' },
+      };
     }
 
     // 先扣种子再落地：种子不足时状态尚未改动
     const taken = this.inventory.remove(seedItemId, 1);
     if (!taken.ok) {
-      this.reject(col, row, 'sow', from, taken.reason, day);
+      this.reject(col, row, 'sow', from, taken.reason, day, isField);
       return { ok: false, action: 'sow', from, to: from, reason: taken.reason, message: { text: taken.reason, kind: 'warn' } };
     }
 
@@ -666,7 +794,7 @@ export class FarmSystem {
     plot.plantedDay = day;
     plot.wateredDays = [];
     plot.fertilized = false;
-    this.witherReported.delete(this.key(col, row));
+    this.witherReported.delete(isField ? `field:${col},${row}` : this.key(col, row));
 
     this.bus.emit('crop:planted', {
       cropId: crop.id,
@@ -674,8 +802,9 @@ export class FarmSystem {
       y: row,
       day,
       seasonFit: isSeasonFit(crop, this.time.currentSeason.id),
+      field: isField || undefined,
     });
-    this.afterTransition(col, row, from, 'growing', 'sow', day);
+    this.afterTransition(col, row, from, 'growing', 'sow', day, isField);
     this.time.countAction();
 
     return {
@@ -693,11 +822,12 @@ export class FarmSystem {
     plot: PlotState,
     from: PlotLifecycle,
     day: number,
+    isField: boolean,
   ): FarmActionResult {
     const crop = plot.cropId ? CROP_BY_ID.get(plot.cropId) : undefined;
     if (!crop || plot.plantedDay === null) {
       const reason = '这块地上没有作物';
-      this.reject(col, row, 'water', from, reason, day);
+      this.reject(col, row, 'water', from, reason, day, isField);
       return { ok: false, action: 'water', from, to: from, reason };
     }
 
@@ -714,12 +844,12 @@ export class FarmSystem {
     }
 
     plot.wateredDays.push(day);
-    this.bus.emit('crop:watered', { x: col, y: row, day });
+    this.bus.emit('crop:watered', { x: col, y: row, day, field: isField || undefined });
 
     // 浇水可能刚好把作物浇到成熟，因此迁移目标要用浇水后的阶段重算
     const stageAfter = getStage(crop, plot.plantedDay, plot.wateredDays, day);
     const to: PlotLifecycle = stageAfter === 'mature' ? 'harvestable' : 'growing';
-    this.afterTransition(col, row, from, to, 'water', day);
+    this.afterTransition(col, row, from, to, 'water', day, isField);
     this.time.countAction();
 
     return {
@@ -746,12 +876,13 @@ export class FarmSystem {
     plot: PlotState,
     from: PlotLifecycle,
     day: number,
+    isField: boolean,
   ): FarmActionResult {
     const crop = plot.cropId ? CROP_BY_ID.get(plot.cropId) : undefined;
 
     if (from !== 'growing' || !crop || plot.plantedDay === null) {
       const reason = '肥料要施在生长中的作物上';
-      this.reject(col, row, 'water', from, reason, day);
+      this.reject(col, row, 'water', from, reason, day, isField);
       return { ok: false, action: 'water', from, to: from, reason, message: { text: reason, kind: 'warn' } };
     }
 
@@ -767,18 +898,18 @@ export class FarmSystem {
 
     if (!this.inventory.has(FERTILIZER_ID, 1)) {
       const reason = '背包里没有肥料，去货郎那儿买一包';
-      this.reject(col, row, 'water', from, reason, day);
+      this.reject(col, row, 'water', from, reason, day, isField);
       return { ok: false, action: 'water', from, to: from, reason, message: { text: reason, kind: 'warn' } };
     }
 
     const taken = this.inventory.remove(FERTILIZER_ID, 1);
     if (!taken.ok) {
-      this.reject(col, row, 'water', from, taken.reason, day);
+      this.reject(col, row, 'water', from, taken.reason, day, isField);
       return { ok: false, action: 'water', from, to: from, reason: taken.reason, message: { text: taken.reason, kind: 'warn' } };
     }
 
     plot.fertilized = true;
-    this.bus.emit('crop:fertilized', { x: col, y: row, cropId: crop.id, day });
+    this.bus.emit('crop:fertilized', { x: col, y: row, cropId: crop.id, day, field: isField || undefined });
     this.time.countAction();
 
     return {
@@ -796,11 +927,12 @@ export class FarmSystem {
     plot: PlotState,
     from: PlotLifecycle,
     day: number,
+    isField: boolean,
   ): FarmActionResult {
     const crop = plot.cropId ? CROP_BY_ID.get(plot.cropId) : undefined;
     if (!crop) {
       const reason = '这块地上没有作物';
-      this.reject(col, row, 'harvest', from, reason, day);
+      this.reject(col, row, 'harvest', from, reason, day, isField);
       return { ok: false, action: 'harvest', from, to: from, reason };
     }
 
@@ -811,7 +943,7 @@ export class FarmSystem {
     // 先入背包：背包满时拒绝收获，地块保持可收获状态，作物不会白白消失
     const added = this.inventory.add(itemId, amount);
     if (!added.ok) {
-      this.reject(col, row, 'harvest', from, added.reason, day);
+      this.reject(col, row, 'harvest', from, added.reason, day, isField);
       return {
         ok: false,
         action: 'harvest',
@@ -822,15 +954,15 @@ export class FarmSystem {
       };
     }
 
-    this.bus.emit('crop:harvested', { cropId: crop.id, yield: amount, day, quality });
+    this.bus.emit('crop:harvested', { cropId: crop.id, yield: amount, day, quality, field: isField || undefined });
 
     plot.cropId = null;
     plot.plantedDay = null;
     plot.wateredDays = [];
     plot.fertilized = false;
-    this.witherReported.delete(this.key(col, row));
+    this.witherReported.delete(isField ? `field:${col},${row}` : this.key(col, row));
 
-    this.afterTransition(col, row, from, 'tilled', 'harvest', day);
+    this.afterTransition(col, row, from, 'tilled', 'harvest', day, isField);
     this.time.countAction();
 
     return {
@@ -848,6 +980,7 @@ export class FarmSystem {
     plot: PlotState,
     from: PlotLifecycle,
     day: number,
+    isField: boolean,
   ): FarmActionResult {
     const cropName = plot.cropId ? (CROP_BY_ID.get(plot.cropId)?.name ?? '作物') : '作物';
 
@@ -855,9 +988,9 @@ export class FarmSystem {
     plot.plantedDay = null;
     plot.wateredDays = [];
     plot.fertilized = false;
-    this.witherReported.delete(this.key(col, row));
+    this.witherReported.delete(isField ? `field:${col},${row}` : this.key(col, row));
 
-    this.afterTransition(col, row, from, 'tilled', 'clear', day);
+    this.afterTransition(col, row, from, 'tilled', 'clear', day, isField);
 
     return {
       ok: true,
@@ -877,8 +1010,9 @@ export class FarmSystem {
     to: PlotLifecycle,
     action: PlotAction,
     day: number,
+    isField = false,
   ): void {
-    this.bus.emit('plot:stateChanged', { x: col, y: row, from, to, action, day });
+    this.bus.emit('plot:stateChanged', { x: col, y: row, from, to, action, day, field: isField || undefined });
   }
 
   private reject(
@@ -888,8 +1022,9 @@ export class FarmSystem {
     from: PlotLifecycle,
     reason: string,
     day: number,
+    isField = false,
   ): void {
-    this.bus.emit('plot:actionRejected', { x: col, y: row, action, from, reason, day });
+    this.bus.emit('plot:actionRejected', { x: col, y: row, action, from, reason, day, field: isField || undefined });
   }
 
   private key(col: number, row: number): string {
