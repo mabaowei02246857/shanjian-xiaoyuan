@@ -53,7 +53,7 @@ import {
   MENU_ROW_CENTER_X,
   menuRowCenterY,
 } from './menuLayout';
-import { addText, applyRenderScale } from './renderScale';
+import { addText, applyRenderScale, refreshTextResolution } from './renderScale';
 import { UI, addPanelFrame, addPill, maskIn, panelIn } from './ui/theme';
 
 /**
@@ -322,7 +322,7 @@ export class UIScene extends Phaser.Scene {
   ): void {
     const bg = this.add.rectangle(x, y, 26, 26, SLOT_BG, 0.95).setOrigin(0.5, 0.5);
     bg.setStrokeStyle(1, SLOT_STROKE, 1);
-    const x1 = this.add.text(x, y, '×', {
+    const x1 = addText(this, x, y, '×', {
       fontFamily: FONT_FAMILY,
       fontSize: '18px',
       color: UI.font.onDark,
@@ -475,6 +475,8 @@ export class UIScene extends Phaser.Scene {
         applyRenderScale(this);
         this.fixFixedCamera();
         this.relayout();
+        // 相机 zoom 变了，已有文本的纹理密度要按新 zoom 重渲，否则老文字仍是旧位图
+        refreshTextResolution(this);
       }),
     );
 
@@ -1110,7 +1112,7 @@ export class UIScene extends Phaser.Scene {
       const buttonLabel = addText(this, bx, by, '制造', {
         fontFamily: FONT_FAMILY,
         fontSize: '12px',
-        color: UI.font.dim,
+        color: UI.font.onDarkDim,
       }).setOrigin(0.5, 0.5);
       panel.add(buttonLabel);
 
@@ -1346,6 +1348,7 @@ export class UIScene extends Phaser.Scene {
         fontFamily: FONT_FAMILY,
         fontSize: '12px',
         color: UI.font.text,
+        fontStyle: 'bold',
       }).setOrigin(0.5, 0.5);
       panel.add(label);
       if (row.label.startsWith('流速')) this.menuSpeedLabel = label;
@@ -1541,7 +1544,7 @@ export class UIScene extends Phaser.Scene {
       );
 
       // 删除小按钮（✕）
-      const del = this.add.text(256, y, '✕', {
+      const del = addText(this, 256, y, '✕', {
         fontFamily: FONT_FAMILY,
         fontSize: '12px',
         color: '#a74e3f',
@@ -1788,7 +1791,7 @@ export class UIScene extends Phaser.Scene {
       row.button.setFillStyle(usable ? UI.colors.good : SLOT_BG_EMPTY, usable ? 1 : 0.6);
       row.button.setStrokeStyle(1, usable ? UI.colors.strokeGold : SLOT_STROKE, usable ? 1 : 0.6);
       row.buttonLabel.setText(done ? '已完成' : '制造');
-      row.buttonLabel.setColor(usable ? UI.font.onDark : UI.font.dim);
+      row.buttonLabel.setColor(usable ? UI.font.onDark : UI.font.onDarkDim);
     }
   }
 

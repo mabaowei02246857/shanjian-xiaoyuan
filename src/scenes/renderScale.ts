@@ -68,11 +68,25 @@ export function applyModalScale(scene: Phaser.Scene): void {
 }
 
 /**
- * 创建文本，并按 RENDER_SCALE 提高文字纹理密度。
+ * 当前文字纹理密度（每世界像素的纹理像素）。
+ *
+ * Phaser 的 Text 先渲成一张纹理再贴回世界，相机放大后纹理被拉伸就会发虚。
+ * 纹理密度必须不低于当前相机缩放（backing 像素 / 世界像素），否则等于把一张
+ * 低分辨率小图放大贴上去。旧实现写死 RENDER_SCALE=2，但相机缩放随窗口高度
+ * 变化（1080p 下约 3.375），固定 2 就不够用了 —— 这正是大窗口里菜单/面板
+ * 文字发虚的直接成因。下限仍取 RENDER_SCALE，保证小窗口不浪费纹理内存。
+ */
+function currentTextResolution(scene: Phaser.Scene): number {
+  const zoom = scene.cameras.main?.zoom ?? 1;
+  return Math.max(RENDER_SCALE, Math.ceil(zoom));
+}
+
+/**
+ * 创建文本，并按当前相机缩放提高文字纹理密度。
  *
  * 为什么必须走这个函数：Phaser 的 Text 是**先渲染到一张纹理再绘制**的，
  * 相机放大后这张纹理被拉伸 → 文字发虚。setResolution 让纹理按更高密度生成，
- * 放大后依然锐利。画布现在直接铺满窗口，纹理密度要跟着相机缩放一起走。
+ * 放大后依然锐利。纹理密度跟着相机缩放一起走，窗口放大后也不会糊。
  */
 export function addText(
   scene: Phaser.Scene,
@@ -81,7 +95,28 @@ export function addText(
   text: string,
   style: Phaser.Types.GameObjects.Text.TextStyle,
 ): Phaser.GameObjects.Text {
-  return scene.add.text(x, y, text, style).setResolution(RENDER_SCALE);
+  return scene.add.text(x, y, text, style).setResolution(currentTextResolution(scene));
+}
+
+/**
+ * 视口变化后，把场景里已有文本的纹理密度按新相机缩放重渲一遍。
+ *
+ * 文本对象是在创建那一刻按当时 zoom 渲好纹理的；窗口拉大后相机 zoom 变了，
+ * 旧纹理不会自动重渲，必须显式 setResolution 触发 updateText()，否则老文字
+ * 仍是低密度位图。递归进容器，面板里的按钮文字也一起刷新。
+ */
+export function refreshTextResolution(scene: Phaser.Scene): void {
+  const res = currentTextResolution(scene);
+  const walk = (obj: Phaser.GameObjects.GameObject | null): void => {
+    if (!obj) return;
+    const asText = obj as Phaser.GameObjects.Text;
+    if (asText.type === 'Text' && asText.style.resolution !== res) {
+      asText.setResolution(res);
+    }
+    const asContainer = obj as Phaser.GameObjects.Container;
+    if (asContainer.list) asContainer.list.forEach(walk);
+  };
+  scene.children.list.forEach(walk);
 }
 
 /** 把设计空间的像素值换算成画布像素值，供极少数需要直接读写画布的场合使用 */

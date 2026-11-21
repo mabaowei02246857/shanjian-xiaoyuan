@@ -52,7 +52,7 @@ export const UI = {
   },
   font: {
     text: '#2b3127',
-    dim: '#6f6850',
+    dim: '#5f5843',
     onDark: '#f5ead0',
     onDarkDim: '#a9b6a1',
     gold: '#e1b852',
