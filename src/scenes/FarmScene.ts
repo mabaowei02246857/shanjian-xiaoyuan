@@ -133,7 +133,7 @@ import pigStyleUrl from '../assets/style/pig.png?inline';
 import { TOOL_GRIP, TOOL_ICON, TOOL_ICON_LIST } from './art/toolIcons';
 import { BODY_ART_LIST } from './art/charArt';
 import { DEBRIS_ART_LIST } from './art/debrisArt';
-import { CROP_ART_LIST, PRODUCE_ART_LIST, SEED_ART_LIST } from './art/cropArt';
+import { CROP_ART_LIST, CROP_ART_PX, PRODUCE_ART_LIST, SEED_ART_LIST } from './art/cropArt';
 import {
   NPC_ART,
   PORTRAIT_ART_LIST,
@@ -276,6 +276,8 @@ const DEPTH_GRAIN = 1;
 /** 已锄地的垄沟与外沿轮廓：压在颗粒之上、作物之下 */
 const DEPTH_SOIL_EDGE = 1.2;
 const DEPTH_CROP = 2;
+/** 植株插画显示边长：素材 96px、屏幕上占 1.5 格 —— 32px 原生尺寸会被相机 2 倍放大糊掉 */
+const CROP_DISPLAY = TILE * 1.5;
 const DEPTH_CURSOR = 5;
 const DEPTH_NPC = 8;
 /** 林子里可砍的树的显示缩放（2026-10-08 所见即所得）。1.15 会挡住角色，0.92 刚好 */
@@ -3926,6 +3928,7 @@ export class FarmScene extends Phaser.Scene {
         const crop = this.add.image(x, y, this.cropKeys.C01.seed);
         crop.setDepth(DEPTH_CROP);
         crop.setVisible(false);
+        this.applyCropDisplay(crop);
 
         this.soilRects[row][col] = soil;
         this.soilGrains[row][col] = grain;
@@ -5415,6 +5418,7 @@ export class FarmScene extends Phaser.Scene {
         const crop = this.add.image(x, y, this.cropKeys.C01.seed);
         crop.setDepth(DEPTH_CROP);
         crop.setVisible(false);
+        this.applyCropDisplay(crop);
 
         this.fieldSoilRects[row][col] = soil;
         this.fieldGrains[row][col] = grain;
@@ -5459,6 +5463,32 @@ export class FarmScene extends Phaser.Scene {
 
     this.renderFieldCrop(col, row);
     if (rebuild) this.rebuildFieldEdges();
+  }
+
+  /** 仅供调试探针：院子菜畦在探针直接改数据后重铺精灵 */
+  debugRefreshPlots(): void {
+    for (let row = 0; row < farm.height; row += 1) {
+      for (let col = 0; col < farm.width; col += 1) {
+        this.refreshPlot(col, row, false);
+      }
+    }
+  }
+
+  /**
+   * 植株精灵的显示规格（2026-11-21 换成 96px 插画后统一）。
+   *
+   * 96px 素材如果按原生大小画，会占掉 3 个格子；按 48px 显示既保住线条清晰度，
+   * 又只越出格子半格。底部对齐格子下边：originY 由显示高度反推，
+   * 幼苗矮、玉米高都站在同一块土上，不靠美工在画布里预留空白。
+   * 纹理缺失时回退到 32px 程序化图，按原尺寸显示，不做放大。
+   */
+  private applyCropDisplay(sprite: Phaser.GameObjects.Image): void {
+    const isArt = sprite.width >= CROP_ART_PX;
+    const size = isArt ? CROP_DISPLAY : TILE;
+    if (sprite.height !== size || sprite.width !== size) sprite.setDisplaySize(size, size);
+    sprite.setOrigin(0.5, 1 - (TILE / 2) / sprite.displayHeight);
+    sprite.setData('baseScaleX', sprite.scaleX);
+    sprite.setData('baseScaleY', sprite.scaleY);
   }
 
   private refreshAllFieldPlots(): void {
@@ -5521,16 +5551,19 @@ export class FarmScene extends Phaser.Scene {
     const stage = getStage(crop, plot.plantedDay, plot.wateredDays, time.currentDay);
     sprite.setVisible(true);
     sprite.setTexture(this.cropKeys[plot.cropId][stage]);
+    this.applyCropDisplay(sprite);
     sprite.setPosition(this.fieldCellX(col), this.fieldCellY(row));
     sprite.setAlpha(stage === 'wilted' ? 0.8 : 1);
 
     if (stage === 'mature') {
       if (!sprite.getData('breatheOn')) {
         sprite.setData('breatheOn', true);
+        const bx = sprite.scaleX;
+        const by = sprite.scaleY;
         this.tweens.add({
           targets: sprite,
-          scaleX: 1.07,
-          scaleY: 1.1,
+          scaleX: bx * 1.07,
+          scaleY: by * 1.1,
           yoyo: true,
           repeat: -1,
           duration: 850,
@@ -5540,7 +5573,7 @@ export class FarmScene extends Phaser.Scene {
     } else if (sprite.getData('breatheOn')) {
       sprite.setData('breatheOn', false);
       this.tweens.killTweensOf(sprite);
-      sprite.setScale(1, 1);
+      sprite.setScale(sprite.getData('baseScaleX') ?? 1, sprite.getData('baseScaleY') ?? 1);
     }
   }
 
@@ -5743,18 +5776,23 @@ export class FarmScene extends Phaser.Scene {
     // 形状与果实色随作物、轮廓随阶段变化：一眼认出「这块种的是什么、长到哪了」
     sprite.setVisible(true);
     sprite.setTexture(this.cropKeys[plot.cropId][stage]);
+    this.applyCropDisplay(sprite);
     sprite.setPosition(this.cellX(col), this.cellY(row));
     sprite.setAlpha(stage === 'wilted' ? 0.8 : 1);
 
     // 成熟呼吸：成熟作物轻微上下缩放脉动，提示「可以收了」；
     // 离开成熟阶段立即停掉并复位，避免作物被永久放大。
+    // 2026-11-21：植株插画换成 96px 素材、按 48px 显示（scale≠1），
+    // 脉动必须按当前基准缩放乘算，不能写死 1.07 —— 否则第一帧会突然放大一倍。
     if (stage === 'mature') {
       if (!sprite.getData('breatheOn')) {
         sprite.setData('breatheOn', true);
+        const bx = sprite.scaleX;
+        const by = sprite.scaleY;
         this.tweens.add({
           targets: sprite,
-          scaleX: 1.07,
-          scaleY: 1.1,
+          scaleX: bx * 1.07,
+          scaleY: by * 1.1,
           yoyo: true,
           repeat: -1,
           duration: 850,
@@ -5764,7 +5802,7 @@ export class FarmScene extends Phaser.Scene {
     } else if (sprite.getData('breatheOn')) {
       sprite.setData('breatheOn', false);
       this.tweens.killTweensOf(sprite);
-      sprite.setScale(1, 1);
+      sprite.setScale(sprite.getData('baseScaleX') ?? 1, sprite.getData('baseScaleY') ?? 1);
     }
   }
 

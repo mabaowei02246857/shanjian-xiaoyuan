@@ -242,12 +242,38 @@ export class FarmSystem {
   }
 
   /** 农田屏那块田的一次操作（坐标是田的局部格） */
-  actField(
-    col: number,
+  actField(    col: number,
     row: number,
     opts: { seedItemId?: string | null; tool?: ToolId; fertilizerItemId?: string | null } = {},
   ): FarmActionResult {
     return this.actGrid(this.fieldGrid, FIELD_COLS, FIELD_ROWS, true, col, row, opts);
+  }
+
+  /**
+   * 仅供调试/e2e：把一格直接置为「已浇满水的成熟作物」。
+   *
+   * 正常玩法要一格格浇满 growDays 天水，截图脚本没法一天天推（节气还会
+   * 把非适播期的生长速度打 0.6 折）。这里按 getStage 的规则反推一组合法
+   * 状态：播在 2×growDays 天前、这些天每天都浇过 —— 即便全程非适播期，
+   * 有效生长日也一定够成熟。不改存档结构，不碰其它格。
+   */
+  debugSetMature(col: number, row: number, cropId: string, isField = false): boolean {
+    const crop = CROP_BY_ID.get(cropId);
+    if (!crop) return false;
+    const grid = isField ? this.fieldGrid : this.grid;
+    const cols = isField ? FIELD_COLS : this.cols;
+    const rows = isField ? FIELD_ROWS : this.rows;
+    if (col < 0 || row < 0 || col >= cols || row >= rows) return false;
+    const today = this.time.currentDay;
+    const span = crop.growDays * 2;
+    // 不夹到第 1 天：开局第 1 天要演示成熟作物，就得让「播种日」落在开局之前，
+    // 并按天补满浇水记录（getStage 只看区间内被浇过的天数）
+    const plantedDay = today - span + 1;
+    const wateredDays: number[] = [];
+    for (let d = plantedDay; d <= today; d += 1) wateredDays.push(d);
+    grid[row][col] = { tilled: true, cropId, plantedDay, wateredDays, fertilized: false };
+    this.witherReported.delete(isField ? `field:${col},${row}` : this.key(col, row));
+    return true;
   }
 
   private actGrid(

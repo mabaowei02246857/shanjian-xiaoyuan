@@ -115,6 +115,23 @@ export function buildProbes(game: Phaser.Game): Record<string, unknown> {
       scene.debugRefreshFieldPlots();
       return true;
     },
+    // 端到端用：院子菜畦的一次操作与重铺（2026-11-21 作物插画重制时补，
+    // 让截图脚本能把不同品种摆成熟期，验证插画在引擎里的实际观感）
+    yardAct: (col: number, row: number, seedItemId: string | null = null) =>
+      farm.act(col, row, { seedItemId }),
+    yardLifecycle: (col: number, row: number) => farm.lifecycleAt(col, row),
+    // 仅供截图/视觉核对：把一格直接置为成熟作物（理由见 farmSystem.debugSetMature）
+    yardMature: (col: number, row: number, cropId: string) =>
+      farm.debugSetMature(col, row, cropId, false),
+    fieldMature: (col: number, row: number, cropId: string) =>
+      farm.debugSetMature(col, row, cropId, true),
+    yardRefresh: () => {
+      const scene = game.scene.getScene('FarmScene') as unknown as {
+        debugRefreshPlots: () => void;
+      };
+      scene.debugRefreshPlots();
+      return true;
+    },
     day: () => time.currentDay,
     // 立刻存盘（测试「读档后一次性节点不重播」用）
     save: () => saveNow(),
