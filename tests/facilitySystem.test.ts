@@ -3,7 +3,7 @@ import { describe, expect, it } from 'vitest';
 import { FACILITIES, facilityById } from '../src/data/facilities';
 import { TILE } from '../src/config';
 import { RIVERBANK_RECT } from '../src/data/worldMap';
-import { AGED_IDS, BAIT_ID, BIG_FISH_ID, FISH_ID, MATERIAL_IDS, PROCESSED_IDS, WILD_IDS, produceId } from '../src/data/items';
+import { AGED_IDS, BAIT_ID, BIG_FISH_ID, FISH_ID, MATERIAL_IDS, ORE_ID, PROCESSED_IDS, WILD_IDS, produceId } from '../src/data/items';
 import { SaveSystem } from '../src/systems/saveSystem';
 import { TOOLS_BY_ID, toolHotkey, type ToolId } from '../src/data/tools';
 import { upgrades } from '../src/session';
@@ -36,9 +36,9 @@ const use = (w: ReturnType<typeof makeWorld>, id: string, tool?: ToolId) =>
   w.facility.use(f(id), tool ?? f(id).tool);
 
 describe('设施表本身', () => {
-  it('五处设施齐备（2026-10-04 林间与树林合并为一片树林），且 id 不重复', () => {
-    expect(FACILITIES).toHaveLength(5);
-    expect(new Set(FACILITIES.map((x) => x.id)).size).toBe(5);
+  it('七处设施齐备（2026-11-21 新增矿洞与戏台），且 id 不重复', () => {
+    expect(FACILITIES).toHaveLength(7);
+    expect(new Set(FACILITIES.map((x) => x.id)).size).toBe(7);
     // 集市不应存在 —— 它的「一键清仓卖」与货郎「全卖」重复，已并入货郎
     expect(FACILITIES.some((x) => x.id === 'market')).toBe(false);
     // 树林必须在：木料是终局硬需求（修水车 20 份），来源要明确
@@ -271,13 +271,16 @@ describe('晒场：酱缸发酵（2026-11-20 重做）', () => {
     expect(w.facility.brewInfo(workshop(), 0)?.days).toBe(0);
   });
 
-  it('入缸越久越值钱：当天 = 新酱、满 3 天 = 陈酱、满 6 天 = 老酱', () => {
+  it('入缸越久越值钱：未熟预览新酱、满 3 天 = 陈酱、满 6 天 = 老酱', () => {
     const w = makeWorld();
     w.inventory.add(produceId('C03'), 1);
     w.facility.brewAt(workshop(), 0);
-    // 当天就起：新酱
+    // 当天未熟：界面预览为 fresh 档，但起缸会被拦下
     expect(w.facility.brewInfo(workshop(), 0)?.outItemId).toBe(WILD_IDS.preserve);
     expect(w.facility.brewInfo(workshop(), 0)?.stage).toBe('fresh');
+    const early = w.facility.brewAt(workshop(), 0);
+    expect(early.ok).toBe(false);
+    expect(early.reason).toBe('not-ready');
     for (let i = 0; i < 3; i += 1) w.time.advanceDay();
     expect(w.facility.brewInfo(workshop(), 0)?.stage).toBe('aged');
     expect(w.facility.brewInfo(workshop(), 0)?.outItemId).toBe(AGED_IDS.preserveAged);
@@ -292,17 +295,19 @@ describe('晒场：酱缸发酵（2026-11-20 重做）', () => {
     expect(w.facility.brewInfo(workshop(), 0), '起酱后缸要空出来').toBeNull();
   });
 
-  it('起缸按当时的天数给档，中途不升级也不会替玩家「攒着」', () => {
+  it('不足 3 天不可起缸：缸里的东西原样留着，不给新酱', () => {
     const w = makeWorld();
     w.inventory.add(produceId('C03'), 1);
     w.facility.brewAt(workshop(), 0);
     w.time.advanceDay();
     w.time.advanceDay();
     const r = w.facility.brewAt(workshop(), 0);
-    expect(r.ok).toBe(true);
-    // 2 天还不到 3 天，只能给新酱 —— 差一天就是差一档，价格差 20 文
-    expect(w.inventory.countOf(WILD_IDS.preserve)).toBe(1);
+    expect(r.ok).toBe(false);
+    expect(r.reason).toBe('not-ready');
+    // 2 天还不到 3 天：既不出酱菜，也不出陈酱，缸也不空
+    expect(w.inventory.countOf(WILD_IDS.preserve)).toBe(0);
     expect(w.inventory.countOf(AGED_IDS.preserveAged)).toBe(0);
+    expect(w.facility.brewInfo(workshop(), 0), '未熟时缸里东西不动').not.toBeNull();
   });
 
   it('三只缸各自独立：一只在腌，别两只照样能放', () => {
@@ -314,9 +319,11 @@ describe('晒场：酱缸发酵（2026-11-20 重做）', () => {
     expect(w.facility.remaining(workshop()), '空缸数为准').toBe(1);
     w.facility.brewAt(workshop(), 2);
     expect(w.facility.remaining(workshop())).toBe(0);
-    // 满了再放 → 没有空缸，明确说「都在腌」
+    // 满了再点 0 号缸：里面当天才入缸、还在腌，起缸被拦下，缸不空
     const r = w.facility.brewAt(workshop(), 0);
-    expect(r.ok).toBe(true); // 0 号缸有内容 → 这是起酱，不是「没空缸」
+    expect(r.ok).toBe(false);
+    expect(r.reason).toBe('not-ready');
+    expect(w.facility.brewInfo(workshop(), 0), '未熟缸里东西原样留着').not.toBeNull();
   });
 
   it('没有收成时失败，并提示先去收菜', () => {
@@ -939,5 +946,100 @@ describe('真实存档往返 —— 跨过 validateSave 那一道', () => {
       w2.farm.debrisRegrowIn(target!.col, target!.row),
       '存的是「哪天被清掉的」，所以读档后剩余天数必须一致',
     ).toBe(3 - 1);
+  });
+});
+
+describe('矿洞（2026-11-21）：锄头敲矿，石料与铜矿石按点位固定产出', () => {
+  const mine = () => f('mine');
+
+  it('拿错工具被拦下，不产出也不耗次数', () => {
+    const w = makeWorld();
+    const r = w.facility.hit(mine(), 0, 'axe');
+    expect(r.ok).toBe(false);
+    expect(w.inventory.countOf(MATERIAL_IDS.stone)).toBe(0);
+    expect(w.inventory.countOf(ORE_ID)).toBe(0);
+    expect(w.facility.remaining(mine())).toBe(mine().dailyUses);
+  });
+
+  it('点位 0 敲两下 → 石料 +2；点位 1 敲两下 → 铜矿石 +1（同点永远同产出）', () => {
+    const w = makeWorld();
+    const s0 = w.inventory.countOf(MATERIAL_IDS.stone);
+    const o0 = w.inventory.countOf(ORE_ID);
+    w.facility.hit(mine(), 0, 'hoe');
+    const r0 = w.facility.hit(mine(), 0, 'hoe');
+    expect(r0.done).toBe(true);
+    expect(w.inventory.countOf(MATERIAL_IDS.stone)).toBe(s0 + 2);
+    expect(w.inventory.countOf(ORE_ID)).toBe(o0);
+
+    w.facility.hit(mine(), 1, 'hoe');
+    const r1 = w.facility.hit(mine(), 1, 'hoe');
+    expect(r1.done).toBe(true);
+    expect(w.inventory.countOf(ORE_ID)).toBe(o0 + 1);
+    expect(w.facility.remaining(mine())).toBe(mine().dailyUses - 2);
+  });
+
+  it('每日 6 次用完就拦下，换日重置', () => {
+    const w = makeWorld();
+    for (let i = 0; i < mine().dailyUses; i += 1) {
+      w.facility.hit(mine(), i, 'hoe');
+      w.facility.hit(mine(), i, 'hoe');
+    }
+    expect(w.facility.remaining(mine())).toBe(0);
+    const over = w.facility.hit(mine(), 0, 'hoe');
+    expect(over.ok).toBe(false);
+    // 额度换日清零，但敲空的矿点要等满 4 天再生 —— 两者都满足后才回到 6/6
+    for (let d = 0; d < 4; d += 1) w.time.advanceDay();
+    expect(w.facility.remaining(mine())).toBe(mine().dailyUses);
+  });
+
+  it('敲空的矿点 4 天后才再生（不是换日就满）', () => {
+    const w = makeWorld();
+    w.facility.hit(mine(), 0, 'hoe');
+    w.facility.hit(mine(), 0, 'hoe');
+    expect(w.facility.isSpotAvailable(mine(), 0)).toBe(false);
+    for (let d = 0; d < 3; d += 1) w.time.advanceDay();
+    expect(w.facility.isSpotAvailable(mine(), 0)).toBe(false);
+    w.time.advanceDay();
+    expect(w.facility.isSpotAvailable(mine(), 0)).toBe(true);
+  });
+});
+
+describe('戏台（2026-11-21）：花钱看戏，是货币的消费出口', () => {
+  const stage = () => f('stage');
+
+  it('有钱就能看一场：扣 15 文、耗掉当日唯一一次、广播 facility:used', () => {
+    const w = makeWorld();
+    w.economy.gain(100);
+    const before = w.economy.money;
+    const seen: string[] = [];
+    w.bus.on('facility:used', (p) => seen.push(p.kind));
+    const r = w.facility.use(stage());
+    expect(r.ok).toBe(true);
+    expect(w.economy.money).toBe(before - 15);
+    expect(w.facility.remaining(stage())).toBe(0);
+    expect(seen).toContain('stage');
+  });
+
+  it('钱不够看不了：不扣钱、不耗次数', () => {
+    const w = makeWorld();
+    // 开局启动资金若 ≥15 先花到不足：直接用一个余额极小的世界
+    w.economy.load({ money: 5 });
+    const before = w.economy.money;
+    const r = w.facility.use(stage());
+    expect(r.ok).toBe(false);
+    expect(r.reason).toBe('no-money');
+    expect(w.economy.money).toBe(before);
+    expect(w.facility.remaining(stage())).toBe(stage().dailyUses);
+  });
+
+  it('一天只能看一场，第二天又开戏', () => {
+    const w = makeWorld();
+    w.economy.gain(100);
+    expect(w.facility.use(stage()).ok).toBe(true);
+    const again = w.facility.use(stage());
+    expect(again.ok).toBe(false);
+    expect(again.reason).toBe('daily-limit');
+    w.time.advanceDay();
+    expect(w.facility.remaining(stage())).toBe(stage().dailyUses);
   });
 });

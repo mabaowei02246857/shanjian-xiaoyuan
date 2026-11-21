@@ -10,11 +10,10 @@ import {
   TILE,
   VIEW_HEIGHT,
   VIEW_WIDTH,
-  WORLD_HEIGHT,
   WORLD_WIDTH,
 } from '../config';
 import { baseCanvasZoom, onViewportChange, viewportCenterX, viewportHeight, viewportWidth } from '../layout';
-import { DOORS, NPC_SPOTS, ORIGIN_X, REGIONS, REGION_BANDS, INTERIOR_REGION_IDS, regionAtPlayer } from '../data/worldMap';
+import { DOORS, NPC_SPOTS, ORIGIN_X, REGIONS, REGION_HEIGHT, INTERIOR_REGION_IDS, regionAtPlayer, regionOfPixel } from '../data/worldMap';
 import { HELP_SECTIONS } from '../data/help';
 import { playerPos } from '../session';
 import { domMetricsPanel } from '../dom/metricsPanel';
@@ -101,17 +100,52 @@ const PANEL_DEPTH = 210;
  * 世界加宽后按旧值画出来的小地图只有西边三分之二，东侧新地全在地图外。
  */
 const MINIMAP_W = 140;
-const MINIMAP_SCALE = MINIMAP_W / WORLD_WIDTH;
+/** 户外可达链（2026-11-21 主人反馈「河边应该是最后的可达位置」）：
+ *  院子 → 邻居村 → 河边，河边排在最末。室内（屋内 / 三邻居家）不是「走到的下一站」，
+ *  改为父区域旁的侧标芯片，不再作为色带排在河边之后 —— 旧版把七区按世界行号竖排，
+ *  河边夹在中间、下面还跟着三间室内，读起来像「河边之后还有路」，与可达顺序不符。 */
+const MINIMAP_OUTDOOR: readonly string[] = ['yard', 'village', 'river'];
+/** 户外色带占的宽度；右侧留给室内侧标 */
+const MINIMAP_BAND_W = 104;
+const MINIMAP_SCALE = MINIMAP_BAND_W / WORLD_WIDTH;
+const MINIMAP_CHIP_X = MINIMAP_BAND_W + 6;
+/** 室内侧标：挂在父区域色带旁（屋内挂院子，三邻居家挂邻居村） */
+const MINIMAP_CHIPS: ReadonlyArray<{ id: string; label: string; band: number; frac: number }> = [
+  { id: 'room', label: '屋', band: 0, frac: 0.5 },
+  { id: 'n1', label: '陈', band: 1, frac: 0.25 },
+  { id: 'n2', label: '云', band: 1, frac: 0.5 },
+  { id: 'n3', label: '满', band: 1, frac: 0.75 },
+];
+const MINIMAP_H = Math.round(MINIMAP_SCALE * REGION_HEIGHT * MINIMAP_OUTDOOR.length);
 const MINIMAP = {
   // 挪到左下角（2026-10-09）：原来贴右上角，半透明面板正好盖在角色和树上挡视线。
   // 左下角是空旷草地，没有可交互物，缩略图放那儿不挡任何东西。
   x: 12,
-  y: VIEW_HEIGHT - Math.round(MINIMAP_SCALE * WORLD_HEIGHT) - 12,
+  y: VIEW_HEIGHT - MINIMAP_H - 12,
   w: MINIMAP_W,
-  // 高度由同一份缩放推出，世界再改宽度时这里自动跟上
-  h: Math.round(MINIMAP_SCALE * WORLD_HEIGHT),
+  h: MINIMAP_H,
   scale: MINIMAP_SCALE,
 };
+
+/** 世界像素 → 小地图坐标：户外按可达链折行，室内落到对应侧标中心 */
+function minimapXY(wx: number, wy: number): { x: number; y: number } {
+  const rid = regionOfPixel(wy);
+  const oi = MINIMAP_OUTDOOR.indexOf(rid);
+  if (oi >= 0) {
+    return {
+      x: wx * MINIMAP_SCALE,
+      y: (oi * REGION_HEIGHT + (wy - REGIONS[rid].top)) * MINIMAP_SCALE,
+    };
+  }
+  const chip = MINIMAP_CHIPS.find((c) => c.id === rid);
+  if (chip) {
+    return {
+      x: MINIMAP_CHIP_X + 14,
+      y: (chip.band + chip.frac) * REGION_HEIGHT * MINIMAP_SCALE,
+    };
+  }
+  return { x: wx * MINIMAP_SCALE, y: wy * MINIMAP_SCALE };
+}
 
 /** 工具栏整体宽度与按钮位置统一由 bottomBarLayout 提供 —— 测试也从那里读，
  *  避免界面改了而测试还在按旧坐标点，静默失效。 */
@@ -780,7 +814,9 @@ export class UIScene extends Phaser.Scene {
       // 悬停预览：未选中的格子悬停时给一圈浅金描边，选中态仍由 renderHotbar 管理
       rect.on('pointerover', () => {
         const slot = inventory.entries()[i];
-        const isSelected = slot !== undefined && hotbar.selectedSeedItemId === slot.itemId;
+        const isSelected =
+          slot !== undefined &&
+          (hotbar.selectedSeedItemId === slot.itemId || hotbar.selectedFertilizerItemId === slot.itemId);
         if (!isSelected) rect.setStrokeStyle(2, SLOT_STROKE_SELECTED, 0.7);
       });
       rect.on('pointerout', () => this.renderHotbar());
@@ -1888,10 +1924,7 @@ export class UIScene extends Phaser.Scene {
     g.lineStyle(1, UI.colors.ink, 0.9);
     g.strokeRect(-0.5, -0.5, w + 1, h + 1);
 
-    // 四个区域的色带。**用 REGION_BANDS 而不是手写数字** ——
-    // 区域的划分与高度是变过的（这次就从 4×672 改成了 4×640），
-    // 手写的数字不会跟着变，小地图于是画成一张与现实对不上的图，
-    // 而画面上看不出任何异常，只是「位置好像有点偏」
+    // 户外可达链色带：院子→邻居村→河边（河边最后）。室内不画色带，画侧标芯片。
     const bandColor: Record<string, number> = {
       yard: 0x5b7a4a,
       room: 0x6b5238,
@@ -1901,9 +1934,23 @@ export class UIScene extends Phaser.Scene {
       n2: 0x745a3c,
       n3: 0x5f4c34,
     };
-    for (const b of REGION_BANDS) {
-      g.fillStyle(bandColor[b.id] ?? 0x5b7a4a, 0.95);
-      g.fillRect(0, b.from * scale, w, (b.to - b.from) * scale);
+    MINIMAP_OUTDOOR.forEach((id, i) => {
+      g.fillStyle(bandColor[id] ?? 0x5b7a4a, 0.95);
+      g.fillRect(0, i * REGION_HEIGHT * scale, MINIMAP_BAND_W, REGION_HEIGHT * scale);
+    });
+    // 室内侧标芯片 + 单字标签（屋/陈/云/满），挂在父区域旁
+    for (const c of MINIMAP_CHIPS) {
+      const cy = (c.band + c.frac) * REGION_HEIGHT * scale;
+      g.fillStyle(bandColor[c.id] ?? 0x6b5238, 0.95);
+      g.fillRect(MINIMAP_CHIP_X, cy - 5, 28, 10);
+      g.lineStyle(1, UI.colors.ink, 0.6);
+      g.strokeRect(MINIMAP_CHIP_X + 0.5, cy - 4.5, 27, 9);
+      const t = addText(this, MINIMAP_CHIP_X + 14, cy, c.label, {
+        fontFamily: FONT_FAMILY,
+        fontSize: '8px',
+        color: UI.font.onDark,
+      }).setOrigin(0.5, 0.5);
+      box.add(t);
     }
 
     // 自家农田：按**世界坐标**画（ORIGIN_X），不是按视口居中 ——
@@ -1912,14 +1959,17 @@ export class UIScene extends Phaser.Scene {
     g.fillStyle(0x8a6a45, 0.9);
     g.fillRect(ORIGIN_X * scale, GRID_ORIGIN_Y * scale, gridW * scale, FARM_ROWS * TILE * scale);
 
-    // 门 / 路牌（金点）与邻居（蓝点）
+    // 门 / 路牌（金点）与邻居（蓝点）：只画户外的，室内门由侧标芯片代表
     g.fillStyle(0xffd54f, 1);
     for (const d of DOORS) {
-      g.fillRect((d.at.x + 0.5) * TILE * scale - 1, (d.at.y + 0.5) * TILE * scale - 1, 3, 3);
+      if (INTERIOR_REGION_IDS.includes(regionOfPixel(d.at.y * TILE))) continue;
+      const p = minimapXY((d.at.x + 0.5) * TILE, (d.at.y + 0.5) * TILE);
+      g.fillRect(p.x - 1, p.y - 1, 3, 3);
     }
     g.fillStyle(0x9ed4ea, 1);
     for (const spot of NPC_SPOTS) {
-      g.fillCircle((spot.x + 0.5) * TILE * scale, (spot.y + 0.5) * TILE * scale, 1.6);
+      const p = minimapXY((spot.x + 0.5) * TILE, (spot.y + 0.5) * TILE);
+      g.fillCircle(p.x, p.y, 1.6);
     }
 
     // 玩家点（每帧更新位置）
@@ -1957,11 +2007,9 @@ export class UIScene extends Phaser.Scene {
   /** 每帧把玩家点挪到当前世界位置（只改两个坐标，开销可忽略） */
   private updateMinimap(): void {
     if (!this.minimapPlayer) return;
-    // 容器内的相对坐标（容器自己负责贴右边缘）
-    this.minimapPlayer.setPosition(
-      (playerPos.x + 0.5) * TILE * MINIMAP.scale,
-      (playerPos.y + 0.5) * TILE * MINIMAP.scale,
-    );
+    // 容器内的相对坐标（容器自己负责贴右边缘）；室内落到侧标芯片中心
+    const mp = minimapXY((playerPos.x + 0.5) * TILE, (playerPos.y + 0.5) * TILE);
+    this.minimapPlayer.setPosition(mp.x, mp.y);
 
     // 区域名跟着玩家走。**直接由 playerPos 推出，不另设一个「当前区域」状态** ——
     // 两份状态就要同步，而这份标签是最不需要独立状态的东西
@@ -2173,6 +2221,11 @@ export class UIScene extends Phaser.Scene {
       this.showMessage(`${item.name}：${item.desc ?? '按 C 打开制造面板看看能做什么'}`, 'info');
       return;
     }
+    // 肥料是待施肥的消耗品：选中后点在生长中的作物上施肥
+    if (item?.kind === 'fertilizer') {
+      hotbar.selectFertilizer(slot.itemId);
+      return;
+    }
     hotbar.select(slot.itemId);
   }
 
@@ -2194,7 +2247,8 @@ export class UIScene extends Phaser.Scene {
 
   private renderHotbar(): void {
     const slots = inventory.entries();
-    const selected = hotbar.selectedSeedItemId;
+    const selectedSeed = hotbar.selectedSeedItemId;
+    const selectedFert = hotbar.selectedFertilizerItemId;
 
     for (let i = 0; i < INVENTORY_SLOTS; i += 1) {
       const rect = this.slotRects[i];
@@ -2216,7 +2270,9 @@ export class UIScene extends Phaser.Scene {
 
       const item = ITEM_BY_ID.get(slot.itemId);
       const isSeed = item?.kind === 'seed';
-      const isSelected = selected !== null && slot.itemId === selected;
+      const isSelected =
+        (selectedSeed !== null && slot.itemId === selectedSeed) ||
+        (selectedFert !== null && slot.itemId === selectedFert);
 
       rect.setFillStyle(isSelected ? UI.colors.slotSelected : SLOT_BG, 0.95);
       rect.setStrokeStyle(

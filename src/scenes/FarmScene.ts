@@ -52,6 +52,7 @@ import {
   FARM_TILE_X,
   FARM_TILE_Y,
   COOP_RECT,
+  COOP_GATE,
   DOCK_RECT,
   MARKET_RECT,
   NEIGHBOR_ROOMS,
@@ -139,8 +140,10 @@ import {
   PROP_BRIDGE,
   PROP_CHICKEN,
   PROP_COW,
+  PROP_EGG,
   PROP_JAR,
   PROP_LANTERN,
+  PROP_NEST,
   PROP_PIG,
   PROP_RACK,
   PROP_STALL,
@@ -294,6 +297,17 @@ const DEPTH_DOOR = DEPTH_SCENERY + 5; // = 4：压在杂物之上
 /** 出口门框比门再低半层，免得盖住站在门槛上的人；但仍要压在草簇/地砖之上 */
 const DEPTH_GATE = DEPTH_SCENERY + 4.5; // = 3.5
 
+/** 蛋的摆放姿态（2026-11-21 主人反馈「不要只是一种摆放形态，可能是歪的」）：
+ *  angle 为旋转度数、lift 为蛋整体相对格中心上移像素。直立露沿 / 微歪 / 侧躺混排，
+ *  按窝位序号取固定姿态 —— 不随机，读档与截图都稳定。 */
+const EGG_POSES: ReadonlyArray<{ angle: number; lift: number }> = [
+  { angle: 0, lift: 9 },
+  { angle: -16, lift: 8 },
+  { angle: 12, lift: 8 },
+  { angle: 78, lift: 4 },
+  { angle: -28, lift: 7 },
+];
+
 /**
  * 一扇门在场景里的样子。
  *
@@ -375,6 +389,10 @@ export class FarmScene extends Phaser.Scene {
   private debrisSprites = new Map<string, Phaser.GameObjects.Image[]>();
   /** 杂草株精灵扁平表：换季时跟草地基底套同一层季节 tint（石块/枯枝不进） */
   private weedSprites: Phaser.GameObjects.Image[] = [];
+  /** 院区点缀杂物精灵（2026-11-21 起可拾取割取），key = "col,row"（世界格） */
+  private yardScatterSprites = new Map<string, Phaser.GameObjects.Image[]>();
+  /** 院区点缀的固定点位（种子枚举，跨读档不变）：再生补画时按 key 找回原位置与原长相 */
+  private yardScatterSpots = new Map<string, { x: number; y: number; kind: 'weed' | 'branch'; texKey: string; frame: number | undefined; scale: number; flip: boolean }>();
   /** 草地基底平铺图：换季时需要重新套季节 tint（原先只在开局染一次，跨季不变色） */
   private groundGrass?: Phaser.GameObjects.TileSprite;
   /** 草地基底暖色叠加层：入秋后透出金黄（见 GROUND_OVERLAY），深度在土壤/作物之下 */
@@ -1626,6 +1644,51 @@ export class FarmScene extends Phaser.Scene {
     // 各家门口不再铺门垫（2026-11-20 删）：那几块亮黄贴片既是「踩上就传」的
     // 提示，又和邻居脚底打架。现在门口是门框 + 门帘（createPortalArt），
     // 两处出口也改成了立在边界上的门框，这里只留村道与横街。
+
+    // ---- 矿洞（2026-11-21）：村西山坡的一处洞口 ----
+    // 北边一道岩坡 + 深色洞口，南边一片碎石场；矿石点位（facilities mine.visual）
+    // 就摆在碎石场上，玩家站进去拿锄头敲。洞本身不可进入（不是室内区域），
+    // 它是一处「看得见矿石、敲得动」的采集场，与果园/树林同一模型。
+    const mx = 3 * TILE;
+    const my = 50 * TILE;
+    g.fillStyle(0x5a6058, 0.95); // 岩坡
+    g.fillRect(mx, my, 10 * TILE, 3 * TILE);
+    g.fillStyle(0x6e7681, 0.9);
+    g.fillRect(mx + TILE, my + 6, 8 * TILE, 2 * TILE);
+    g.fillStyle(0x2b2620, 1); // 洞口
+    g.fillRect(mx + 4 * TILE, my + TILE, 3 * TILE, 2 * TILE);
+    g.fillStyle(0x171310, 1);
+    g.fillRect(mx + 4 * TILE + 6, my + TILE + 6, 3 * TILE - 12, 2 * TILE - 6);
+    g.fillStyle(0x8d7449, 0.7); // 洞口木撑
+    g.fillRect(mx + 4 * TILE - 4, my + TILE, 4, 2 * TILE);
+    g.fillRect(mx + 7 * TILE, my + TILE, 4, 2 * TILE);
+    g.fillRect(mx + 4 * TILE - 4, my + TILE - 4, 3 * TILE + 8, 4);
+    g.fillStyle(0x7f6a44, 0.5); // 碎石场地面
+    g.fillRect(mx + TILE, my + 3 * TILE, 9 * TILE, 5 * TILE);
+    g.fillStyle(0x9aa3ad, 0.5);
+    for (let i = 0; i < 26; i += 1) {
+      const sx = mx + TILE + ((i * 37) % (9 * TILE - 4));
+      const sy = my + 3 * TILE + ((i * 53) % (5 * TILE - 4));
+      g.fillRect(sx, sy, 3, 2);
+    }
+
+    // ---- 戏台（2026-11-21）：村中空地的一座木台 + 顶棚 ----
+    // 台在 (16,50) 设施点北侧：玩家站在台南看戏（entertain 空手花钱）。
+    const sx0 = 14 * TILE;
+    const sy0 = 47 * TILE;
+    g.fillStyle(0x6d4230, 0.95); // 台基
+    g.fillRect(sx0, sy0 + 2 * TILE, 5 * TILE, TILE);
+    g.fillStyle(0x8a6a45, 0.95); // 台面
+    g.fillRect(sx0 + 4, sy0 + 2 * TILE - 4, 5 * TILE - 8, 6);
+    g.fillStyle(0x6d4230, 1); // 四柱
+    g.fillRect(sx0 + 2, sy0, 4, 2 * TILE);
+    g.fillRect(sx0 + 5 * TILE - 6, sy0, 4, 2 * TILE);
+    g.fillStyle(0xa45252, 0.95); // 顶棚
+    g.fillRect(sx0 - 6, sy0 - 8, 5 * TILE + 12, 10);
+    g.fillStyle(0x833f3f, 0.95);
+    g.fillRect(sx0 - 6, sy0 - 2, 5 * TILE + 12, 4);
+    g.fillStyle(0xd9c9a3, 0.9); // 台前沿幕布
+    g.fillRect(sx0 + 4, sy0 + 2 * TILE + 2, 5 * TILE - 8, 8);
   }
 
   /**
@@ -1783,18 +1846,70 @@ export class FarmScene extends Phaser.Scene {
       .setScale(0.93)
       .setDepth(DEPTH_SCENERY);
 
-    // 鸡窝（2026-10-09）：蛋下在草编的椭圆窝里，与鸡舍 5 个产蛋点位对齐
-    for (const [col, row] of [[30, 17], [31, 18], [33, 16], [35, 17], [36, 18]] as const) {
+    // 鸡窝（2026-11-21）：蛋下在草编窝里，与鸡舍 5 个产蛋点位对齐（点位已移进围栏内）。
+    // 原来用 Graphics 画「浅棕矩形 + 内填草色」色块；换成 AI 草编窝位图，
+    // 缺图（单文件版 / 加载失败）回退原来的程序化色块。
+    const coopNestSpots: ReadonlyArray<readonly [number, number]> = [[32, 17], [33, 18], [34, 16], [36, 17], [37, 18]];
+    const nestArt = this.textures.exists(PROP_NEST.key);
+    for (const [col, row] of coopNestSpots) {
       const cx = (col + 0.5) * TILE;
       const cy = (row + 0.5) * TILE;
-      g.fillStyle(0xb89a5e, 0.95);
-      g.fillRect(cx - 14, cy - 7, 28, 15);
-      g.lineStyle(1, 0x8a6f3e, 0.9);
-      g.strokeRect(cx - 14, cy - 7, 28, 15);
-      // 窝内一点草色，避免就是一个纯色块
-      g.fillStyle(0x9a7d44, 0.9);
-      g.fillRect(cx - 9, cy + 2, 18, 8);
+      if (nestArt) {
+        this.add.image(cx, cy, PROP_NEST.key).setOrigin(0.5, 0.5).setDepth(DEPTH_SCENERY);
+      } else {
+        g.fillStyle(0xb89a5e, 0.95);
+        g.fillRect(cx - 14, cy - 7, 28, 15);
+        g.lineStyle(1, 0x8a6f3e, 0.9);
+        g.strokeRect(cx - 14, cy - 7, 28, 15);
+        // 窝内一点草色，避免就是一个纯色块
+        g.fillStyle(0x9a7d44, 0.9);
+        g.fillRect(cx - 9, cy + 2, 18, 8);
+      }
     }
+
+    // 鸡舍围栏（2026-11-21 封合）：四面横杆 + 短桩把 COOP_RECT 周边一圈围死，
+    // 只在左沿正中留一格小门（COOP_GATE）供玩家进出 —— 阻挡判定在 worldMap.onCoopFence，
+    // 画面与规则共用同一份格坐标。门扇画成向内敞开的样子：人走到门格直接进圈。
+    const fxl = COOP_RECT.x1 * TILE;
+    const fxr = (COOP_RECT.x2 + 1) * TILE;
+    const fyt = COOP_RECT.y1 * TILE;
+    const fyb = (COOP_RECT.y2 + 1) * TILE;
+    const gateTop = COOP_GATE.y * TILE;
+    const gateBottom = (COOP_GATE.y + 1) * TILE;
+    g.fillStyle(ENV.wood, 0.95);
+    g.lineStyle(1, ENV.woodDark, 0.95);
+    // 上横杆（整条封死）
+    g.fillRect(fxl, fyt + 3, fxr - fxl, 5);
+    g.fillRect(fxl, fyt + 10, fxr - fxl, 5);
+    // 右横杆
+    g.fillRect(fxr - 5, fyt, 5, fyb - fyt);
+    g.fillRect(fxr - 12, fyt, 5, fyb - fyt);
+    // 下横杆（整条封死）
+    g.fillRect(fxl, fyb - 5, fxr - fxl, 5);
+    g.fillRect(fxl, fyb - 12, fxr - fxl, 5);
+    // 左横杆：门格上下两段，中间留出整格门洞
+    g.fillRect(fxl, fyt, 5, gateTop - fyt);
+    g.fillRect(fxl + 7, fyt, 5, gateTop - fyt);
+    g.fillRect(fxl, gateBottom, 5, fyb - gateBottom);
+    g.fillRect(fxl + 7, gateBottom, 5, fyb - gateBottom);
+    // 短桩：上沿、下沿逐格，右沿逐行，左沿逐行（门格那行不打桩）
+    for (let col = COOP_RECT.x1; col <= COOP_RECT.x2; col += 1) {
+      g.fillRect(col * TILE - 2, fyt, 4, 16);
+      g.fillRect(col * TILE - 2, fyb - 16, 4, 16);
+    }
+    for (let row = COOP_RECT.y1; row <= COOP_RECT.y2; row += 1) {
+      g.fillRect(fxr - 2, row * TILE - 2, 4, 16);
+      if (row !== COOP_GATE.y) g.fillRect(fxl - 2, row * TILE - 2, 4, 16);
+    }
+    // 小门：门洞上下两根加高门柱 + 一扇向内敞开的门板（横在门洞上沿内侧）
+    g.fillStyle(ENV.woodDark, 0.95);
+    g.fillRect(fxl - 3, gateTop - 4, 7, 20);
+    g.fillRect(fxl - 3, gateBottom - 16, 7, 20);
+    g.fillStyle(ENV.wood, 0.95);
+    g.fillRect(fxl + 4, gateTop + 3, TILE - 10, 5);
+    g.fillRect(fxl + 4, gateTop + 10, TILE - 10, 5);
+    g.fillStyle(ENV.woodDark, 0.9);
+    g.fillRect(fxl + TILE - 10, gateTop + 5, 3, 8);
 
     // 晒场：一片压实的浅色地面
     g.fillStyle(0xd8c79a, 0.55);
@@ -2061,6 +2176,11 @@ export class FarmScene extends Phaser.Scene {
             // 树缩到 0.92：1.15 时树冠盖住两格、站在树后的人整个看不见 ——
             // 而「砍倒之前看得见自己站在哪」正是这件事的乐趣所在。
             // 砍倒时也不必再改 scale（原来是靠 1.15/1 区分树与图标）
+            // 蛋姿（2026-11-21）：每个窝位固定一种摆放形态，见 EGG_POSES
+            const eggPose =
+              f.visual!.icon === 'egg' && this.textures.exists(PROP_EGG.key)
+                ? EGG_POSES[i % EGG_POSES.length]
+                : null;
             const img = isTree
               ? this.add
                   .image(
@@ -2078,8 +2198,30 @@ export class FarmScene extends Phaser.Scene {
                 ? this.add
                     .image(s.x, s.y + TILE / 2 - 2, PROP_JAR.key)
                     .setOrigin(0.5, 1)
-                : this.add.image(s.x, s.y, picks[f.visual!.icon]);
-            img.setDepth(DEPTH_SCENERY + 2).setInteractive({ useHandCursor: true });
+                : this.add.image(
+                    s.x,
+                    // 仿参考图（2026-11-21）：蛋是「坐」在窝里的 —— 蛋顶要露出窝沿一截。
+                    // 上移量随姿态走（直立露得多、侧躺露得少），见 EGG_POSES。
+                    s.y - (eggPose ? eggPose.lift : 0),
+                    eggPose ? PROP_EGG.key : picks[f.visual!.icon],
+                  );
+            img.setDepth(DEPTH_SCENERY + 2);
+            // 歪的 / 侧躺的蛋：绕自身中心旋转，命中区跟着贴图一起转
+            if (eggPose && eggPose.angle !== 0) img.setAngle(eggPose.angle);
+            // 小图标（蛋/果/菌/鱼）贴图只有 20~28px，命中区跟着贴图走会偏窄 ——
+            // 玩家点在窝边、果旁的空白处就点不到。给它垫一格大的透明命中矩形。
+            // 注意 Phaser 命中坐标是「贴图左上角为原点」的局部系（getLocalPoint
+            // 会补上 displayOrigin），所以矩形要按贴图尺寸居中换算，
+            // 不能直接写 (-TILE/2,-TILE/2) —— 那会把命中区整体偏向左上角半张贴图。
+            if (!isTree && !f.brew) {
+              img.setInteractive({
+                useHandCursor: true,
+                hitArea: new Phaser.Geom.Rectangle((img.width - TILE) / 2, (img.height - TILE) / 2, TILE, TILE),
+                hitAreaCallback: Phaser.Geom.Rectangle.Contains,
+              });
+            } else {
+              img.setInteractive({ useHandCursor: true });
+            }
 
             // 可砍的树要**看得出来能砍**（2026-10-04）。
             // 截图比对发现：可砍树与背景林是同一张贴图、同样大小，
@@ -2145,6 +2287,11 @@ export class FarmScene extends Phaser.Scene {
       // 树那边靠 `time:changed` → syncPickedWithFacility → renderFacilityPickups 重画，
       // 杂草没有那条路（它不进 facilities）。
       bus.on('debris:regrown', (p) => {
+        // 院区点缀（yard 标记）：按固定点位表补画原处原长相
+        if (p.yard) {
+          this.drawYardScatterSprite(`${p.x},${p.y}`);
+          return;
+        }
         this.drawDebrisAt(
           p.x,
           p.y,
@@ -2269,7 +2416,13 @@ export class FarmScene extends Phaser.Scene {
         img.setVisible(!gone);
         // 连 alpha / scale 一起复位：finishSpot 的 tween 结束才恢复，
         // 若中途被重绘打断（换日、读档），会留下一棵半透明的树
-        img.setAngle(0);
+        // 蛋姿例外（2026-11-21）：复位到该窝位的固定姿态而不是 0，
+        // 否则换日/读档一次，歪的躺的蛋全被「扶正」回直立
+        const eggPoseHere =
+          f?.visual?.icon === 'egg' && img.texture.key === PROP_EGG.key
+            ? EGG_POSES[i % EGG_POSES.length]
+            : null;
+        img.setAngle(eggPoseHere ? eggPoseHere.angle : 0);
         img.setScale(img.texture.key === this.sceneryTree?.texture.key ? TREE_SCALE : 1);
         if (isBrew && f) {
           // 空缸半透明、装了东西就满亮：不用凑近看小字也知道哪只空着
@@ -3359,14 +3512,15 @@ export class FarmScene extends Phaser.Scene {
     // 再放大 2.4–2.7 倍 —— 一只鸡被拉到 25px，每片羽毛都是一块方形色，
     // 与旁边的插画树、插画角色、插画摊位是两种语言。
     // art 给出按世界像素出好的插画（scale = 1）；缺图则退回像素帧那条路径。
+    //
+    // 圈养（2026-11-21）：原来牛、猪、两只鸡散在池塘四周草地上，看着像满地图乱跑。
+    // 现在统一圈进四面封合的围栏（COOP_RECT 周边一圈栏线 + 左沿小门），
+    // 站位避开栏线与窝位，与鸡窝同一套格坐标；人从小门（COOP_GATE）进出。
     const animals = [
-      { art: PROP_COW, key: YARD_TEXTURE.cow, fallback: style.cow, x: pondX - 112, y: pondY + 45, scale: 2.7, fallbackScale: 1.1 },
-      { art: PROP_PIG, key: YARD_TEXTURE.pig, fallback: style.pig, x: pondX + 116, y: pondY + 42, scale: 2.45, fallbackScale: 1.05 },
-      // 两只鸡挪到池塘外围的草地上（2026-11-20）：原来站在 pondY+8 / +38，
-      // 那是池水区域内，被水面盖住只露出一点鸡冠；也正好贴着左侧面板边缘。
-      // 现在放到池东、池西南的草地空处，鹅黄的鸡群在绿地上才看得见
-      { art: PROP_CHICKEN, key: YARD_TEXTURE.chicken, fallback: style.chicken, x: pondX + 180, y: pondY + 84, scale: 1.55, fallbackScale: 1.1 },
-      { art: PROP_CHICKEN, key: YARD_TEXTURE.chicken, fallback: style.chicken, x: pondX - 60, y: pondY - 70, scale: 1.3, fallbackScale: 0.92 },
+      { art: PROP_COW, key: YARD_TEXTURE.cow, fallback: style.cow, x: (36 + 0.5) * TILE, y: (16 + 0.5) * TILE, scale: 2.7, fallbackScale: 1.1 },
+      { art: PROP_PIG, key: YARD_TEXTURE.pig, fallback: style.pig, x: (35.5 + 0.5) * TILE, y: (18 + 0.5) * TILE, scale: 2.45, fallbackScale: 1.05 },
+      { art: PROP_CHICKEN, key: YARD_TEXTURE.chicken, fallback: style.chicken, x: (33.2 + 0.5) * TILE, y: (15.5 + 0.5) * TILE, scale: 1.55, fallbackScale: 1.1 },
+      { art: PROP_CHICKEN, key: YARD_TEXTURE.chicken, fallback: style.chicken, x: (34.6 + 0.5) * TILE, y: (15.3 + 0.5) * TILE, scale: 1.3, fallbackScale: 0.92 },
     ];
     animals.forEach((animal, index) => {
       const art = this.textures.exists(animal.art.key) ? animal.art : null;
@@ -3967,6 +4121,8 @@ export class FarmScene extends Phaser.Scene {
     this.debrisSprites.clear();
     this.weedSprites = [];
     this.createDebris();
+    // 院区点缀同理：数据换了（切时空/重开）精灵也要跟着重铺
+    this.createYardScatter();
   }
 
   private createDebris(): void {
@@ -3996,10 +4152,23 @@ export class FarmScene extends Phaser.Scene {
    * 院子框外的自然点缀：草簇 / 小石 / 枯枝均匀铺满整片院子，
    * 而不是只长在中央农田矩形里（避免视觉上杂物全挤在框内）。
    *
-   * 纯视觉、无 hitbox、不可清除，不进 farmSystem 的杂物表、不参与点击；
-   * 固定种子保证每次开局长相一致。避让中央农田框、屋门垫与村口路牌。
+   * 2026-11-21 起**杂草与枯枝可拾取割取**（玩家反馈「看得见的枯木和草都该能捡」）：
+   * 点位进 farmSystem 的院区杂物表（yard: 前缀键、世界格坐标），点击按
+   * 「工具 + 身边一格」结算入包，清掉后按同一套再生周期长回原处，随存档持久化。
+   * 小石仍是纯视觉点缀（它是碎石子，不是可搬的石块）。
+   *
+   * 固定种子保证每次开局长相一致；本方法幂等 —— 切时空/重开时先销毁旧精灵
+   * 再按当前存档数据重铺（ensureYardDebris 不会把「清掉还没长回」的点位复活）。
+   * 避让中央农田框、屋门垫与村口路牌。
    */
   private createYardScatter(): void {
+    // 幂等重铺：先清掉上一遍的精灵与点位表
+    for (const list of this.yardScatterSprites.values()) {
+      for (const im of list) im.destroy();
+    }
+    this.yardScatterSprites.clear();
+    this.yardScatterSpots.clear();
+
     const weedKeys = makeWeedTextures(this);
     const rockKey = makeRockTexture(this);
     const branchKey = makeBranchTexture(this);
@@ -4047,6 +4216,9 @@ export class FarmScene extends Phaser.Scene {
       y >= treeBox.top &&
       y <= treeBox.bottom;
 
+    // 同一世界格只落一个可拾取点位（80px 单元抖动后可能挤进同一格）
+    const usedCells = new Set<string>();
+
     // 网格化均匀铺满：把地面切成 80px 单元，每单元按概率落 1 个。
     // 纯随机会成簇、大片空地仍空；网格保证框外整片院子都有石/草/枯枝，
     // 而不是视觉上「杂物全挤在中央农田矩形里」。单元内再随机抖动，不排成网。
@@ -4067,11 +4239,9 @@ export class FarmScene extends Phaser.Scene {
         if (roll < 0.46) {
           const idx = Math.floor(rnd() * weedKeys.length);
           const tex = resolveWeedTex(this, weedKeys, idx);
-          this.add
-            .image(x, y, tex.key, tex.frame)
-            .setScale(tex.base * (0.55 + rnd() * 0.28))
-            .setFlipX(rnd() < 0.5)
-            .setDepth(DEPTH_CROP + 1);
+          const scale = tex.base * (0.55 + rnd() * 0.28);
+          const flip = rnd() < 0.5;
+          this.registerYardScatter(x, y, 'weed', tex.key, tex.frame, scale, flip, usedCells);
         } else if (roll < 0.78) {
           const rockTex = resolveRockTex(this, rockKey, Math.floor(rnd() * 2));
           this.add
@@ -4080,13 +4250,121 @@ export class FarmScene extends Phaser.Scene {
             .setDepth(DEPTH_CROP + 1);
         } else {
           const branchTex = resolveBranchTex(this, branchKey, Math.floor(rnd() * 2));
-          this.add
-            .image(x, y, branchTex.key, branchTex.frame)
-            .setScale(branchTex.base * 0.52)
-            .setDepth(DEPTH_CROP + 1);
+          this.registerYardScatter(x, y, 'branch', branchTex.key, branchTex.frame, branchTex.base * 0.52, false, usedCells);
         }
       }
     }
+  }
+
+  /** 登记一处院区可拾取杂物：进数据表、记点位；当前长着才画精灵（清掉等再生的不画） */
+  private registerYardScatter(
+    x: number,
+    y: number,
+    kind: 'weed' | 'branch',
+    texKey: string,
+    frame: number | undefined,
+    scale: number,
+    flip: boolean,
+    usedCells: Set<string>,
+  ): void {
+    const col = Math.floor(x / TILE);
+    const row = Math.floor(y / TILE);
+    const key = `${col},${row}`;
+    if (usedCells.has(key)) return;
+    usedCells.add(key);
+    farm.ensureYardDebris(col, row, kind);
+    this.yardScatterSpots.set(key, { x, y, kind, texKey, frame, scale, flip });
+    if (farm.yardDebrisAt(col, row) === kind) this.drawYardScatterSprite(key);
+  }
+
+  /** 按点位表画一处院区杂物精灵（初铺与再生补画共用），挂点击拾取 */
+  private drawYardScatterSprite(key: string): void {
+    const spot = this.yardScatterSpots.get(key);
+    if (!spot) return;
+    const img = this.add
+      .image(spot.x, spot.y, spot.texKey, spot.frame)
+      .setScale(spot.scale)
+      .setFlipX(spot.flip)
+      .setDepth(DEPTH_CROP + 1);
+    // 命中区 = 贴图外扩 8px：点在草叶/枝梢边缘也算点中
+    img.setInteractive({
+      useHandCursor: true,
+      hitArea: new Phaser.Geom.Rectangle(-8, -8, img.width + 16, img.height + 16),
+      hitAreaCallback: Phaser.Geom.Rectangle.Contains,
+    });
+    img.on('pointerdown', () => this.deferAction(() => this.clearYardScatter(key)));
+    const list = this.yardScatterSprites.get(key) ?? [];
+    list.push(img);
+    this.yardScatterSprites.set(key, list);
+    if (spot.kind === 'weed') this.weedSprites.push(img);
+  }
+
+  /**
+   * 拾取/割取一处院区杂物：与农田 clearDebris 同一套纪律 ——
+   * 身边一格才够得着、工具要对（草用镰刀、枯枝用锄头）、先入包再清地。
+   */
+  private clearYardScatter(key: string): void {
+    const spot = this.yardScatterSpots.get(key);
+    if (!spot) return;
+    const [col, row] = key.split(',').map(Number);
+    if (Math.abs(col - this.tx) > 1 || Math.abs(row - this.ty) > 1) {
+      bus.emit('ui:message', { text: '太远了，走过去再操作', kind: 'warn' });
+      return;
+    }
+    const kind = farm.yardDebrisAt(col, row);
+    if (!kind) return;
+
+    const need: ToolId = kind === 'weed' ? 'sickle' : 'hoe';
+    if (this.tool !== need) {
+      const hint = kind === 'weed' ? '割杂草要用镰刀' : '枯枝要用锄头扒拉到一边';
+      bus.emit('ui:message', { text: `${hint}（工具条切换，或按数字键）`, kind: 'warn' });
+      return;
+    }
+
+    const material = DEBRIS_MATERIAL[kind];
+    const added = material ? inventory.add(material.itemId, material.qty) : null;
+    if (material && added && !added.ok) {
+      bus.emit('ui:message', { text: added.reason, kind: 'warn' });
+      return;
+    }
+    const removed = farm.clearYardDebris(col, row);
+    if (!removed) return;
+
+    // 转向目标再挥工具（与农田杂活一致）
+    const dc = col - this.tx;
+    const dr = row - this.ty;
+    if (dc !== 0 || dr !== 0) {
+      const dir: 'up' | 'down' | 'left' | 'right' =
+        Math.abs(dc) > Math.abs(dr) ? (dc > 0 ? 'right' : 'left') : dr > 0 ? 'down' : 'up';
+      this.actionFacing = dir;
+      this.face(dir);
+    } else {
+      this.actionFacing = this.facing;
+    }
+
+    const sprites = this.yardScatterSprites.get(key) ?? [];
+    for (const sprite of sprites) {
+      this.tweens.add({
+        targets: sprite,
+        y: sprite.y - 10,
+        alpha: 0,
+        scale: sprite.scale * 0.6,
+        duration: 180,
+        onComplete: () => sprite.destroy(),
+      });
+    }
+    this.yardScatterSprites.delete(key);
+    if (removed === 'weed') {
+      const gone = new Set(sprites);
+      this.weedSprites = this.weedSprites.filter((w) => !gone.has(w));
+    }
+
+    const matName = material ? (ITEM_BY_ID.get(material.itemId)?.name ?? material.itemId) : '';
+    this.floatTextAt(spot.x, spot.y - 12, `+${matName} ×${material!.qty}`, '#ffd54f');
+    this.showTool(need);
+    const what = removed === 'weed' ? '割掉了一丛杂草' : '拾起一根枯枝';
+    bus.emit('ui:message', { text: `${what}，得到${matName} —— 可到货郎那儿卖，或留着做东西`, kind: 'info' });
+    saveNow();
   }
 
   /**
@@ -4480,7 +4758,19 @@ export class FarmScene extends Phaser.Scene {
       }
 
       const cell = this.farmCellUnderPlayer() ?? this.farmCellFacing();
-      if (!cell) return;
+      if (!cell) {
+        // 站在农田框外（院区草地）：空格同样能拾取身边/面前的枯枝杂草，
+        // 与鼠标点击是同一条结算路径 —— 键盘玩家不该少一块功能
+        const dx = this.facing === 'left' ? -1 : this.facing === 'right' ? 1 : 0;
+        const dy = this.facing === 'up' ? -1 : this.facing === 'down' ? 1 : 0;
+        const candidates = [
+          { x: this.tx, y: this.ty },
+          { x: this.tx + dx, y: this.ty + dy },
+        ];
+        const hit = candidates.find((c) => farm.yardDebrisAt(c.x, c.y));
+        if (hit) this.deferAction(() => this.clearYardScatter(`${hit.x},${hit.y}`));
+        return;
+      }
       // 与鼠标点击走**同一条**路径：杂物优先于农活。
       // 两条路径必须一致 —— 否则键盘玩家割不掉草、搬不走石头，
       // 会以为「键盘少了一块功能」（F 键与右键当初的差异就是这么来的）。
@@ -4584,10 +4874,13 @@ export class FarmScene extends Phaser.Scene {
     // 工具升级（需求 13 水壶 + A8 锄头 / 镰刀）：对应工具升级后，一次覆盖周围 3×3。
     // 放在这里而不是作物系统里 —— 「一次覆盖多大范围」是操作层的事，
     // 地块本身仍然只认「被操作了一次」。
+    // 选中肥料时不走批量：施肥只作用于当前这一块，且不占用农具范围。
+    const fertilizing = hotbar.selectedFertilizerItemId !== null;
     const areaUpgraded =
-      (this.tool === 'can' && upgrades.watering) ||
-      (this.tool === 'hoe' && upgrades.hoe) ||
-      (this.tool === 'sickle' && upgrades.sickle);
+      !fertilizing &&
+      ((this.tool === 'can' && upgrades.watering) ||
+        (this.tool === 'hoe' && upgrades.hoe) ||
+        (this.tool === 'sickle' && upgrades.sickle));
     if (areaUpgraded) {
       let acted = 0;
       for (let dr = -1; dr <= 1; dr += 1) {
@@ -4615,6 +4908,7 @@ export class FarmScene extends Phaser.Scene {
     // 工具门槛在系统层判定：工具不对会拿到 ok=false 与一句「该用什么」的提示
     const result = farm.act(col, row, {
       seedItemId: hotbar.selectedSeedItemId,
+      fertilizerItemId: hotbar.selectedFertilizerItemId,
       tool: this.tool,
     });
 
@@ -4628,6 +4922,9 @@ export class FarmScene extends Phaser.Scene {
     }
     if (result.ok && result.action === 'water') {
       this.waterSplash(col, row);
+    }
+    if (result.ok && result.action === 'fertilize') {
+      this.floatText(col, row, '施肥', '#a5d6a7');
     }
 
     // 工具闪现：操作时角色旁亮出对应的农具 ——
@@ -6041,6 +6338,10 @@ export class FarmScene extends Phaser.Scene {
       const plot = farm.plotAt(col, row);
       const crop = plot.cropId ? CROP_BY_ID.get(plot.cropId) : undefined;
       const name = crop?.name ?? '作物';
+      // 选中肥料时点地是施肥，优先于浇水提示
+      if (hotbar.selectedFertilizerItemId) {
+        return plot.fertilized ? `${name} 已施过肥` : `给 ${name} 施肥`;
+      }
       if (plot.wateredDays.includes(time.currentDay)) return `${name} 今天已浇过`;
       return this.tool === 'can' ? `给 ${name} 浇水` : '需要水壶';
     }

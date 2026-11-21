@@ -6,6 +6,7 @@ import { GRID_ORIGIN_Y, REGION_ROWS, TILE, VIEW_HEIGHT, VIEW_WIDTH, WORLD_HEIGHT
 import { FACILITIES } from '../src/data/facilities';
 import {
   COOP_RECT,
+  COOP_GATE,
   DOCK_RECT,
   DOORS,
   DOOR_ROOM,
@@ -14,6 +15,7 @@ import {
   FARM_TILE_X,
   FARM_TILE_Y,
   MARKET_RECT,
+  MINE_RECT,
   NEIGHBOR_ROOM_RECTS,
   NPC_SPOTS,
   ORCHARD_RECT,
@@ -24,6 +26,7 @@ import {
   REGIONS,
   RIVERBANK_RECT,
   ROOM_RECT,
+  STAGE_RECT,
   VILLAGE_RECT,
   WATER_RECT,
   WOODS_RECT,
@@ -356,6 +359,8 @@ describe('一屏一区 —— 每个区域都要走得到屏幕的四条边', ()
       workshop: WORKSHOP_RECT,
       woods: WOODS_RECT,
       dock: DOCK_RECT,
+      mine: MINE_RECT,
+      stage: STAGE_RECT,
     };
     for (const f of FACILITIES) {
       const r = home[f.id];
@@ -363,6 +368,45 @@ describe('一屏一区 —— 每个区域都要走得到屏幕的四条边', ()
       expect(
         f.x >= r.x1 && f.x <= r.x2 && f.y >= r.y1 && f.y <= r.y2,
         `设施「${f.name}」的牌子 (${f.x},${f.y}) 不在自己的区块内`,
+      ).toBe(true);
+    }
+  });
+});
+
+describe('牲畜围栏：四面封合 + 小门出入（2026-11-21）', () => {
+  it('围栏周边一圈格子全部拦下，只有小门格放行', () => {
+    for (let x = COOP_RECT.x1; x <= COOP_RECT.x2; x += 1) {
+      for (let y = COOP_RECT.y1; y <= COOP_RECT.y2; y += 1) {
+        const onEdge =
+          x === COOP_RECT.x1 || x === COOP_RECT.x2 || y === COOP_RECT.y1 || y === COOP_RECT.y2;
+        if (!onEdge) continue;
+        const isGate = x === COOP_GATE.x && y === COOP_GATE.y;
+        expect(isWalkableTile(x, y), `栏线格 (${x},${y}) ${isGate ? '应放行' : '应拦下'}`).toBe(isGate);
+      }
+    }
+  });
+
+  it('小门在左沿，门外一格与门内一格都可走（人进得去也出得来）', () => {
+    expect(COOP_GATE.x).toBe(COOP_RECT.x1);
+    expect(isWalkableTile(COOP_GATE.x - 1, COOP_GATE.y), '门外（农田侧）应可走').toBe(true);
+    expect(isWalkableTile(COOP_GATE.x, COOP_GATE.y), '小门格应可走').toBe(true);
+    expect(isWalkableTile(COOP_GATE.x + 1, COOP_GATE.y), '门内第一格应可走').toBe(true);
+  });
+
+  it('栏内空地整片可走，鸡窝点位全部落在栏内（蛋下在圈里）', () => {
+    for (let x = COOP_RECT.x1 + 1; x <= COOP_RECT.x2 - 1; x += 1) {
+      for (let y = COOP_RECT.y1 + 1; y <= COOP_RECT.y2 - 1; y += 1) {
+        expect(isWalkableTile(x, y), `栏内 (${x},${y}) 应可走`).toBe(true);
+      }
+    }
+    const coop = FACILITIES.find((f) => f.id === 'coop');
+    expect(coop?.visual?.spots.length).toBe(5);
+    for (const s of coop!.visual!.spots) {
+      const col = Math.floor(s.x / TILE);
+      const row = Math.floor(s.y / TILE);
+      expect(
+        col > COOP_RECT.x1 && col < COOP_RECT.x2 && row > COOP_RECT.y1 && row < COOP_RECT.y2,
+        `鸡窝 (${col},${row}) 应严格落在栏内，不压栏线`,
       ).toBe(true);
     }
   });

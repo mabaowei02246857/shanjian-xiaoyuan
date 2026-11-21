@@ -124,43 +124,43 @@ describe('plotLifecycle —— 由可序列化状态推算地块状态', () => {
   });
 
   it('已锄地但没下种 → 已整地', () => {
-    const plot: PlotState = { tilled: true, cropId: null, plantedDay: null, wateredDays: [] };
+    const plot: PlotState = { tilled: true, cropId: null, plantedDay: null, wateredDays: [], fertilized: false };
     expect(plotLifecycle(plot, today)).toBe('tilled');
   });
 
   it('作物未成熟 → 生长中', () => {
-    const plot: PlotState = { tilled: true, cropId: 'C01', plantedDay: 6, wateredDays: [] };
+    const plot: PlotState = { tilled: true, cropId: 'C01', plantedDay: 6, wateredDays: [], fertilized: false };
     expect(plotLifecycle(plot, today)).toBe('growing');
   });
 
   it('作物成熟 → 可收获', () => {
     // C01 黄瓜需 6 个有效生长日；夏至（适播节气）第 6 天播种，第 6–11 天浇满
-    const plot: PlotState = { tilled: true, cropId: 'C01', plantedDay: 6, wateredDays: range(6, 11) };
+    const plot: PlotState = { tilled: true, cropId: 'C01', plantedDay: 6, wateredDays: range(6, 11), fertilized: false };
     expect(plotLifecycle(plot, 11)).toBe('harvestable');
   });
 
   it('连续断水 → 已枯萎', () => {
-    const plot: PlotState = { tilled: true, cropId: 'C01', plantedDay: 6, wateredDays: [6] };
+    const plot: PlotState = { tilled: true, cropId: 'C01', plantedDay: 6, wateredDays: [6], fertilized: false };
     expect(plotLifecycle(plot, 9)).toBe('wilted');
   });
 
   it('作物编号无法识别时按空地处理，不抛错', () => {
-    const plot: PlotState = { tilled: true, cropId: 'C99', plantedDay: 6, wateredDays: [] };
+    const plot: PlotState = { tilled: true, cropId: 'C99', plantedDay: 6, wateredDays: [], fertilized: false };
     expect(plotLifecycle(plot, 6)).toBe('tilled');
   });
 
   it('只有作物编号却没有播种日时按空地处理', () => {
-    const plot: PlotState = { tilled: true, cropId: 'C01', plantedDay: null, wateredDays: [] };
+    const plot: PlotState = { tilled: true, cropId: 'C01', plantedDay: null, wateredDays: [], fertilized: false };
     expect(plotLifecycle(plot, 6)).toBe('tilled');
   });
 
   it('五种状态都能被推算出来（不存在无法到达的状态）', () => {
     const cases: PlotState[] = [
       createEmptyPlot(),
-      { tilled: true, cropId: null, plantedDay: null, wateredDays: [] },
-      { tilled: true, cropId: 'C01', plantedDay: 6, wateredDays: [] },
-      { tilled: true, cropId: 'C01', plantedDay: 6, wateredDays: range(6, 11) },
-      { tilled: true, cropId: 'C01', plantedDay: 6, wateredDays: [6] },
+      { tilled: true, cropId: null, plantedDay: null, wateredDays: [], fertilized: false },
+      { tilled: true, cropId: 'C01', plantedDay: 6, wateredDays: [], fertilized: false },
+      { tilled: true, cropId: 'C01', plantedDay: 6, wateredDays: range(6, 11), fertilized: false },
+      { tilled: true, cropId: 'C01', plantedDay: 6, wateredDays: [6], fertilized: false },
     ];
     const days = [6, 6, 6, 11, 9];
     const observed = cases.map((p, i) => plotLifecycle(p, days[i]));

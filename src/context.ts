@@ -4,6 +4,7 @@ import { EconomySystem } from './systems/economySystem';
 import { FacilitySystem } from './systems/facilitySystem';
 import { FarmSystem, FARM_COLS, FARM_ROWS } from './systems/farmSystem';
 import { DOOR_PORTALS } from './data/portals';
+import { NPCS } from './data/npcs';
 import { HotbarSystem } from './systems/hotbarSystem';
 import { InventorySystem } from './systems/inventorySystem';
 import { RelationSystem } from './systems/relationSystem';
@@ -22,6 +23,9 @@ import {
   advanceOneDay as sessionAdvanceOneDay,
   buyBait as sessionBuyBait,
   buybackFromNpc as sessionBuyback,
+  buybackQty as sessionBuybackQty,
+  buyFertilizer as sessionBuyFertilizer,
+  buyMaterialPack as sessionBuyMaterialPack,
   createNewSlot as sessionCreateNewSlot,
   deleteSlotById as sessionDeleteSlot,
   enterSlot as sessionEnterSlot,
@@ -100,7 +104,7 @@ const craft = new CraftSystem({ bus, inventory, upgrades });
  * 设施系统（2026-10-01）：东侧六处新地块的结算。
  * 与其他系统一样在装配层创建，场景层只从这里取用。
  */
-const facility = new FacilitySystem(bus, time, inventory, upgrades);
+const facility = new FacilitySystem(bus, time, inventory, upgrades, economy);
 
 /** 图鉴与成就（A7）：只订阅背包/金钱事件，收集集合与累计收入随存档往返 */
 const collection = new CollectionSystem(bus);
@@ -129,6 +133,15 @@ const fishJournal = new FishJournalSystem(bus);
 const festivalState = new FestivalStateSystem(bus);
 
 const world: GameWorld = { bus, time, inventory, economy, relation, hotbar, farm, save, analytics, facility, collection, delivery, quest, weather, skill, story, npcSchedule, npcMemory, fishJournal, festivalState };
+
+// 戏台看戏（2026-11-21）：facilitySystem 只负责扣钱与限次（entertain 分支），
+// 「看戏拉近邻里关系」这层增益放在装配层 —— 与送礼/委托交差同一套路：
+// 系统层广播 facility:used，这里按 kind 分流给关系系统并立即存档。
+bus.on('facility:used', (p) => {
+  if (p.kind !== 'stage') return;
+  for (const npc of NPCS) relation.gain(npc.id, 3);
+  sessionSaveNow(world);
+});
 
 export { analytics, audio, bus, collection, craft, delivery, economy, facility, farm, flags, hotbar, inventory, quest, relation, save, store, time, upgrades, weather, skill, world, story, npcSchedule, npcMemory, fishJournal, festivalState };
 
@@ -165,11 +178,20 @@ export const renameSlotById = (slotId: string, name: string): boolean => session
 /** 邻居服务：卖给阿云（高价收购当天紧俏作物） */
 export const buybackFromNpc = () => sessionBuyback(world, world.time.currentDay);
 
+/** 摊位高价收购：按指定份数卖给阿云（紧俏作物、1.5 倍溢价、单次限量） */
+export const buybackQty = (qty: number) => sessionBuybackQty(world, world.time.currentDay, qty);
+
 /** 邻居服务：请陈伯修水车（终局条件之三） */
 export const repairWaterwheel = () => sessionRepairWaterwheel(world);
 
 /** 邻居服务：向小满买鱼饵 */
 export const buyBait = (qty = 1) => sessionBuyBait(world, qty);
+
+/** 摊位服务：买肥料（提质消耗品） */
+export const buyFertilizer = (qty = 1) => sessionBuyFertilizer(world, qty);
+
+/** 摊位服务：买木料 / 石料补给包 */
+export const buyMaterialPack = (kind: 'wood' | 'stone') => sessionBuyMaterialPack(world, kind);
 
 /** 邻居服务：向某位 NPC 送一份收成（A4） */
 export const giftToNpc = (npcId: string, itemId: string): GiftResult => sessionGift(world, npcId, itemId);

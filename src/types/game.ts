@@ -57,11 +57,13 @@ export interface PlotState {
   plantedDay: number | null;
   /** 已浇水的游戏日列表。按茬次重置 —— 约束二 */
   wateredDays: number[];
+  /** 这一茬是否已施过肥料；收获/清茬后重置。施肥使收成品质提一档 */
+  fertilized: boolean;
 }
 
 /** 构造一块空地 */
 export function createEmptyPlot(): PlotState {
-  return { tilled: false, cropId: null, plantedDay: null, wateredDays: [] };
+  return { tilled: false, cropId: null, plantedDay: null, wateredDays: [], fertilized: false };
 }
 
 /**

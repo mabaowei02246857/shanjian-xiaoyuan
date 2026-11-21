@@ -269,3 +269,35 @@ describe('gradeCrop —— 收获品质纯函数（A1）', () => {
     expect(watered).toEqual(snapshot);
   });
 });
+
+describe('gradeCrop —— 施肥提质一档（肥料消耗品）', () => {
+  const cucumber = crop('C01');
+  const start = seasonStartDay('xiazhi');
+  const end = start + cucumber.growDays - 1;
+
+  it('普通品质施肥 → 优质', () => {
+    // 4/6 ≈ 0.67 < 0.7 → 不施肥为 normal
+    const watered = range(start, start + 3);
+    expect(gradeCrop(cucumber, start, watered, end)).toBe('normal');
+    expect(gradeCrop(cucumber, start, watered, end, true)).toBe('silver');
+  });
+
+  it('优质品质施肥 → 极品', () => {
+    // 5/6 ≈ 0.83 ≥ 0.7 → 不施肥为 silver
+    const watered = range(start, start + 4);
+    expect(gradeCrop(cucumber, start, watered, end)).toBe('silver');
+    expect(gradeCrop(cucumber, start, watered, end, true)).toBe('gold');
+  });
+
+  it('极品品质施肥封顶，不继续拔高', () => {
+    const watered = range(start, end);
+    expect(gradeCrop(cucumber, start, watered, end)).toBe('gold');
+    expect(gradeCrop(cucumber, start, watered, end, true)).toBe('gold');
+  });
+
+  it('非适播浇满本为优质，施肥提到极品', () => {
+    const wrongStart = 1; // 芒种，非适播
+    expect(gradeCrop(cucumber, wrongStart, range(wrongStart, wrongStart + 5), wrongStart + 5)).toBe('silver');
+    expect(gradeCrop(cucumber, wrongStart, range(wrongStart, wrongStart + 5), wrongStart + 5, true)).toBe('gold');
+  });
+});

@@ -2,10 +2,12 @@ import Phaser from 'phaser';
 
 import { bus } from '../bus';
 import { BUTTON_MIN_HEIGHT, FONT_FAMILY, VIEW_HEIGHT, VIEW_WIDTH } from '../config';
-import { economy, inventory, time } from '../context';
+import { buyBait, buyFertilizer, buyMaterialPack, buybackQty, economy, inventory, time } from '../context';
 import { CROPS, CROP_BY_ID } from '../data/crops';
-import { ITEM_BY_ID, seedId, type ItemConfig } from '../data/items';
+import { BAIT_ID, FERTILIZER_ID, ITEM_BY_ID, seedId, type ItemConfig } from '../data/items';
 import { requireNpc } from '../data/npcs';
+import { BUYBACK_LIMIT, BUYBACK_MULTIPLIER, buybackItemId, MATERIAL_PACKS } from '../data/services';
+import type { MaterialPackKind } from '../data/services';
 import { addText, applyModalScale } from './renderScale';
 import { PRODUCE_ART, SEED_ART } from './art/cropArt';
 import { UI } from './ui/theme';
@@ -84,7 +86,7 @@ export class ShopScene extends Phaser.Scene {
       fontSize: '19px',
       color: UI.font.text,
     });
-    addText(this, PANEL.x + 24, PANEL.y + 44, '只卖当季种得活的种子，也只收当季的菜', {
+    addText(this, PANEL.x + 24, PANEL.y + 44, '种子、鱼饵、肥料在这儿买；收成、物资与当日紧俏菜在这儿卖', {
       fontFamily: FONT_FAMILY,
       fontSize: '12px',
       color: UI.font.dim,
@@ -191,24 +193,82 @@ export class ShopScene extends Phaser.Scene {
     // 想换钱就拿到这儿卖 —— 与收成走同一条「卖 1 / 全卖」路径
     const sellable = [...inventory.produces(), ...inventory.materials()];
 
-    this.renderBuyColumn(buyable.map((c) => seedId(c.id)));
-    this.renderSellColumn(sellable.map((s) => s.itemId));
+    // 买列：消耗品（鱼饵、肥料）+ 材料补给包（木料、石料），其后才是当季种子
+    this.renderBaitRow();
+    this.renderFertilizerRow();
+    this.renderMaterialPackRow('wood');
+    this.renderMaterialPackRow('stone');
+    this.renderBuySeeds(buyable.map((c) => seedId(c.id)), 4);
+    // 卖列第一行是阿云当日紧俏作物的溢价收购，其后是牌价收成 / 物资
+    this.renderBuybackRow();
+    this.renderSellColumn(sellable.map((s) => s.itemId), 1);
 
     this.hintText.setText(`第 ${time.currentDay} 日 · ${season.name} · 现有 ${economy.money} 文`);
   }
 
-  private renderBuyColumn(itemIds: readonly string[]): void {
-    if (itemIds.length === 0) {
-      this.addRowText(LEFT_X, 0, `${time.currentSeason.name}没有能下种的菜`, UI.font.dim);
+  /** 买列第一行：鱼饵（钓鱼消耗品），走小满同款买饵编排，不占用种子货架 */
+  private renderBaitRow(): void {
+    const item = ITEM_BY_ID.get(BAIT_ID);
+    if (!item) return;
+
+    const rowY = ROW_TOP;
+    this.addRowBackground(LEFT_X, rowY);
+    const hasIcon = this.addRowIcon(LEFT_X + 8, rowY, item);
+    const textX = LEFT_X + (hasIcon ? ROW_TEXT_X : ROW_TEXT_PLAIN);
+    this.addRowText(textX, rowY, item.name, UI.font.text);
+    this.addRowPrice(LEFT_X + COL_W - 200, rowY, `${item.price} 文`);
+    this.addRowSubText(textX, rowY, '钓鱼消耗品', UI.font.greenInk);
+
+    this.addRowButton(LEFT_X + COL_W - 128, rowY, '买 1', COLOR_BTN_BUY, () => this.buyBaitOne());
+  }
+
+  /** 买列第二行：肥料（提质消耗品），走买肥料编排 */
+  private renderFertilizerRow(): void {
+    const item = ITEM_BY_ID.get(FERTILIZER_ID);
+    if (!item) return;
+
+    const rowY = ROW_TOP + ROW_H;
+    this.addRowBackground(LEFT_X, rowY);
+    const hasIcon = this.addRowIcon(LEFT_X + 8, rowY, item);
+    const textX = LEFT_X + (hasIcon ? ROW_TEXT_X : ROW_TEXT_PLAIN);
+    this.addRowText(textX, rowY, item.name, UI.font.text);
+    this.addRowPrice(LEFT_X + COL_W - 200, rowY, `${item.price} 文`);
+    this.addRowSubText(textX, rowY, '提升收成品质', UI.font.greenInk);
+
+    this.addRowButton(LEFT_X + COL_W - 128, rowY, '买 1', COLOR_BTN_BUY, () => this.buyFertilizerOne());
+  }
+
+  /** 买列第三 / 四行：木料、石料补给包，走买材料包编排（后期盈余的省力出口） */
+  private renderMaterialPackRow(kind: MaterialPackKind): void {
+    const pack = MATERIAL_PACKS[kind];
+    const item = ITEM_BY_ID.get(pack.itemId);
+    if (!item) return;
+
+    const rowIndex = kind === 'wood' ? 2 : 3;
+    const rowY = ROW_TOP + rowIndex * ROW_H;
+    this.addRowBackground(LEFT_X, rowY);
+    const hasIcon = this.addRowIcon(LEFT_X + 8, rowY, item);
+    const textX = LEFT_X + (hasIcon ? ROW_TEXT_X : ROW_TEXT_PLAIN);
+    this.addRowText(textX, rowY, `${item.name}包`, UI.font.text);
+    this.addRowPrice(LEFT_X + COL_W - 200, rowY, `${pack.price} 文`);
+    this.addRowSubText(textX, rowY, `含 ${pack.qty} 份${item.name}（省力补给）`, UI.font.greenInk);
+
+    this.addRowButton(LEFT_X + COL_W - 128, rowY, '买 1', COLOR_BTN_BUY, () => this.buyMaterialPackOne(kind));
+  }
+
+  private renderBuySeeds(itemIds: readonly string[], rowOffset: number): void {
+    const rows = itemIds.slice(0, MAX_ROWS - rowOffset);
+    if (rows.length === 0) {
+      if (rowOffset === 0) this.addRowText(LEFT_X, 0, `${time.currentSeason.name}没有能下种的菜`, UI.font.dim);
       return;
     }
 
-    itemIds.slice(0, MAX_ROWS).forEach((itemId, i) => {
+    rows.forEach((itemId, i) => {
       const item = ITEM_BY_ID.get(itemId);
       const crop = item ? CROP_BY_ID.get(item.cropId) : undefined;
       if (!item || !crop) return;
 
-      const rowY = ROW_TOP + i * ROW_H;
+      const rowY = ROW_TOP + (rowOffset + i) * ROW_H;
       this.addRowBackground(LEFT_X, rowY);
       const hasIcon = this.addRowIcon(LEFT_X + 8, rowY, item);
       const textX = LEFT_X + (hasIcon ? ROW_TEXT_X : ROW_TEXT_PLAIN);
@@ -223,18 +283,39 @@ export class ShopScene extends Phaser.Scene {
     });
   }
 
-  private renderSellColumn(itemIds: readonly string[]): void {
-    if (itemIds.length === 0) {
-      this.addRowText(RIGHT_X, 0, '背包里还没有收成', UI.font.dim);
+  /** 卖列第一行：阿云当日紧俏作物的溢价收购（1.5 倍、单次限量），与对话入口同一份结算 */
+  private renderBuybackRow(): void {
+    const itemId = buybackItemId(time.currentDay);
+    const item = ITEM_BY_ID.get(itemId);
+    if (!item) return;
+
+    const have = inventory.countOf(itemId);
+    const unit = Math.round(item.price * BUYBACK_MULTIPLIER);
+    const rowY = ROW_TOP;
+    this.addRowBackground(RIGHT_X, rowY);
+    const hasIcon = this.addRowIcon(RIGHT_X + 8, rowY, item);
+    const textX = RIGHT_X + (hasIcon ? ROW_TEXT_X : ROW_TEXT_PLAIN);
+    this.addRowText(textX, rowY, `紧俏 · ${item.name}`, UI.font.goldInk);
+    this.addRowPrice(RIGHT_X + COL_W - 200, rowY, `${unit} 文/份`);
+    this.addRowSubText(textX, rowY, `有 ${have} 份 · 限收 ${BUYBACK_LIMIT}`, UI.font.goldInk);
+
+    this.addRowButton(RIGHT_X + COL_W - 128, rowY, '卖 1', COLOR_BTN_SELL, () => this.sellBuyback(1));
+    this.addRowButton(RIGHT_X + COL_W - 66, rowY, `卖${BUYBACK_LIMIT}`, COLOR_BTN_SELL, () => this.sellBuyback(BUYBACK_LIMIT));
+  }
+
+  private renderSellColumn(itemIds: readonly string[], rowOffset: number): void {
+    const rows = itemIds.slice(0, MAX_ROWS - rowOffset);
+    if (rows.length === 0) {
+      if (rowOffset === 0) this.addRowText(RIGHT_X, 0, '背包里还没有收成', UI.font.dim);
       return;
     }
 
-    itemIds.slice(0, MAX_ROWS).forEach((itemId, i) => {
+    rows.forEach((itemId, i) => {
       const item = ITEM_BY_ID.get(itemId);
       if (!item) return;
 
       const have = inventory.countOf(itemId);
-      const rowY = ROW_TOP + i * ROW_H;
+      const rowY = ROW_TOP + (rowOffset + i) * ROW_H;
       this.addRowBackground(RIGHT_X, rowY);
       const hasIcon = this.addRowIcon(RIGHT_X + 8, rowY, item);
       const textX = RIGHT_X + (hasIcon ? ROW_TEXT_X : ROW_TEXT_PLAIN);
@@ -342,6 +423,62 @@ export class ShopScene extends Phaser.Scene {
     }
     bus.emit('ui:message', {
       text: `卖了 ${result.item.name} ×${result.qty}，得 ${result.total} 文`,
+      kind: 'success',
+    });
+  }
+
+  /** 买一包鱼饵：复用小满同款买饵编排（校验钱、入包、扣款、存档在编排内完成） */
+  private buyBaitOne(): void {
+    const r = buyBait(1);
+    const item = ITEM_BY_ID.get(BAIT_ID);
+    if (!r.ok) {
+      bus.emit('ui:message', { text: r.reason ?? '没能买到鱼饵', kind: 'warn' });
+      return;
+    }
+    bus.emit('ui:message', {
+      text: `买了 ${item?.name ?? '鱼饵'} ×1，花了 ${item?.price ?? 5} 文`,
+      kind: 'info',
+    });
+  }
+
+  /** 买一包肥料：走买肥料编排（校验钱、入包、扣款、存档在编排内完成） */
+  private buyFertilizerOne(): void {
+    const r = buyFertilizer(1);
+    const item = ITEM_BY_ID.get(FERTILIZER_ID);
+    if (!r.ok) {
+      bus.emit('ui:message', { text: r.reason ?? '没能买到肥料', kind: 'warn' });
+      return;
+    }
+    bus.emit('ui:message', {
+      text: `买了 ${item?.name ?? '肥料'} ×1，花了 ${item?.price ?? 10} 文`,
+      kind: 'info',
+    });
+  }
+
+  /** 买一份材料补给包：走买材料包编排（校验钱、入包、扣款、存档在编排内完成） */
+  private buyMaterialPackOne(kind: MaterialPackKind): void {
+    const pack = MATERIAL_PACKS[kind];
+    const item = ITEM_BY_ID.get(pack.itemId);
+    const r = buyMaterialPack(kind);
+    if (!r.ok) {
+      bus.emit('ui:message', { text: r.reason ?? '没能买到材料包', kind: 'warn' });
+      return;
+    }
+    bus.emit('ui:message', {
+      text: `买了 ${item?.name ?? '材料'} ×${pack.qty}，花了 ${pack.price} 文`,
+      kind: 'info',
+    });
+  }
+
+  /** 卖给阿云当日紧俏作物（溢价、限量）：结算走 session 编排，这里只转反馈 */
+  private sellBuyback(qty: number): void {
+    const r = buybackQty(qty);
+    if (!r.ok) {
+      bus.emit('ui:message', { text: r.reason ?? '没能收购', kind: 'warn' });
+      return;
+    }
+    bus.emit('ui:message', {
+      text: `按 ${BUYBACK_MULTIPLIER} 倍价卖了 ${r.count} 份${r.cropName}，得 ${r.total} 文`,
       kind: 'success',
     });
   }

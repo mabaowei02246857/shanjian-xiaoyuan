@@ -96,8 +96,10 @@ export interface GameEventMap {
 
   /** 背包变化。载荷为全量快照而非增量，界面无需维护镜像状态 */
   'inventory:changed': { slots: InventorySlotPayload[] };
-  /** 工具栏选中的种子改变 */
-  'selection:changed': { seedItemId: string | null };
+  /** 工具栏选中的种子 / 肥料改变 */
+  'selection:changed': { seedItemId: string | null; fertilizerItemId: string | null };
+  /** 一块生长中的作物被施肥（提质） */
+  'crop:fertilized': { x: number; y: number; cropId: string; day: number };
   /**
    * 选中的农具改变（工具栏点击 / 数字键 / 测试探针共用这一个事件）。
    * UIScene 负责发出并据此刷新高亮，FarmScene 订阅以知道「手里的活该不该干」。
@@ -182,8 +184,8 @@ export interface GameEventMap {
   /** 界面提示：操作反馈与场景化引导共用（对应交互设计决策 D1） */
   'ui:message': { text: string; kind: 'info' | 'success' | 'warn'; ttlMs?: number };
 
-  /** 清除杂物（杂草/石块/枯枝）成功 */
-  'debris:cleared': { x: number; y: number; kind: 'weed' | 'rock' | 'branch' };
+  /** 清除杂物（杂草/石块/枯枝）成功。yard=true 时坐标是世界格（院区点缀），否则是农田局部格 */
+  'debris:cleared': { x: number; y: number; kind: 'weed' | 'rock' | 'branch'; yard?: boolean };
 
   /**
    * 清掉的杂物**过了一段日子又长回来了**（2026-10-08）。
@@ -192,7 +194,7 @@ export interface GameEventMap {
    * 这个是「世界自己发生的事」。埋点要分开看 —— 前者衡量玩家的劳作量，
    * 后者衡量荒地回潮的速度，混在一起会得出「玩家一天拔了 40 丛草」这种假结论。
    */
-  'debris:regrown': { x: number; y: number; kind: 'weed' | 'rock' | 'branch'; day: number };
+  'debris:regrown': { x: number; y: number; kind: 'weed' | 'rock' | 'branch'; day: number; yard?: boolean };
 
   /**
    * 使用了一处设施（东侧新地块：果园 / 鸡舍 / 晒场 / 林间 / 集市 / 渡口）。

@@ -7,8 +7,8 @@
  *     并把「单个节气稳定耕种 8 格的收益不足以跨过 500 文门槛」作为调参依据。
  */
 
-/** 物品类别：种子（买入）、收成（卖出）、鱼饵（钓鱼消耗品）、物资（制造原料） */
-export type ItemKind = 'seed' | 'produce' | 'bait' | 'material';
+/** 物品类别：种子（买入）、收成（卖出）、鱼饵（钓鱼消耗品）、物资（制造原料）、肥料（提质消耗品） */
+export type ItemKind = 'seed' | 'produce' | 'bait' | 'material' | 'fertilizer';
 
 export interface ItemConfig {
   /** 物品编号，形如 seed:C01 / produce:C01 / bait:bait */
@@ -83,6 +83,9 @@ export function qualityOf(itemId: string): Quality {
 /** 鱼饵物品编号（钓鱼的消耗品，向小满购买） */
 export const BAIT_ID = 'bait:bait';
 
+/** 肥料物品编号（提质消耗品，施在生长中的作物上，收成提一档） */
+export const FERTILIZER_ID = 'fertilizer:fertilizer';
+
 /** 鱼的物品编号（钓鱼的产出，可卖给货郎） */
 export const FISH_ID = 'produce:fish';
 
@@ -150,6 +153,9 @@ export const AGED_IDS = {
 /** 渡口撒网才网得到的大鱼（2026-11-20）：深水才有，河边抛竿钓不上来 */
 export const BIG_FISH_ID = 'produce:bigfish';
 
+/** 铜矿石（2026-11-21 矿洞）：矿洞敲矿石点所得，比石料值钱，是「下矿」这条收入线的物证 */
+export const ORE_ID = 'material:ore';
+
 
 function seed(cropId: string, name: string, price: number): ItemConfig {
   return { id: seedId(cropId), kind: 'seed', cropId, name: `${name}种子`, price };
@@ -199,6 +205,8 @@ const ITEM_LIST: readonly ItemConfig[] = [
 const MISC_ITEMS: readonly ItemConfig[] = [
   // 鱼饵：钓鱼的消耗品，向小满买（5 文）。不可卖出（收成才卖）
   { id: BAIT_ID, kind: 'bait', cropId: 'bait', name: '鱼饵', price: 5 },
+  // 肥料：提质消耗品。选中后点在生长中的作物上，这一茬收成品质提一档（普通→优质→极品，极品封顶）
+  { id: FERTILIZER_ID, kind: 'fertilizer', cropId: 'fertilizer', name: '肥料', price: 10, desc: '施在生长中的作物上，收成品质提一档' },
   // 鲜鱼：钓鱼的产出，货郎按牌价收 —— 种田之外的第二条收入线
   { id: FISH_ID, kind: 'produce', cropId: 'fish', name: '鲜鱼', price: 12 },
 
@@ -207,14 +215,15 @@ const MISC_ITEMS: readonly ItemConfig[] = [
   // 东侧新地块的产出（2026-10-01）。定价依据：**不种地也能过活，但不如种地**
   // ——山果/蘑菇/鸡蛋的单价与中低档作物相当，却不需要田、不需要浇水，
   // 是「今天不想种地」时的替代选择，而不是收益最优解。
-  // 酱菜是加工品：一份收成（16–40 文）→ 一份酱菜（45 文），赚的是差价与耐心。
+  // 酱菜是加工品：一份收成（16–40 文）入缸，起缸按陈化天数给档；不足 3 天不可取出。
   { id: WILD_IDS.berry, kind: 'produce', cropId: 'wild', name: '山果', price: 10 },
   { id: WILD_IDS.mushroom, kind: 'produce', cropId: 'wild', name: '蘑菇', price: 12 },
   { id: WILD_IDS.egg, kind: 'produce', cropId: 'wild', name: '鸡蛋', price: 14 },
-  { id: WILD_IDS.preserve, kind: 'produce', cropId: 'wild', name: '酱菜', price: 45 },
-  // 酱缸的两档陈化（2026-11-20）：时间就是这份差价
-  { id: AGED_IDS.preserveAged, kind: 'produce', cropId: 'wild', name: '陈酱', price: 65, desc: '酱缸里放满 3 天的酱，比新酱醇' },
-  { id: AGED_IDS.preserveOld, kind: 'produce', cropId: 'wild', name: '老酱', price: 90, desc: '酱缸里放满 6 天的酱，一缸的终点' },
+  { id: WILD_IDS.preserve, kind: 'produce', cropId: 'wild', name: '酱菜', price: 18 },
+  // 酱缸的两档陈化（2026-11-20）：时间就是这份差价。定价对标其他加工品
+  // （豆腐 26 / 干辣椒 34 / 果酱 20 / 鱼干 22），不再按原料翻倍溢价。
+  { id: AGED_IDS.preserveAged, kind: 'produce', cropId: 'wild', name: '陈酱', price: 30, desc: '酱缸里放满 3 天的酱，比新酱醇' },
+  { id: AGED_IDS.preserveOld, kind: 'produce', cropId: 'wild', name: '老酱', price: 42, desc: '酱缸里放满 6 天的酱，一缸的终点' },
   // 渡口撒网：深水大鱼，价高于河边抛竿的小鱼（多花一份鱼饵与一份等待）
   { id: BIG_FISH_ID, kind: 'produce', cropId: 'fish', name: '河鲤', price: 30, desc: '渡口撒网才有的深水鱼' },
   { id: PROCESSED_IDS.tofu, kind: 'produce', cropId: 'wild', name: '豆腐', price: 26 },
@@ -225,6 +234,7 @@ const MISC_ITEMS: readonly ItemConfig[] = [
   { id: MATERIAL_IDS.fiber, kind: 'material', cropId: 'material', name: '纤维', price: 3, desc: '清杂草得来的。按 C 制造：2 份搓 3 个鱼饵' },
   { id: MATERIAL_IDS.stone, kind: 'material', cropId: 'material', name: '石料', price: 4, desc: '搬石头得来的。按 C 制造：做木箱、大号水壶都要它' },
   { id: MATERIAL_IDS.wood, kind: 'material', cropId: 'material', name: '木料', price: 5, desc: '捡枯枝得来的 —— 修水车要 20 份（终局条件），也能做木箱、大号水壶' },
+  { id: ORE_ID, kind: 'material', cropId: 'material', name: '铜矿石', price: 16, desc: '村西矿洞敲矿石得来的，比石料值钱' },
 ];
 
 /**

@@ -103,9 +103,11 @@ export function tensionConfigFor(rarity: 'common' | 'uncommon' | 'rare', assist 
   const durationMs = rarity === 'common' ? 3500 : rarity === 'uncommon' ? 5000 : 7000;
   const base: TensionConfig = {
     durationMs,
-    baseZone: 0.42,
-    minZone: 0.18,
-    periodMs: 2600,
+    // 2026-11-20 手感放宽：绿区起始/收窄后的宽度都略放大、来回摆动放慢，
+    // 收线容错更高（原 baseZone 0.42 / minZone 0.18 / periodMs 2600）。
+    baseZone: 0.48,
+    minZone: 0.24,
+    periodMs: 3200,
   };
   if (!assist) return base;
   // 辅助模式只放宽，不改变奖励（方案 7.3）
@@ -138,8 +140,9 @@ export function tensionZoneWidth(elapsedMs: number, cfg: TensionConfig): number 
 /**
  * 推进一步张力小游戏。
  *
- * - 指针在绿区内：进度按 1.4 倍速增长（只要稳住就能在时长内收上来）
- * - 指针在绿区外：进度倒退（1.6 倍速），给「松手」明确代价
+ * - 指针在绿区内：进度按 1 倍速增长（只要稳住就能在时长内收上来）
+ * - 指针在绿区外：进度倒退（1.25 倍速），给「松手」明确代价；2026-11-20 由
+ *   1.6 倍速放缓到 1.25，区外脱钩的惩罚更宽容
  * - progress 满 1 = 成功；归零或到时未满 = 失败
  */
 export function tensionStep(
@@ -155,7 +158,7 @@ export function tensionStep(
   const width = tensionZoneWidth(elapsed, cfg);
   const inZone = Math.abs(clamp01(pointer) - center) <= width / 2;
 
-  let progress = state.progress + (inZone ? dt / cfg.durationMs : -dt / (cfg.durationMs * 1.6));
+  let progress = state.progress + (inZone ? dt / cfg.durationMs : -dt / (cfg.durationMs * 1.25));
   progress = clamp01(progress);
 
   if (progress >= 1) return { progress: 1, elapsedMs: elapsed, status: 'success' };

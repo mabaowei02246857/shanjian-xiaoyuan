@@ -4,6 +4,7 @@ import { AGED_IDS, BIG_FISH_ID, FISH_ID, ITEM_BY_ID, MATERIAL_IDS, PROCESSED_IDS
 import { daysUntilRegrown, hasRegrown } from '../data/regrow';
 import { TOOLS_BY_ID, toolHotkey, type ToolId } from '../data/tools';
 import type { ToolUpgrades } from './craftSystem';
+import type { EconomySystem } from './economySystem';
 import type { InventorySystem } from './inventorySystem';
 import type { TimeSystem } from './timeSystem';
 
@@ -125,6 +126,8 @@ export class FacilitySystem {
     private readonly inventory: InventorySystem,
     /** 工具升级状态由编排层持有（要随存档往返），这里只读引用；不传 = 全部未升级 */
     private readonly upgrades?: ToolUpgrades,
+    /** 经济系统（2026-11-21 戏台看戏要花钱）；不传 = entertain 分支不可用（旧测试如此） */
+    private readonly economy?: EconomySystem,
   ) {
     this.usedDay = time.currentDay;
 
@@ -284,6 +287,12 @@ export class FacilitySystem {
       return this.brewAt(f, spotIndex);
     }
 
+    // 娱乐消费（2026-11-21 戏台）：花钱看戏，不产出物品；关系增益由 session 监听
+    // facility:used(kind=stage) 结算。钱不够 / 今天看过 → 只提示不扣钱。
+    if (f.action === 'entertain') {
+      return this.entertain(f);
+    }
+
     /**
      * 「场上还有没有东西可动」要排在「今天还有没有额度」**之前**（2026-10-08）。
      *
@@ -326,6 +335,26 @@ export class FacilitySystem {
       default:
         return { ok: false, reason: 'unknown-action', message: `${f.name}暂时没有可做的事` };
     }
+  }
+
+  /**
+   * 看戏（2026-11-21）：花 costCoins 文，每日限 dailyUses 次。
+   * 校验前置（次数 / 钱）后才扣钱并 commit；commit 广播 facility:used(kind=stage)，
+   * session 据此给三位邻里各 +3 关系 —— 消费与增益分两层，各自可单测。
+   */
+  private entertain(f: Facility): FacilityUseResult {
+    if (this.remaining(f) <= 0) {
+      return { ok: false, reason: 'daily-limit', message: `${f.name}今天已经${f.verb}过了，明天再来` };
+    }
+    const cost = f.costCoins ?? 0;
+    if (!this.economy) {
+      return { ok: false, reason: 'no-economy', message: `${f.name}暂时开不了戏` };
+    }
+    if (!this.economy.spend(cost)) {
+      return { ok: false, reason: 'no-money', message: `${f.name}要 ${cost} 文 —— 钱不够，先去卖些收成` };
+    }
+    this.commit(f);
+    return { ok: true, message: `花 ${cost} 文看了一场戏 —— 邻里们看得开心，彼此更熟络了` };
   }
 
   /** 这处设施里等得最久的那个点位还要几天（用于「大约 N 天后长起来」） */
@@ -426,7 +455,7 @@ export class FacilitySystem {
    *
    * 现在的规则只有两条，但都要求玩家**等**：
    *   - 空缸 → 放背包里售价最高的那份收成（好料配好酱）
-   *   - 有缸 → 起酱：入缸 3 天是陈酱、6 天是老酱，放着不起也能起新酱
+   *   - 有缸 → 起酱：满 3 天是陈酱、满 6 天是老酱；不足 3 天起不出来，缸里东西留着继续腌
    * 「什么时候起缸」于是成了真决定：急着换钱就早取，忍住就贵。
    */
   brewAt(f: Facility, spotIndex: number): FacilityUseResult {
@@ -438,6 +467,16 @@ export class FacilitySystem {
     const cur = this.brews.get(key);
     if (cur) {
       const days = Math.max(0, this.time.currentDay - cur.startDay);
+      // 不足陈化天数（3 天）不可起缸：0 天取出等于跳过发酵，晒场没有意义。
+      // 缸里的东西原样留着，继续腌到能起为止。
+      if (days < rule.agedAfterDays) {
+        const wait = rule.agedAfterDays - days;
+        return {
+          ok: false,
+          reason: 'not-ready',
+          message: `还在腌 —— 满 ${rule.agedAfterDays} 天才能起（还差 ${wait} 天）`,
+        };
+      }
       const outItemId = this.brewOutput(rule, days);
       const res = this.inventory.add(outItemId, 1);
       if (!res.ok) {
@@ -469,7 +508,7 @@ export class FacilitySystem {
     };
   }
 
-  /** 入缸 days 天，起出来是什么 */
+  /** 入缸 days 天，起出来是什么。fresh 档只用于界面预览，实际不足天数已在 brewAt 拦截、不可取出 */
   private brewOutput(rule: NonNullable<Facility['brew']>, days: number): string {
     if (days >= rule.oldAfterDays) return AGED_IDS.preserveOld;
     if (days >= rule.agedAfterDays) return AGED_IDS.preserveAged;

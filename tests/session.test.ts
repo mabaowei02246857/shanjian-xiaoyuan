@@ -1,14 +1,17 @@
 import { describe, expect, it } from 'vitest';
 
 import { CROPS } from '../src/data/crops';
-import { BAIT_ID, MATERIAL_IDS, produceId, seedId } from '../src/data/items';
-import { todayBuybackCrop } from '../src/data/services';
+import { BAIT_ID, FERTILIZER_ID, MATERIAL_IDS, produceId, seedId } from '../src/data/items';
+import { todayBuybackCrop, MATERIAL_PACKS } from '../src/data/services';
 import { INITIAL_MONEY } from '../src/config';
 import {
   STARTER_SEED_COUNT,
   advanceOneDay,
   buyBait,
   buybackFromNpc,
+  buybackQty,
+  buyFertilizer,
+  buyMaterialPack,
   createNewSlot,
   deleteSlotById,
   enterSlot,
@@ -450,6 +453,38 @@ describe('邻居服务 —— 高价收购 / 修水车 / 鱼饵', () => {
     expect(r.total).toBe(0);
   });
 
+  it('高价收购按指定份数成交；份数超出限量或持有量时钳制', () => {
+    const w = makeWorld();
+    const crop = todayBuybackCrop(1);
+    const itemId = produceId(crop.cropId);
+    w.inventory.add(itemId, 5);
+    const moneyBefore = w.economy.money;
+
+    // 只卖 1 份：黄瓜牌价 12 × 1.5 = 18 文
+    const r1 = buybackQty(w.world, 1, 1);
+    expect(r1.ok).toBe(true);
+    expect(r1.count).toBe(1);
+    expect(r1.total).toBe(18);
+    expect(w.economy.money).toBe(moneyBefore + 18);
+    expect(w.inventory.countOf(itemId)).toBe(4);
+
+    // 要 5 份但只剩 4、单次限量 3：成交 3 份 = 54
+    const r2 = buybackQty(w.world, 1, 5);
+    expect(r2.count).toBe(3);
+    expect(r2.total).toBe(54);
+    expect(w.inventory.countOf(itemId)).toBe(1);
+  });
+
+  it('高价收购无货时返回失败，不动钱物', () => {
+    const w = makeWorld();
+    const moneyBefore = w.economy.money;
+    const r = buybackQty(w.world, 1, 3);
+    expect(r.ok).toBe(false);
+    expect(r.count).toBe(0);
+    expect(r.total).toBe(0);
+    expect(w.economy.money).toBe(moneyBefore);
+  });
+
   it('修水车：扣 500 文 + 20 木料、点亮旗帜并开启自动浇水；重复委托被拒', () => {
     const w = makeWorld();
     w.economy.load({ money: 600 });
@@ -519,5 +554,35 @@ describe('邻居服务 —— 高价收购 / 修水车 / 鱼饵', () => {
     // 再买 1 包正好花光
     expect(buyBait(w.world).ok).toBe(true);
     expect(buyBait(w.world).ok).toBe(false);
+  });
+
+  it('买肥料：扣钱入包；钱不够则拒绝', () => {
+    const w = makeWorld();
+    w.economy.load({ money: 20 });
+    expect(buyFertilizer(w.world).ok).toBe(true);
+    expect(w.inventory.countOf(FERTILIZER_ID)).toBe(1);
+    expect(w.economy.money).toBe(10);
+
+    // 再买 1 包正好花光；余额不足时拒绝，不动钱物
+    expect(buyFertilizer(w.world).ok).toBe(true);
+    expect(buyFertilizer(w.world).ok).toBe(false);
+    expect(w.inventory.countOf(FERTILIZER_ID)).toBe(2);
+  });
+
+  it('买材料补给包：扣钱入包；钱不够则拒绝，且买价高于卖出价不可套利', () => {
+    const w = makeWorld();
+    w.economy.load({ money: 30 });
+
+    expect(buyMaterialPack(w.world, 'wood').ok).toBe(true);
+    expect(w.inventory.countOf(MATERIAL_IDS.wood)).toBe(MATERIAL_PACKS.wood.qty);
+    expect(w.economy.money).toBe(30 - MATERIAL_PACKS.wood.price);
+
+    expect(buyMaterialPack(w.world, 'stone').ok).toBe(true);
+    expect(w.inventory.countOf(MATERIAL_IDS.stone)).toBe(MATERIAL_PACKS.stone.qty);
+    expect(w.economy.money).toBe(30 - MATERIAL_PACKS.wood.price - MATERIAL_PACKS.stone.price);
+
+    // 余额不足：拒绝，钱物都不动
+    expect(buyMaterialPack(w.world, 'stone').ok).toBe(false);
+    expect(w.inventory.countOf(MATERIAL_IDS.stone)).toBe(MATERIAL_PACKS.stone.qty);
   });
 });

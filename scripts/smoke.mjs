@@ -1255,8 +1255,8 @@ async function main() {
   const status0 = await evaluate(client, `JSON.stringify(window.__SJY__.debug.facilityStatus())`);
   const list0 = JSON.parse(status0);
   check(
-    '五处设施齐备（2026-10-04 林间与树林已合并）且各自有每日次数',
-    Array.isArray(list0) && list0.length === 5 && list0.every((x) => x.dailyUses > 0),
+    '七处设施齐备（2026-11-21 新增矿洞与戏台）且各自有每日次数',
+    Array.isArray(list0) && list0.length === 7 && list0.every((x) => x.dailyUses > 0),
     list0.map((x) => `${x.name}${x.remaining}/${x.dailyUses}`).join(' '),
   );
 
@@ -1832,7 +1832,7 @@ async function main() {
   const activeAfterCreate = await evaluate(client, `window.__SJY__.debug.activeSlot()`);
   const dayAfterCreate = await evaluate(client, `window.__SJY__.debug.day()`);
   const plotAfterCreate = JSON.stringify(await evaluate(client, `window.__SJY__.debug.plot(0, 0)`));
-  const emptyPlot = JSON.stringify({ tilled: false, cropId: null, plantedDay: null, wateredDays: [] });
+  const emptyPlot = JSON.stringify({ tilled: false, cropId: null, plantedDay: null, wateredDays: [], fertilized: false });
   check(
     '建新时空 → 槽位数 +1 且切到它',
     created.ok === true &&

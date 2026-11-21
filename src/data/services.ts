@@ -7,7 +7,7 @@
  */
 
 import { CROPS } from './crops';
-import { produceId } from './items';
+import { MATERIAL_IDS, produceId } from './items';
 
 /** 修水车的费用（立项文档：500 文 + 木料 20）。交给陈伯一次付清 */
 export const WATERWHEEL_COST = 500;
@@ -17,6 +17,21 @@ export const WATERWHEEL_WOOD = 20;
 
 /** 鱼饵单价。钓鱼的消耗品，向小满购买 */
 export const BAIT_PRICE = 5;
+
+/**
+ * 摊位材料补给包（2026-11-21）：后期盈余的一条持续消费线。
+ *
+ * 原来花钱的地方只有种子、鱼饵、肥料，修水车还是一次性 —— 攒下钱没有出口。
+ * 这里卖木料 / 石料补给包，给不想再满地图清枯枝搬石头的玩家一条省力途径。
+ * 定价刻意高于「卖出价 × 份数」：买进来再卖回去是亏的，不能靠它套利。
+ */
+export const MATERIAL_PACKS = {
+  wood: { itemId: MATERIAL_IDS.wood, qty: 2, price: 16 },
+  stone: { itemId: MATERIAL_IDS.stone, qty: 2, price: 13 },
+} as const;
+
+/** 可购买的材料包种类 */
+export type MaterialPackKind = keyof typeof MATERIAL_PACKS;
 
 /** 一次代卖/一笔购买的数量（界面上一次点一格，保持操作粒度一致） */
 export const BAIT_BUY_QTY = 1;

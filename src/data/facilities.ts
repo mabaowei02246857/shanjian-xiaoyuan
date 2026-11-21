@@ -1,5 +1,5 @@
 import { TILE } from '../config';
-import { BAIT_ID, BIG_FISH_ID, MATERIAL_IDS, WILD_IDS } from './items';
+import { BAIT_ID, BIG_FISH_ID, MATERIAL_IDS, ORE_ID, WILD_IDS } from './items';
 import type { ToolId } from './tools';
 
 /**
@@ -43,13 +43,13 @@ import type { ToolId } from './tools';
  * 本模块不依赖 Phaser，可被系统层、界面层与测试共用。
  */
 
-export type FacilityKind = 'orchard' | 'coop' | 'workshop' | 'woods' | 'grove' | 'dock';
+export type FacilityKind = 'orchard' | 'coop' | 'workshop' | 'woods' | 'grove' | 'dock' | 'mine' | 'stage';
 
 /** 交互的种类，决定结算走哪条分支 */
-export type FacilityAction = 'gather' | 'craft' | 'brew';
+export type FacilityAction = 'gather' | 'craft' | 'brew' | 'entertain';
 
 /** 产出物的样子（对应 art.ts 里 makePickupTextures 生成的那套图标） */
-export type PickupIcon = 'berry' | 'mushroom' | 'egg' | 'preserve' | 'fish';
+export type PickupIcon = 'berry' | 'mushroom' | 'egg' | 'preserve' | 'fish' | 'ore';
 
 /** 产出物在世界里的一个摆放点（世界像素坐标） */
 export interface PickupSpot {
@@ -181,6 +181,12 @@ export interface Facility {
    * 玩家要看水面（冒泡的水花）决定往哪撒网，而不是站定按空格。
    */
   tide?: { period: number };
+  /**
+   * 娱乐消费（2026-11-21 戏台）：交互一次花多少文。
+   * 只有 action='entertain' 的设施用它；钱不够只提示不结算。
+   * 这是「花钱」的又一个出口：看戏不产出物品，换的是邻里关系。
+   */
+  costCoins?: number;
 }
 
 export const FACILITIES: readonly Facility[] = [
@@ -223,8 +229,10 @@ export const FACILITIES: readonly Facility[] = [
     tool: 'basket',
     // 蛋次日就有：鸡天天下蛋是常识
     regrowDays: 1,
-    // 五个鸡窝各下一个蛋（2026-10-09 从 3 个加到 5 个，用户反馈蛋太少）
-    visual: { icon: 'egg', spots: [at(30, 17), at(31, 18), at(33, 16), at(35, 17), at(36, 18)] },
+    // 五个鸡窝各下一个蛋（2026-10-09 从 3 个加到 5 个，用户反馈蛋太少）。
+    // 2026-11-21：围栏四面封合后，窝位全部移进栏内空地（32..37 列 / 15..18 行），
+    // 不再压在栏线上或露在栏外 —— 蛋要下在圈里，玩家从小门进来捡
+    visual: { icon: 'egg', spots: [at(32, 17), at(33, 18), at(34, 16), at(36, 17), at(37, 18)] },
   },
   {
     id: 'workshop',
@@ -320,7 +328,9 @@ export const FACILITIES: readonly Facility[] = [
       icon: 'mushroom',
       // 0..35 树、36..45 草（镰刀拾取）、46..50 枯桩（斧头砍）、51..53 菌丛。
       spots: [
-        at(16, 49), at(21, 52), at(19, 47), at(25, 50), at(23, 55),
+        // 2026-11-21：原 (16,49)/(19,47) 两棵正压在新增戏台台面上（树干穿台），
+        // 平移到林子东侧空位；下标不变，woodSpots/再生/测试口径都不受影响。
+        at(50, 55), at(21, 52), at(53, 44), at(25, 50), at(23, 55),
         at(31, 43), at(36, 45), at(33, 48), at(39, 44), at(42, 49),
         at(37, 52), at(44, 46), at(47, 43), at(45, 53), at(41, 56),
         at(55, 45), at(60, 43), at(63, 49), at(68, 46), at(57, 52),
@@ -360,6 +370,58 @@ export const FACILITIES: readonly Facility[] = [
     // 三处点位每 3 天轮一遍：今天东边有鱼汛，明天就换到别处
     tide: { period: 3 },
     visual: { icon: 'fish', spots: [at(32, 71), at(37, 73), at(55, 72)] },
+  },
+  {
+    /**
+     * 矿洞（2026-11-21 主人要求「可以增加矿洞」）：村西山坡的一处洞口。
+     *
+     * 它是石料的**可持续第三来源**（院子搬石、石头再生之外），并产出更值钱的铜矿石。
+     * 用锄头敲（锄头本就「翻地、搬石头」），敲 2 下落一块；采空 4 天再生。
+     * 放在村里而不是河边之后 —— 河边仍是户外可达链的最后一站。
+     */
+    id: 'mine',
+    kind: 'mine',
+    name: '矿洞',
+    x: 8,
+    y: 54,
+    radius: 4,
+    dailyUses: 6,
+    action: 'gather',
+    verb: '开采',
+    // 按点位轮换：偶数点石料×2、奇数点铜矿石×1（gather 以点位下标取产出）
+    yields: [
+      { itemId: MATERIAL_IDS.stone, qty: 2 },
+      { itemId: ORE_ID, qty: 1 },
+    ],
+    tool: 'hoe',
+    hits: 2,
+    regrowDays: 4,
+    visual: {
+      icon: 'ore',
+      spots: [at(6, 52), at(9, 53), at(11, 55), at(7, 56), at(10, 57), at(5, 55)],
+    },
+  },
+  {
+    /**
+     * 戏台（2026-11-21 主人要求「娱乐场所」）：村中空地的看戏处。
+     *
+     * 纯消费出口：花 15 文看一场戏（每日 1 次），不产出物品，
+     * 换的是三位邻里各 +3 关系（session 监听 facility:used kind=stage 结算）。
+     * 空手即可：看戏要的是钱和闲心，不是农具。
+     */
+    id: 'stage',
+    kind: 'stage',
+    name: '戏台',
+    x: 16,
+    y: 50,
+    radius: 3,
+    dailyUses: 1,
+    action: 'entertain',
+    verb: '看戏',
+    costCoins: 15,
+    // 戏台没有「被拿走在长」的点位，但再生守卫要求每处非 brew/tide 设施显式写周期；
+    // 写 1 表示「次日又开戏」，与每日限次一起构成「每天一场」的节奏。
+    regrowDays: 1,
   },
 ];
 

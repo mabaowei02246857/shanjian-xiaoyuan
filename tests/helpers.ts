@@ -66,7 +66,7 @@ export function makeWorld() {
     restore: false,
     slotId: () => save.activeSlot,
   });
-  const facility = new FacilitySystem(bus, time, inventory, upgrades);
+  const facility = new FacilitySystem(bus, time, inventory, upgrades, economy);
   const collection = new CollectionSystem(bus);
   const delivery = new DeliverySystem(bus, time, inventory, economy);
   const quest = new QuestSystem(bus, time);

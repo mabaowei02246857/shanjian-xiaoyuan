@@ -111,6 +111,7 @@ export function gradeCrop(
   plantedDay: number,
   wateredDays: readonly number[],
   today: number,
+  fertilized = false,
 ): Quality {
   const fit = isSeasonFit(crop, seasonOf(plantedDay).id);
   const watered = new Set(wateredDays);
@@ -120,9 +121,18 @@ export function gradeCrop(
   }
   const coverage = Math.min(1, waterCount / Math.max(1, crop.growDays));
 
-  if (coverage >= 1 - 1e-9) return fit ? 'gold' : 'silver';
-  if (coverage >= SILVER_COVERAGE) return 'silver';
-  return 'normal';
+  let quality: Quality;
+  if (coverage >= 1 - 1e-9) quality = fit ? 'gold' : 'silver';
+  else if (coverage >= SILVER_COVERAGE) quality = 'silver';
+  else quality = 'normal';
+
+  // 施肥把这一茬品质提一档（普通→优质→极品，极品封顶）。提质只抬档位，不改浇水覆盖度判据。
+  return fertilized ? upQuality(quality) : quality;
+}
+
+/** 品质向上提一档；极品封顶 */
+function upQuality(q: Quality): Quality {
+  return q === 'normal' ? 'silver' : q === 'silver' ? 'gold' : 'gold';
 }
 
 // ---------------------------------------------------------------------------

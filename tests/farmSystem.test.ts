@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 
 import { CROPS, CROP_BY_ID } from '../src/data/crops';
-import { produceId, seedId } from '../src/data/items';
+import { FERTILIZER_ID, produceId, seedId } from '../src/data/items';
 import { DEBRIS_REGROW_DAYS } from '../src/data/regrow';
 import { WILT_AFTER_DRY_DAYS } from '../src/systems/cropSystem';
 import { DEBRIS_MATERIAL } from '../src/systems/farmSystem';
@@ -402,6 +402,112 @@ describe('杂物（杂草 / 石块）—— 低门槛即时反馈', () => {
   });
 });
 
+describe('FarmSystem —— 施肥提质（肥料消耗品）', () => {
+  /** 整地并播种，把地块推到「生长中」 */
+  function plantGrowing(w: ReturnType<typeof makeWorld>, col: number, row: number): void {
+    w.inventory.add(SEED, 1);
+    w.farm.act(col, row); // 整地
+    w.farm.act(col, row, { seedItemId: SEED }); // 播种 → 生长中
+  }
+
+  it('施肥成功：扣一包肥料、置施肥标记、广播施肥事件', () => {
+    const w = makeWorld();
+    plantGrowing(w, 0, 0);
+    w.inventory.add(FERTILIZER_ID, 2);
+    const fertilizedEvents = collect(w.bus, 'crop:fertilized');
+
+    const before = w.inventory.countOf(FERTILIZER_ID);
+    const result = w.farm.act(0, 0, { fertilizerItemId: FERTILIZER_ID });
+
+    expect(result.ok).toBe(true);
+    expect(result.action).toBe('fertilize');
+    expect(w.inventory.countOf(FERTILIZER_ID)).toBe(before - 1);
+    expect(w.farm.plotAt(0, 0).fertilized).toBe(true);
+    expect(fertilizedEvents).toHaveLength(1);
+    expect(fertilizedEvents[0]).toMatchObject({ x: 0, y: 0, cropId: SEASON_CROP.id });
+  });
+
+  it('重复施肥不重复扣肥，只提示已经施过', () => {
+    const w = makeWorld();
+    plantGrowing(w, 0, 0);
+    w.inventory.add(FERTILIZER_ID, 1);
+
+    w.farm.act(0, 0, { fertilizerItemId: FERTILIZER_ID });
+    const left = w.inventory.countOf(FERTILIZER_ID);
+
+    const again = w.farm.act(0, 0, { fertilizerItemId: FERTILIZER_ID });
+    expect(again.ok).toBe(true);
+    expect(again.action).toBe('fertilize');
+    expect(w.inventory.countOf(FERTILIZER_ID)).toBe(left);
+    expect(w.farm.plotAt(0, 0).fertilized).toBe(true);
+  });
+
+  it('背包没有肥料时施肥被拒绝，地块状态不变', () => {
+    const w = makeWorld();
+    plantGrowing(w, 0, 0);
+
+    const result = w.farm.act(0, 0, { fertilizerItemId: FERTILIZER_ID });
+    expect(result.ok).toBe(false);
+    expect(result.message?.kind).toBe('warn');
+    expect(w.farm.plotAt(0, 0).fertilized).toBe(false);
+    expect(w.inventory.countOf(FERTILIZER_ID)).toBe(0);
+  });
+
+  it('已整地但还没下种的地不能施肥', () => {
+    const w = makeWorld();
+    w.farm.act(0, 0); // 只整地
+    w.inventory.add(FERTILIZER_ID, 1);
+
+    const result = w.farm.act(0, 0, { fertilizerItemId: FERTILIZER_ID });
+    expect(result.ok).toBe(false);
+    expect(w.farm.plotAt(0, 0).fertilized).toBe(false);
+  });
+
+  it('已经成熟的作物不能再施肥', () => {
+    const w = makeWorld();
+    growToMaturity(w, 0, 0);
+    w.inventory.add(FERTILIZER_ID, 1);
+
+    const result = w.farm.act(0, 0, { fertilizerItemId: FERTILIZER_ID });
+    expect(result.ok).toBe(false);
+    expect(w.farm.plotAt(0, 0).fertilized).toBe(false);
+  });
+
+  it('收获后施肥标记随这一茬被重置', () => {
+    const w = makeWorld();
+    w.inventory.add(SEED, 1);
+    w.farm.act(0, 0);
+    w.farm.act(0, 0, { seedItemId: SEED });
+
+    w.inventory.add(FERTILIZER_ID, 1);
+    w.farm.act(0, 0, { fertilizerItemId: FERTILIZER_ID });
+    expect(w.farm.plotAt(0, 0).fertilized).toBe(true);
+
+    // 浇满生长日到成熟，再收获
+    w.farm.act(0, 0, { seedItemId: SEED });
+    for (let i = 1; i < SEASON_CROP.growDays; i += 1) {
+      w.time.advanceDay();
+      w.farm.act(0, 0, { seedItemId: SEED });
+    }
+    w.farm.act(0, 0);
+
+    expect(w.farm.lifecycleAt(0, 0)).toBe('tilled');
+    expect(w.farm.plotAt(0, 0).fertilized).toBe(false);
+  });
+
+  it('施肥标记能随存档往返保留', () => {
+    const w = makeWorld();
+    plantGrowing(w, 0, 0);
+    w.inventory.add(FERTILIZER_ID, 1);
+    w.farm.act(0, 0, { fertilizerItemId: FERTILIZER_ID });
+
+    const dumped = JSON.parse(JSON.stringify(w.farm.toJSON()));
+    const other = makeWorld();
+    expect(other.farm.load(dumped)).toBe(true);
+    expect(other.farm.plotAt(0, 0).fertilized).toBe(true);
+  });
+});
+
 /**
  * 杂物再生（2026-10-08）—— 「砍掉的树木、杂草等要随时间推移继续生长」。
  *
@@ -458,17 +564,24 @@ describe('杂物再生 —— 清掉的东西随时间自己长回来', () => {
     expect(regrown[0].kind).toBe('branch');
   });
 
-  it('石块不会再长出来 —— 活的东西会再长，死的东西不会', () => {
+  it('石块清掉之后，按最长周期长回来，石料不会断流', () => {
     const w = makeWorld();
     const rock = findDebris(w, 'rock');
     expect(rock, '开局应当有石块').not.toBeNull();
+    const { col, row } = rock!;
 
-    w.farm.clearDebris(rock!.col, rock!.row);
-    // 等到远超周期
-    for (let i = 0; i < 30; i += 1) w.time.advanceDayManually();
+    w.farm.clearDebris(col, row);
+    expect(w.farm.debrisAt(col, row)).toBeNull();
+    expect(w.farm.debrisRegrowIn(col, row)).toBe(DEBRIS_REGROW_DAYS.rock);
 
-    expect(w.farm.debrisAt(rock!.col, rock!.row), '石块长回来会让石料变成可以刷的资源').toBeNull();
-    expect(w.farm.debrisRegrowIn(rock!.col, rock!.row)).toBeNull();
+    // 周期内不该回来
+    for (let i = 0; i < DEBRIS_REGROW_DAYS.rock! - 1; i += 1) w.time.advanceDayManually();
+    expect(w.farm.debrisAt(col, row), '周期没到就长回来 = 石料可以无脑刷').toBeNull();
+
+    // 满周期当天长回石块
+    w.time.advanceDayManually();
+    expect(w.farm.debrisAt(col, row)).toBe('rock');
+    expect(w.farm.debrisRegrowIn(col, row)).toBeNull();
   });
 
   it('已经开垦（锄过 / 种着东西）的地不再长杂草', () => {
@@ -585,5 +698,66 @@ describe('工具门槛 —— 干不同的活用不同的工具', () => {
     const r = w.farm.act(0, 0, { tool: 'sickle' });
     expect(r.ok).toBe(true);
     expect(r.action).toBe('clear');
+  });
+});
+
+describe('院区点缀杂物 —— 框外的枯枝杂草同样可拾取、会再生、随存档（2026-11-21）', () => {
+  it('登记 → 拾取 → 满周期长回原处，事件带 yard 标记', () => {
+    const w = makeWorld();
+    const col = 45;
+    const row = 8; // 农田框外的世界格
+    expect(w.farm.ensureYardDebris(col, row, 'branch')).toBe(true);
+    expect(w.farm.yardDebrisAt(col, row)).toBe('branch');
+
+    const cleared = collect(w.bus, 'debris:cleared');
+    const regrown = collect(w.bus, 'debris:regrown');
+    expect(w.farm.clearYardDebris(col, row)).toBe('branch');
+    expect(w.farm.yardDebrisAt(col, row)).toBeNull();
+    expect(cleared).toHaveLength(1);
+    expect(cleared[0].yard).toBe(true);
+
+    for (let i = 0; i < DEBRIS_REGROW_DAYS.branch! - 1; i += 1) w.time.advanceDayManually();
+    expect(w.farm.yardDebrisAt(col, row), '周期没到不该长回').toBeNull();
+    w.time.advanceDayManually();
+    expect(w.farm.yardDebrisAt(col, row)).toBe('branch');
+    expect(regrown).toHaveLength(1);
+    expect(regrown[0].yard).toBe(true);
+    expect(regrown[0].x).toBe(col);
+    expect(regrown[0].y).toBe(row);
+  });
+
+  it('清掉还没长回的点位，重铺登记不会把它复活', () => {
+    const w = makeWorld();
+    w.farm.ensureYardDebris(46, 9, 'weed');
+    w.farm.clearYardDebris(46, 9);
+    // 场景切时空/重开时会重新枚举点位并 ensure —— 等再生的格子必须保持空
+    expect(w.farm.ensureYardDebris(46, 9, 'weed')).toBe(false);
+    expect(w.farm.yardDebrisAt(46, 9)).toBeNull();
+  });
+
+  it('院区键与农田键互不串：同一数字坐标各存各的', () => {
+    const w = makeWorld();
+    // 农田 (0,0) 附近可能有杂物；院区用同一对数字登记，两者互不影响
+    w.farm.ensureYardDebris(0, 0, 'weed');
+    expect(w.farm.yardDebrisAt(0, 0)).toBe('weed');
+    w.farm.clearYardDebris(0, 0);
+    expect(w.farm.yardDebrisAt(0, 0)).toBeNull();
+    // 农田侧的 (0,0) 状态不受院区清除影响（该格本来就是入口干净区）
+    expect(w.farm.debrisAt(0, 0)).toBeNull();
+  });
+
+  it('院区杂物随存档往返：清掉等再生的状态读档后不变', () => {
+    const w = makeWorld();
+    w.farm.ensureYardDebris(47, 10, 'weed');
+    w.farm.clearYardDebris(47, 10);
+    w.time.advanceDayManually(); // 已等 1 天
+
+    const other = makeWorld();
+    other.farm.load(w.farm.toJSON());
+    other.time.setDay(w.time.currentDay);
+    expect(other.farm.yardDebrisAt(47, 10)).toBeNull();
+
+    for (let i = 0; i < DEBRIS_REGROW_DAYS.weed! - 1; i += 1) other.time.advanceDayManually();
+    expect(other.farm.yardDebrisAt(47, 10)).toBe('weed');
   });
 });

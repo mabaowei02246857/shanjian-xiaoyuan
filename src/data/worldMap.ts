@@ -163,8 +163,24 @@ export const WATER_RECT: Rect = { x1: 0, y1: 70, x2: COLS, y2: 79 };
  * 它们不是独立的可走区，都落在上面几个矩形之内。区域语义见《游戏设定》第六、八章。
  */
 export const ORCHARD_RECT: Rect = { x1: 31, y1: 4, x2: 40, y2: 12 }; // 果园（院子东）
-export const COOP_RECT: Rect = { x1: 31, y1: 14, x2: 38, y2: 19 }; // 鸡舍外的空地
+export const COOP_RECT: Rect = { x1: 31, y1: 14, x2: 38, y2: 19 }; // 鸡舍外的空地（牲畜围栏圈）
 export const WORKSHOP_RECT: Rect = { x1: 41, y1: 14, x2: 47, y2: 19 }; // 晒场 / 作坊
+
+/**
+ * 牲畜围栏的小门（2026-11-21）：开在围栏左沿正中，朝农田方向。
+ *
+ * 围栏把 COOP_RECT 的**周边一圈格子**全部拦下（牲畜圈养、人不能翻栏），
+ * 只有这一格放行 —— 玩家从这个小门进出围栏捡蛋、看牲畜。
+ * 门格本身在围栏线上，跨过去就是圈内空地（32..37 列 / 15..18 行）。
+ */
+export const COOP_GATE = { x: COOP_RECT.x1, y: 17 };
+
+/** 是否落在牲畜围栏的栏线上（周边一圈），小门格除外 */
+function onCoopFence(x: number, y: number): boolean {
+  if (x === COOP_GATE.x && y === COOP_GATE.y) return false;
+  if (!inRect(COOP_RECT, x, y)) return false;
+  return x === COOP_RECT.x1 || x === COOP_RECT.x2 || y === COOP_RECT.y1 || y === COOP_RECT.y2;
+}
 /**
  * 树林（2026-10-04 合并）：村东唯一的一片林子。
  *
@@ -183,6 +199,10 @@ export const WORKSHOP_RECT: Rect = { x1: 41, y1: 14, x2: 47, y2: 19 }; // 晒场
 export const WOODS_RECT: Rect = { x1: 30, y1: 41, x2: 49, y2: 57 };
 export const MARKET_RECT: Rect = { x1: 30, y1: 55, x2: 44, y2: 58 }; // 集市（风景）
 export const DOCK_RECT: Rect = { x1: 30, y1: 63, x2: 40, y2: 69 }; // 渡口（河岸东）
+// 矿洞与戏台（2026-11-21）：都在邻居村一屏内 —— 矿洞占村西碎石场，戏台占村中空地。
+// 河边仍是户外可达链的最后一站，这两处不往河边之后排。
+export const MINE_RECT: Rect = { x1: 3, y1: 50, x2: 12, y2: 58 };
+export const STAGE_RECT: Rect = { x1: 14, y1: 47, x2: 19, y2: 52 };
 
 
 const WALKABLE_RECTS: readonly Rect[] = [
@@ -231,10 +251,11 @@ const inRect = (r: Rect, x: number, y: number): boolean =>
 
 /**
  * 某一格能不能站。
- * 判定顺序：门格单列放行 → 屋舍挡住的不行 → 落在任一可走区内才行。
+ * 判定顺序：门格单列放行 → 牲畜围栏拦下（小门除外）→ 屋舍挡住的不行 → 落在任一可走区内才行。
  */
 export function isWalkableTile(x: number, y: number): boolean {
   if (DOORS.some((d) => d.at.x === x && d.at.y === y)) return true;
+  if (onCoopFence(x, y)) return false;
   if (BLOCKED_RECTS.some((r) => inRect(r, x, y))) return false;
   return WALKABLE_RECTS.some((r) => inRect(r, x, y));
 }

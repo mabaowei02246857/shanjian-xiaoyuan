@@ -13,7 +13,9 @@ import bambooUrl from '../../assets/props/bamboo.png?inline';
 import bridgePropUrl from '../../assets/props/bridge.png?inline';
 import chickenPropUrl from '../../assets/props/chicken.png?inline';
 import cowPropUrl from '../../assets/props/cow.png?inline';
+import eggPropUrl from '../../assets/props/egg.png?inline';
 import jarUrl from '../../assets/props/jar.png?inline';
+import nestPropUrl from '../../assets/props/nest.png?inline';
 import lanternUrl from '../../assets/props/lantern.png?inline';
 import npcChenUrl from '../../assets/props/npc-chen.png?inline';
 import npcManUrl from '../../assets/props/npc-man.png?inline';
@@ -109,6 +111,12 @@ export const PROP_CHICKEN: PropArtAsset = { key: 'sjy-prop-chicken', url: chicke
 /** 院中池塘上的中式小板桥：原来的 style/bridge 是像素帧，缩 0.68 后满桥面都是方块 */
 export const PROP_BRIDGE: PropArtAsset = { key: 'sjy-prop-bridge', url: bridgePropUrl };
 
+/** 草编鸡窝（2026-11-21 仿主人参考图重做，40×27）：圆鼓草篮、辫边窝口、菱形编织纹、深褐窝心 */
+export const PROP_NEST: PropArtAsset = { key: 'sjy-prop-nest', url: nestPropUrl };
+
+/** 鸡蛋拾取图标（2026-11-21 圆润版，18×24）：饱满卵形白蛋、右浅灰阴影、粗深褐描边；场景里按窝位取直立/微歪/侧躺姿态坐进窝心 */
+export const PROP_EGG: PropArtAsset = { key: 'sjy-prop-egg', url: eggPropUrl };
+
 /** 场景 preload 逐一 load.image；create 里统一切线性过滤（柔边描边图放大不能走 NEAREST） */
 export const PROP_ART_LIST: PropArtAsset[] = [
   PROP_JAR,
@@ -125,4 +133,6 @@ export const PROP_ART_LIST: PropArtAsset[] = [
   PROP_PIG,
   PROP_CHICKEN,
   PROP_BRIDGE,
+  PROP_NEST,
+  PROP_EGG,
 ];

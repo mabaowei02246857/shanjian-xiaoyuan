@@ -1,10 +1,11 @@
 import type { EventBus } from './bus';
 import { CROPS } from './data/crops';
-import { BAIT_ID, MATERIAL_IDS, requireItem, seedId } from './data/items';
+import { BAIT_ID, FERTILIZER_ID, MATERIAL_IDS, requireItem, seedId } from './data/items';
 import { GIFT_GAIN, giftTaste } from './data/gifts';
 import type { GiftTaste } from './data/gifts';
 import { requireNpc } from './data/npcs';
-import { BAIT_PRICE, BUYBACK_LIMIT, BUYBACK_MULTIPLIER, buybackItemId, todayBuybackCrop, WATERWHEEL_COST, WATERWHEEL_WOOD } from './data/services';
+import { BAIT_PRICE, BUYBACK_LIMIT, BUYBACK_MULTIPLIER, buybackItemId, todayBuybackCrop, MATERIAL_PACKS, WATERWHEEL_COST, WATERWHEEL_WOOD } from './data/services';
+import type { MaterialPackKind } from './data/services';
 import type { ToolUpgrades } from './systems/craftSystem';
 import type { AnalyticsSystem } from './systems/analyticsSystem';
 import type { CollectionSystem } from './systems/collectionSystem';
@@ -119,32 +120,60 @@ export const flags = { waterwheel: false };
 export const upgrades: ToolUpgrades = { watering: false, hoe: false, sickle: false, axe: false };
 
 /**
+ * 高价收购的原子编排：只收当天指定的紧俏作物，单次不超过限量上限，给 1.5 倍溢价。
+ *
+ * 与货郎「卖」的区别：货郎按牌价收任意收成/物资；这里只收一种当天指定的作物、给溢价。
+ * 摊位与阿云对话两处入口共用这一份结算 —— 金额、限量、原子性只在这里定义一处。
+ *
+ * qty 为想卖出的份数；实际成交份数钳制到「持有量」与「单次限量 BUYBACK_LIMIT」之间。
+ */
+export function buybackQty(
+  world: GameWorld,
+  day: number,
+  qty: number,
+): {
+  ok: boolean;
+  reason?: string;
+  itemId: string;
+  cropName: string;
+  unit: number;
+  count: number;
+  total: number;
+} {
+  const itemId = buybackItemId(day);
+  const cropName = todayBuybackCrop(day).name;
+  const item = requireItem(itemId);
+  const unit = Math.round(item.price * BUYBACK_MULTIPLIER);
+  const have = world.inventory.countOf(itemId);
+  const empty = { ok: false, reason: `还没有${cropName}`, itemId, cropName, unit, count: 0, total: 0 };
+
+  if (have <= 0) return empty;
+  if (!Number.isInteger(qty) || qty <= 0) return empty;
+
+  const settled = Math.min(qty, have, BUYBACK_LIMIT);
+  const total = unit * settled;
+
+  // 先出背包再入账，保持原子：不会「货没了钱没到」
+  const removed = world.inventory.remove(itemId, settled);
+  if (!removed.ok) return { ...empty, reason: removed.reason };
+
+  world.economy.gain(total);
+  saveNow(world);
+  return { ok: true, itemId, cropName, unit, count: settled, total };
+}
+
+/**
  * 卖给阿云（高价收购）：只收**当天指定的紧俏作物**，限量、给 1.5 倍溢价。
  *
  * 与货郎「卖」的区别：货郎按牌价收任意收成/物资；阿云只收一种当天指定的作物，
  * 但给溢价。玩家因此有了一个「有策略地卖」的选择 —— 攒着某种菜、
  * 等它轮到紧俏那天再卖给阿云，比随手卖掉划算。
  *
- * 返回（份数, 总额）供界面反馈。
+ * 一次收满限量（BUYBACK_LIMIT）份；返回（份数, 总额）供对话界面反馈。
  */
 export function buybackFromNpc(world: GameWorld, day: number): { count: number; total: number; cropName: string } {
-  const itemId = buybackItemId(day);
-  const cropName = todayBuybackCrop(day).name;
-  const have = world.inventory.countOf(itemId);
-  if (have <= 0) return { count: 0, total: 0, cropName };
-
-  const qty = Math.min(have, BUYBACK_LIMIT);
-  const item = requireItem(itemId);
-  const unit = Math.round(item.price * BUYBACK_MULTIPLIER);
-  const total = unit * qty;
-
-  // 先出背包再入账，保持原子：不会「货没了钱没到」
-  const removed = world.inventory.remove(itemId, qty);
-  if (!removed.ok) return { count: 0, total: 0, cropName };
-
-  world.economy.gain(total);
-  saveNow(world);
-  return { count: qty, total, cropName };
+  const r = buybackQty(world, day, BUYBACK_LIMIT);
+  return { count: r.count, total: r.total, cropName: r.cropName };
 }
 
 /**
@@ -194,7 +223,42 @@ export function buyBait(world: GameWorld, qty = 1): { ok: boolean; reason?: stri
   return { ok: true };
 }
 
-/** 送礼结果：成功带口味 / 增益 / 是否升阶；失败带界面可展示的原因 */
+/**
+ * 买肥料（提质消耗品）。与鱼饵同属摊位可买的消耗品：不走 economy.buy 的种子校验，
+ * 由本编排做「钱够 → 入包 → 扣款」的原子结算。
+ */
+export function buyFertilizer(world: GameWorld, qty = 1): { ok: boolean; reason?: string } {
+  const item = requireItem(FERTILIZER_ID);
+  const cost = item.price * qty;
+  if (world.economy.money < cost) {
+    return { ok: false, reason: `钱不够（${qty} 包肥料要 ${cost} 文）` };
+  }
+  const added = world.inventory.add(FERTILIZER_ID, qty);
+  if (!added.ok) return { ok: false, reason: added.reason };
+
+  world.economy.spend(cost);
+  saveNow(world);
+  return { ok: true };
+}
+
+/**
+ * 买材料补给包（木料 / 石料）。与鱼饵、肥料同属摊位可买的消耗补给：
+ * 不走 economy.buy 的种子校验，由本编排做「钱够 → 入包 → 扣款」的原子结算。
+ */
+export function buyMaterialPack(world: GameWorld, kind: MaterialPackKind): { ok: boolean; reason?: string } {
+  const pack = MATERIAL_PACKS[kind];
+  const item = requireItem(pack.itemId);
+  if (world.economy.money < pack.price) {
+    return { ok: false, reason: `钱不够（一份${item.name}包要 ${pack.price} 文）` };
+  }
+  const added = world.inventory.add(pack.itemId, pack.qty);
+  if (!added.ok) return { ok: false, reason: added.reason };
+
+  world.economy.spend(pack.price);
+  saveNow(world);
+  return { ok: true };
+}
+
 export type GiftResult =
   | { ok: true; taste: Exclude<GiftTaste, 'rejected'>; gain: number; leveledUp: boolean; stageName: string }
   | { ok: false; reason: string };

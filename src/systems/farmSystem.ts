@@ -1,6 +1,6 @@
 import type { EventBus } from '../bus';
 import { CROP_BY_ID } from '../data/crops';
-import { ITEM_BY_ID, qualityProduceId } from '../data/items';
+import { FERTILIZER_ID, ITEM_BY_ID, qualityProduceId } from '../data/items';
 import { debrisRegrowDays, daysUntilRegrown, hasRegrown, isDebrisRenewable } from '../data/regrow';
 import { TOOLS_BY_ID, toolForAction, type ToolId } from '../data/tools';
 import { isRainy } from '../data/weather';
@@ -68,7 +68,11 @@ export interface DebrisCell {
 
 export interface FarmActionResult {
   ok: boolean;
-  action: PlotAction;
+  /**
+   * 动作标签。`fertilize` 是施肥的结果标签 —— 施肥不改变地块生命周期，
+   * 因此不进 PlotAction 状态机，仅用于场景层区分反馈特效。
+   */
+  action: PlotAction | 'fertilize';
   from: PlotLifecycle;
   to: PlotLifecycle;
   /** 失败原因，可直接展示 */
@@ -193,7 +197,7 @@ export class FarmSystem {
   act(
     col: number,
     row: number,
-    opts: { seedItemId?: string | null; tool?: ToolId } = {},
+    opts: { seedItemId?: string | null; tool?: ToolId; fertilizerItemId?: string | null } = {},
   ): FarmActionResult {
     const day = this.time.currentDay;
 
@@ -205,6 +209,13 @@ export class FarmSystem {
 
     const plot = this.grid[row][col];
     const from = plotLifecycle(plot, day);
+
+    // 选中肥料时点地 → 施肥分支优先。施肥不改变地块生命周期（仍是生长中），
+    // 因此不走浇水的工具门槛与状态机迁移；合法性在 applyFertilize 内校验。
+    if (opts.fertilizerItemId === FERTILIZER_ID) {
+      return this.applyFertilize(col, row, plot, from, day);
+    }
+
     const action = this.actionFor(from);
 
     // 工具门槛：「干不同的活用不同的工具」。工具不对直接拒绝 ——
@@ -405,6 +416,47 @@ export class FarmSystem {
     return period === null ? null : daysUntilRegrown(cell.clearedAt, period, this.time.currentDay);
   }
 
+  // -------------------------------------------------------------------------
+  // 院区点缀杂物（2026-11-21）：农田框外满院铺的杂草/枯枝，同样可拾取割取。
+  //
+  // 与农田杂物共用同一套 debris / clearedDebris 存储与再生周期，只是键加
+  // `yard:` 前缀、坐标用**世界格**（农田格是局部格，两套坐标会撞键）。
+  // 院区没有「锄过/种着」的概念，再生只按周期判，不看地块状态。
+  // 存档序列化走既有的 debris/clearedDebris 展平，键带前缀原样进出。
+  // -------------------------------------------------------------------------
+
+  private yardKey(col: number, row: number): string {
+    return `yard:${col},${row}`;
+  }
+
+  /**
+   * 登记一处院区杂物（场景按固定种子枚举点位时调用）。
+   * 已有（长着或正在等再生）则不覆盖 —— 读档/切时空重铺时，
+   * 玩家清掉还没长回来的点位不能因此「复活」。
+   */
+  ensureYardDebris(col: number, row: number, kind: DebrisKind): boolean {
+    const key = this.yardKey(col, row);
+    if (this.debris.has(key) || this.clearedDebris.has(key)) return false;
+    this.debris.set(key, kind);
+    return true;
+  }
+
+  /** 院区某世界格是否有杂物 */
+  yardDebrisAt(col: number, row: number): DebrisKind | null {
+    return this.debris.get(this.yardKey(col, row)) ?? null;
+  }
+
+  /** 清除一处院区杂物：与农田 clearDebris 同构，事件带 yard 标记供场景补画分流 */
+  clearYardDebris(col: number, row: number): DebrisKind | null {
+    const key = this.yardKey(col, row);
+    const kind = this.debris.get(key);
+    if (!kind) return null;
+    this.debris.delete(key);
+    this.clearedDebris.set(key, { kind, clearedAt: this.time.currentDay });
+    this.bus.emit('debris:cleared', { x: col, y: row, kind, yard: true });
+    return kind;
+  }
+
   /**
    * 换日后的再生判定（2026-10-08）。
    *
@@ -439,7 +491,14 @@ export class FarmSystem {
       this.clearedDebris.delete(key);
       if (this.debris.has(key)) continue; // 已经长着了（理论上不该发生）
 
-      const [col, row] = key.split(',').map(Number);
+      const [col, row] = key.replace(/^yard:/, '').split(',').map(Number);
+      if (key.startsWith('yard:')) {
+        // 院区点缀：没有地块状态可言，周期一到就长回原处
+        this.debris.set(key, cell.kind);
+        this.bus.emit('debris:regrown', { x: col, y: row, kind: cell.kind, day: today, yard: true });
+        regrown += 1;
+        continue;
+      }
       if (!this.isInside(col, row)) continue;
       const plot = this.grid[row][col];
       if (plot.tilled || plot.cropId !== null) continue; // 见纪律 1
@@ -606,6 +665,7 @@ export class FarmSystem {
     plot.cropId = crop.id;
     plot.plantedDay = day;
     plot.wateredDays = [];
+    plot.fertilized = false;
     this.witherReported.delete(this.key(col, row));
 
     this.bus.emit('crop:planted', {
@@ -674,6 +734,62 @@ export class FarmSystem {
     };
   }
 
+  /**
+   * 施肥：给生长中的作物施一包肥料，这一茬收成品质提一档。
+   *
+   * 与浇水同属照料，但施肥不改变生命周期、不占用农具，因此 act 在工具门槛
+   * 之前就把「选中肥料」的点击分流到这里。合法性：必须已播种、未成熟、尚未施过、背包有肥料。
+   */
+  private applyFertilize(
+    col: number,
+    row: number,
+    plot: PlotState,
+    from: PlotLifecycle,
+    day: number,
+  ): FarmActionResult {
+    const crop = plot.cropId ? CROP_BY_ID.get(plot.cropId) : undefined;
+
+    if (from !== 'growing' || !crop || plot.plantedDay === null) {
+      const reason = '肥料要施在生长中的作物上';
+      this.reject(col, row, 'water', from, reason, day);
+      return { ok: false, action: 'water', from, to: from, reason, message: { text: reason, kind: 'warn' } };
+    }
+
+    if (plot.fertilized) {
+      return {
+        ok: true,
+        action: 'fertilize',
+        from,
+        to: from,
+        message: { text: `${crop.name}已经施过肥了`, kind: 'info' },
+      };
+    }
+
+    if (!this.inventory.has(FERTILIZER_ID, 1)) {
+      const reason = '背包里没有肥料，去货郎那儿买一包';
+      this.reject(col, row, 'water', from, reason, day);
+      return { ok: false, action: 'water', from, to: from, reason, message: { text: reason, kind: 'warn' } };
+    }
+
+    const taken = this.inventory.remove(FERTILIZER_ID, 1);
+    if (!taken.ok) {
+      this.reject(col, row, 'water', from, taken.reason, day);
+      return { ok: false, action: 'water', from, to: from, reason: taken.reason, message: { text: taken.reason, kind: 'warn' } };
+    }
+
+    plot.fertilized = true;
+    this.bus.emit('crop:fertilized', { x: col, y: row, cropId: crop.id, day });
+    this.time.countAction();
+
+    return {
+      ok: true,
+      action: 'fertilize',
+      from,
+      to: 'growing',
+      message: { text: `给 ${crop.name} 施了肥，收成品质会更好`, kind: 'success' },
+    };
+  }
+
   private applyHarvest(
     col: number,
     row: number,
@@ -689,8 +805,8 @@ export class FarmSystem {
     }
 
     const amount = getYield();
-    // 收获时按浇水覆盖度与适播情况确定性判定品质（A1），品质随物品编号入包
-    const quality = gradeCrop(crop, plot.plantedDay ?? day, plot.wateredDays, day);
+    // 收获时按浇水覆盖度与适播情况确定性判定品质（A1）；施过肥的这一茬提一档
+    const quality = gradeCrop(crop, plot.plantedDay ?? day, plot.wateredDays, day, plot.fertilized);
     const itemId = qualityProduceId(crop.id, quality);
     // 先入背包：背包满时拒绝收获，地块保持可收获状态，作物不会白白消失
     const added = this.inventory.add(itemId, amount);
@@ -711,6 +827,7 @@ export class FarmSystem {
     plot.cropId = null;
     plot.plantedDay = null;
     plot.wateredDays = [];
+    plot.fertilized = false;
     this.witherReported.delete(this.key(col, row));
 
     this.afterTransition(col, row, from, 'tilled', 'harvest', day);
@@ -737,6 +854,7 @@ export class FarmSystem {
     plot.cropId = null;
     plot.plantedDay = null;
     plot.wateredDays = [];
+    plot.fertilized = false;
     this.witherReported.delete(this.key(col, row));
 
     this.afterTransition(col, row, from, 'tilled', 'clear', day);
@@ -794,12 +912,13 @@ function normalizePlot(raw: unknown): PlotState {
   const wateredDays = Array.isArray(p.wateredDays)
     ? p.wateredDays.filter((d): d is number => typeof d === 'number' && Number.isFinite(d))
     : [];
+  const fertilized = p.fertilized === true;
 
   // 作物编号与播种日必须成对出现，缺一个就视为空地
   if (cropId === null || plantedDay === null) {
-    return { tilled, cropId: null, plantedDay: null, wateredDays: [] };
+    return { tilled, cropId: null, plantedDay: null, wateredDays: [], fertilized: false };
   }
-  return { tilled, cropId, plantedDay, wateredDays };
+  return { tilled, cropId, plantedDay, wateredDays, fertilized };
 }
 
 /** 供界面复用的动作名（避免场景层再写一份文案表） */

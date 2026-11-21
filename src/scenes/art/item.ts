@@ -356,5 +356,22 @@ export function makePickupTextures(scene: Phaser.Scene): Record<string, string> 
       g.fillStyle(0x22301f);
       g.fillRect(14, 8, 2, 2);
     }),
+    // 铜矿石（2026-11-21 矿洞）：灰岩块 + 铜色矿斑 + 深色描边底，一眼区别于普通石料
+    ore: make('ore', (g) => {
+      g.fillStyle(0x3a3f45);
+      g.fillRect(3, 8, 14, 9);
+      g.fillRect(5, 6, 10, 2);
+      g.fillStyle(0x6e7681);
+      g.fillRect(4, 8, 12, 7);
+      g.fillRect(6, 6, 8, 2);
+      g.fillStyle(0x9aa3ad);
+      g.fillRect(5, 7, 4, 3);
+      g.fillStyle(0xc47a3a);
+      g.fillRect(9, 9, 3, 3);
+      g.fillRect(13, 12, 2, 2);
+      g.fillRect(6, 12, 2, 2);
+      g.fillStyle(0xe09a52);
+      g.fillRect(10, 10, 1, 1);
+    }),
   };
 }

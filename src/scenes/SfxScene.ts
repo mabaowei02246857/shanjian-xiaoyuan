@@ -135,7 +135,12 @@ export class SfxScene extends Phaser.Scene {
       this.unsubscribers.push(
         bus.on(event as never, () => {
           if (!this.unlocked) return;
-          this.playOne(mapping.file, mapping.synth ?? null, mapping.volume);
+          // 配了变体的（如浇水水花）按组轮换，避免同一采样反复播出复读感
+          if (mapping.variants && mapping.variants.length > 0) {
+            this.playList(`sfx:${event}`, mapping.variants, mapping.synth ?? null, mapping.volume);
+          } else {
+            this.playOne(mapping.file, mapping.synth ?? null, mapping.volume);
+          }
         }),
       );
     }
@@ -294,7 +299,7 @@ export class SfxScene extends Phaser.Scene {
       const next = this.nextVariant(cursorKey, usable);
       try {
         this.sound.play(`${AUDIO_BASE}/${next}`, {
-          volume: volume * this.normalize(next) * audio.effective('sfx'),
+          volume: this.clampGain(volume * this.normalize(next) * audio.effective('sfx')),
         });
         this.logPlay(next);
         return;
@@ -316,6 +321,17 @@ export class SfxScene extends Phaser.Scene {
   }
 
   /**
+   * 操作音最终增益封顶到 1。
+   *
+   * 归一化系数按「把原始 RMS 拉到目标电平」算，个别极轻素材（浇水 7.0、雨声 6.0）
+   * 系数偏大，再叠映射表音量与通道音量后乘积可能超过 1 —— WebAudio 增益 >1 不会
+   * 变响，只会把波形削成方波，听感就是杂音/刺耳。这里统一夹到 1。
+   */
+  private clampGain(v: number): number {
+    return Math.min(1, Math.max(0, v));
+  }
+
+  /**
    * 播一个音效：**优先 mp3（音质好），不可用时回落到合成音**。
    *
    * 合成音的音量走 sfxBus（它的增益里已经含了通道音量），
@@ -327,7 +343,7 @@ export class SfxScene extends Phaser.Scene {
     if (key && this.cache.audio.exists(key)) {
       try {
         this.sound.play(key, {
-          volume: volume * (file ? this.normalize(file) : 1) * audio.effective('sfx'),
+          volume: this.clampGain(volume * (file ? this.normalize(file) : 1) * audio.effective('sfx')),
         });
         this.logPlay(key);
         return;
