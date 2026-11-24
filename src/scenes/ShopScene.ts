@@ -10,6 +10,7 @@ import { BUYBACK_LIMIT, BUYBACK_MULTIPLIER, buybackItemId, MATERIAL_PACKS } from
 import type { MaterialPackKind } from '../data/services';
 import { addText, applyModalScale } from './renderScale';
 import { PRODUCE_ART, SEED_ART } from './art/cropArt';
+import { ITEM_ART } from './art/itemArt';
 import { UI } from './ui/theme';
 
 /**
@@ -276,7 +277,13 @@ export class ShopScene extends Phaser.Scene {
       this.addRowPrice(LEFT_X + COL_W - 200, rowY, `${item.price} 文`);
 
       this.addRowButton(LEFT_X + COL_W - 128, rowY, '买 1', COLOR_BTN_BUY, () => this.buy(itemId, 1));
-      this.addRowButton(LEFT_X + COL_W - 66, rowY, '买 5', COLOR_BTN_BUY, () => this.buy(itemId, 5));
+      this.addRowButton(
+        LEFT_X + COL_W - 66,
+        rowY,
+        '买 5',
+        COLOR_BTN_BUY,
+        (p) => this.buy(itemId, p?.event?.shiftKey ? 10 : 5),
+      );
 
       // 顺手标一句生长天数，让「买哪个」这件事有依据。
       // 大田作物（玉米/小麦/高粱）再补一句「农田种」：种子都摆在一起，
@@ -284,7 +291,7 @@ export class ShopScene extends Phaser.Scene {
       this.addRowSubText(
         textX,
         rowY,
-        crop.fieldCrop ? `${crop.growDays} 日成熟 · 农田` : `${crop.growDays} 日成熟`,
+        `${crop.growDays} 日成熟${crop.fieldCrop ? ' · 农田' : ''} · Shift 买 10`,
         UI.font.greenInk,
       );
     });
@@ -349,9 +356,9 @@ export class ShopScene extends Phaser.Scene {
 
   /** 行内物品插画图标；非作物物品（鱼饵 / 鱼 / 采集 / 加工品）无专属图，返回 false 留空 */
   private addRowIcon(x: number, rowY: number, item: ItemConfig): boolean {
-    let key: string | null = null;
-    if (item.kind === 'seed') key = SEED_ART[item.cropId]?.key ?? null;
-    else if (item.kind === 'produce' && /^C\d{2}$/.test(item.cropId)) {
+    let key: string | null = ITEM_ART[item.id]?.key ?? null;
+    if (!key && item.kind === 'seed') key = SEED_ART[item.cropId]?.key ?? null;
+    else if (!key && item.kind === 'produce' && /^C\d{2}$/.test(item.cropId)) {
       key = PRODUCE_ART[item.cropId]?.key ?? null;
     }
     if (!key || !this.textures.exists(key)) return false;
@@ -384,24 +391,38 @@ export class ShopScene extends Phaser.Scene {
     );
   }
 
-  private addRowButton(x: number, rowY: number, label: string, fill: number, onClick: () => void): void {
-    const rect = this.add
-      .rectangle(x, rowY + (ROW_H - 6) / 2, ROW_BTN_W, ROW_BTN_H, fill, 0.95)
+  private addRowButton(
+    x: number,
+    rowY: number,
+    label: string,
+    fill: number,
+    onClick: (pointer: Phaser.Input.Pointer) => void,
+  ): void {
+    const rowH = ROW_H - 6;
+    const cy = rowY + rowH / 2;
+    const visual = this.add
+      .rectangle(x, cy, ROW_BTN_W, ROW_BTN_H, fill, 0.95)
       .setOrigin(0, 0.5);
-    rect.setStrokeStyle(1, COLOR_STROKE, 0.8);
-    rect.setInteractive({ useHandCursor: true });
-    rect.on('pointerdown', onClick);
+    visual.setStrokeStyle(1, COLOR_STROKE, 0.8);
+    // 交互热区与视觉按钮分离：纵向撑满整行背景（视觉按钮 34 高、行背景 36 高），
+    // 落点更宽容；横向不扩——相邻买/卖按钮间隙仅 8px，加宽会互相吃热区造成误触。
+    const hit = this.add
+      .rectangle(x, cy, ROW_BTN_W, rowH, 0xffffff, 0.001)
+      .setOrigin(0, 0.5);
+    hit.setInteractive({ useHandCursor: true });
+    hit.on('pointerdown', (pointer: Phaser.Input.Pointer) => onClick(pointer));
     // 悬停提亮：买/卖按钮小，若没有 hover 反馈，快速操作时很难确认指针落在哪颗按钮上
-    rect.on('pointerover', () => rect.setFillStyle(fill === COLOR_BTN_BUY ? 0x5f7749 : 0xc8734d, 1));
-    rect.on('pointerout', () => rect.setFillStyle(fill, 0.95));
+    hit.on('pointerover', () => visual.setFillStyle(fill === COLOR_BTN_BUY ? 0x5f7749 : 0xc8734d, 1));
+    hit.on('pointerout', () => visual.setFillStyle(fill, 0.95));
 
-    const text = addText(this, x + ROW_BTN_W / 2, rowY + (ROW_H - 6) / 2, label, {
+    const text = addText(this, x + ROW_BTN_W / 2, cy, label, {
       fontFamily: FONT_FAMILY,
       fontSize: '13px',
       color: UI.font.onDark,
     }).setOrigin(0.5, 0.5);
 
-    this.dynamic.add(rect);
+    this.dynamic.add(visual);
+    this.dynamic.add(hit);
     this.dynamic.add(text);
   }
 

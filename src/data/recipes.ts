@@ -115,6 +115,20 @@ export const RECIPES: readonly Recipe[] = [
     cost: [{ itemId: FISH_ID, qty: 1 }],
     outcome: { kind: 'item', itemId: PROCESSED_IDS.fishDried, qty: 1 },
   },
+  {
+    id: 'livestock-hay',
+    name: '草料',
+    desc: '喂牲口的基础口粮，2 份纤维搓 1 份',
+    cost: [{ itemId: MATERIAL_IDS.fiber, qty: 2 }],
+    outcome: { kind: 'item', itemId: MATERIAL_IDS.hay, qty: 1 },
+  },
+  {
+    id: 'livestock-feed',
+    name: '精饲料',
+    desc: '1 份玉米磨成精料，比草料更合牲口胃口',
+    cost: [{ itemId: produceId('C04'), qty: 1 }],
+    outcome: { kind: 'item', itemId: MATERIAL_IDS.feed, qty: 1 },
+  },
 ];
 
 /** 按编号取配方 */

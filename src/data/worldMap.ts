@@ -25,11 +25,11 @@ import { GRID_ORIGIN_Y, REGION_ROWS, TILE, VIEW_HEIGHT, VIEW_WIDTH, WORLD_HEIGHT
 /** 每个区域的高度（像素）= 一屏。见 config.ts 的 REGION_ROWS */
 export const REGION_HEIGHT = REGION_ROWS * TILE;
 
-export const REGION_IDS = ['yard', 'room', 'village', 'river', 'n1', 'n2', 'n3', 'field'] as const;
+export const REGION_IDS = ['yard', 'room', 'village', 'river', 'n1', 'n2', 'n3', 'field', 'cave', 'market'] as const;
 export type RegionId = (typeof REGION_IDS)[number];
 
-/** 室内区域：自家屋内与三间邻居室内。室内隐藏户外工具条、脚步声/门音效按室内处理。 */
-export const INTERIOR_REGION_IDS: readonly RegionId[] = ['room', 'n1', 'n2', 'n3'];
+/** 室内区域：自家屋内、三间邻居室内与矿洞。室内隐藏户外工具条、脚步声/门音效按室内处理。 */
+export const INTERIOR_REGION_IDS: readonly RegionId[] = ['room', 'n1', 'n2', 'n3', 'cave'];
 
 export interface RegionSpec {
   id: RegionId;
@@ -41,7 +41,7 @@ export interface RegionSpec {
 }
 
 /**
- * 八个区域 —— 上下相接，每个正好一屏。
+ * 九个区域 —— 上下相接，每个正好一屏。
  *
  * 为什么是「一屏一区」而不是「一张大地图」：见 config.ts 里 WORLD_HEIGHT 的注释。
  * 一句话：拼接会让每一区都留下一段走不到的边，看起来像被隐形的墙挡住。
@@ -50,8 +50,10 @@ export interface RegionSpec {
  * （room）同属室内模型：四周留一圈墙，可走区比本区小一圈。
  *
  * field（2026-11-21 追加）：专门的农田屏，只种玉米/小麦/高粱这类大田作物。
+ * cave（2026-11-21 追加）：村西洞口走进去的小矿洞，与室内同模型，四周岩壁围合。
+ * market（2026-11-22 追加）：村东走门进去的乡集一屏，露天模型，杂货摊位与戏台都在这屏。
  * 追加在世界末尾而不是插在中间，是为了**一格都不动**既有区域的行号 ——
- * 院子/屋内/村/河边/三座村屋的坐标与门户早已验证过，整体下移会大面积失效。
+ * 院子/屋内/村/河边/三座村屋/农田的坐标与门户早已验证过，整体下移会大面积失效。
  */
 export const REGIONS: Record<RegionId, RegionSpec> = {
   yard: { id: 'yard', name: '院子', row: 0, top: 0 },
@@ -62,6 +64,8 @@ export const REGIONS: Record<RegionId, RegionSpec> = {
   n2: { id: 'n2', name: '阿云家', row: 100, top: 3200 },
   n3: { id: 'n3', name: '小满家', row: 120, top: 3840 },
   field: { id: 'field', name: '农田', row: 140, top: 4480 },
+  cave: { id: 'cave', name: '矿洞', row: 160, top: 5120 },
+  market: { id: 'market', name: '集市', row: 180, top: 5760 },
 };
 
 /** 遍历顺序（小地图与测试用它） */
@@ -202,12 +206,21 @@ function onCoopFence(x: number, y: number): boolean {
  * 范围取两块的外包（30–49 列 / 41–57 行），中间那道分界的深色地面一并去掉。
  */
 export const WOODS_RECT: Rect = { x1: 30, y1: 41, x2: 49, y2: 57 };
-export const MARKET_RECT: Rect = { x1: 30, y1: 55, x2: 44, y2: 58 }; // 集市（风景）
+/** 村东预留空地（2026-11-22 改名）：原「集市风景块」，集市已独立成屏，这里只留泥地底色 */
+export const VILLAGE_STALL_RECT: Rect = { x1: 30, y1: 55, x2: 44, y2: 58 };
 export const DOCK_RECT: Rect = { x1: 30, y1: 63, x2: 40, y2: 69 }; // 渡口（河岸东）
-// 矿洞与戏台（2026-11-21）：都在邻居村一屏内 —— 矿洞占村西碎石场，戏台占村中空地。
-// 河边仍是户外可达链的最后一站，这两处不往河边之后排。
+// 矿洞（2026-11-21）：村西碎石场。戏台（2026-11-22）迁入独立集市屏，不再占村中空地。
 export const MINE_RECT: Rect = { x1: 3, y1: 50, x2: 12, y2: 58 };
-export const STAGE_RECT: Rect = { x1: 14, y1: 47, x2: 19, y2: 52 };
+
+/**
+ * 集市屏（2026-11-22 追加第 10 区）：露天乡集，可走区铺满整屏（与院子/村/河同模型）。
+ * 杂货摊位在屏西、戏台在屏东；北墙首行 180 的门洞格由 DOORS 特判放行。
+ */
+export const MARKET_RECT: Rect = { x1: 0, y1: 180, x2: COLS, y2: 199 };
+/** 集市屏西侧的杂货摊位区块（E 开货郎面板买卖） */
+export const MARKET_STALL_RECT: Rect = { x1: 7, y1: 183, x2: 17, y2: 188 };
+/** 集市屏东侧的戏台区块（空格触发看戏，entertain 花钱 + 邻里好感） */
+export const STAGE_RECT: Rect = { x1: 28, y1: 183, x2: 35, y2: 188 };
 
 /**
  * 农田屏（2026-11-21）：独立一屏，只种玉米/小麦/高粱。
@@ -229,6 +242,13 @@ export const FIELD_PIXEL_RECT = {
 };
 
 /**
+ * 矿洞室内（2026-11-21 追加第 9 区；2026-11-22 收窄为封闭小室）：
+ * 不再铺满整区宽，而是一间四周岩壁围合的小室，可走区只占本区居中偏左一段。
+ * 洞口门格开在北墙首行（160 行），由门格特判放行。
+ */
+export const CAVE_RECT: Rect = { x1: 3, y1: 161, x2: 18, y2: 178 };
+
+/**
  * 院子北口通往农田的那扇门（门洞格 / 门前格）。
  *
  * 2026-11-21 第二轮：从第 0 行挪到第 1 行 —— 门扇是「门槛之上 40px」，
@@ -247,6 +267,8 @@ const WALKABLE_RECTS: readonly Rect[] = [
   PORCH_RECT,
   ...NEIGHBOR_ROOM_RECTS,
   FIELD_RECT,
+  CAVE_RECT,
+  MARKET_RECT,
 ];
 
 /** 自家农舍的占地：屋宽 112、高 100，底面在 y=118 → 格 13..16、0..3 */
@@ -377,6 +399,37 @@ export const DOORS: readonly DoorSpec[] = [
     to: { x: YARD_FIELD_GATE.x, y: YARD_FIELD_GATE.y + 2 },
     face: 'down',
     msg: '回到院子。菜畦就在南边',
+  },
+  // 村西洞口 ↔ 矿洞室内（2026-11-21）。洞口开在村西山坡，门格在洞口那一格；
+  // 洞内门格开在北墙首行，落点 +2 行避开门槛格（落地即被二次判定的老坑）。
+  {
+    at: { x: 8, y: 51 },
+    to: { x: 8, y: REGIONS.cave.row + 2 },
+    face: 'down',
+    msg: '钻进矿洞。洞里的矿石可以反复敲，今天还有开采次数',
+  },
+  {
+    at: { x: 8, y: REGIONS.cave.row },
+    to: { x: 8, y: 53 },
+    face: 'down',
+    msg: '从矿洞出来，回到村西山坡',
+  },
+  // 村东 ↔ 集市屏（2026-11-22 路线 A）：村东空地推门进乡集一屏；
+  // 集市侧门格开在北墙首行，落点 +2 行避开门槛格（落地即被二次判定的老坑）。
+  {
+    at: { x: 37, y: 58 },
+    to: { x: 37, y: REGIONS.market.row + 2 },
+    face: 'down',
+    msg: '来到集市。西侧货摊按 E 买卖，东侧戏台可以看戏',
+  },
+  {
+    at: { x: 37, y: REGIONS.market.row },
+    // 回村落点从门前格 (37,59) 西错一格到 (36,59)：村屏南缘第 59 行已是可走区最南行，
+    // 南面第 60 行属河边屏不能落；原先落点正压在村侧那扇门的门前格上，松手朝北一步
+    // 就再次开门回集市，是「两屏来回穿梭」观感的来源。横向错开一格即脱离门前判定。
+    to: { x: 36, y: 59 },
+    face: 'down',
+    msg: '回到村里',
   },
 ];
 

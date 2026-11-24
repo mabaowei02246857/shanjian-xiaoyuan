@@ -115,6 +115,10 @@ export const MATERIAL_IDS = {
   stone: 'material:stone',
   /** 木料：拾枯枝得到 */
   wood: 'material:wood',
+  /** 草料：2 份纤维搓 1 份，喂牲口的基础口粮（B3 畜牧） */
+  hay: 'material:hay',
+  /** 精饲料：玉米磨制，比草料心情增益更高（B3 畜牧） */
+  feed: 'material:feed',
 } as const;
 
 /**
@@ -152,6 +156,17 @@ export const AGED_IDS = {
 
 /** 渡口撒网才网得到的大鱼（2026-11-20）：深水才有，河边抛竿钓不上来 */
 export const BIG_FISH_ID = 'produce:bigfish';
+
+/**
+ * 畜牧产物（B3，2026-11-21 主人口径：猪出猪肉、牛出牛肉）。
+ * 与鸡蛋同属可售出的收成，复用既有货郎交易路径，不另开定价口。
+ */
+export const LIVESTOCK_IDS = {
+  /** 猪肉：猪圈产出 */
+  pork: 'produce:pork',
+  /** 牛肉：牛棚产出 */
+  beef: 'produce:beef',
+} as const;
 
 /** 铜矿石（2026-11-21 矿洞）：矿洞敲矿石点所得，比石料值钱，是「下矿」这条收入线的物证 */
 export const ORE_ID = 'material:ore';
@@ -237,6 +252,13 @@ const MISC_ITEMS: readonly ItemConfig[] = [
   { id: MATERIAL_IDS.stone, kind: 'material', cropId: 'material', name: '石料', price: 4, desc: '搬石头得来的。按 C 制造：做木箱、大号水壶都要它' },
   { id: MATERIAL_IDS.wood, kind: 'material', cropId: 'material', name: '木料', price: 5, desc: '捡枯枝得来的 —— 修水车要 20 份（终局条件），也能做木箱、大号水壶' },
   { id: ORE_ID, kind: 'material', cropId: 'material', name: '铜矿石', price: 16, desc: '村西矿洞敲矿石得来的，比石料值钱' },
+
+  // 畜牧喂养物（B3）：草料是基础口粮，精饲料增益更高；二者都是物资，留着喂牲口。
+  { id: MATERIAL_IDS.hay, kind: 'material', cropId: 'material', name: '草料', price: 2, desc: '割下晒干的草，喂牲口的基础口粮。按 C 制造：2 份纤维搓 1 份' },
+  { id: MATERIAL_IDS.feed, kind: 'material', cropId: 'material', name: '精饲料', price: 8, desc: '玉米磨成的精料，比草料更合牲口胃口，喂了心情涨得更快' },
+  // 畜牧产物：猪出猪肉、牛出牛肉，货郎按牌价收（对标鱼干 22 / 河鲤 30）
+  { id: LIVESTOCK_IDS.pork, kind: 'produce', cropId: 'wild', name: '猪肉', price: 22 },
+  { id: LIVESTOCK_IDS.beef, kind: 'produce', cropId: 'wild', name: '牛肉', price: 30 },
 ];
 
 /**
@@ -290,11 +312,13 @@ export function produceItemOf(cropId: string): ItemConfig {
 /** 图鉴收录分组 */
 export type CollectionGroup = 'crop' | 'fish' | 'forage' | 'processed';
 
-/** 野外采集（山果 / 蘑菇 / 鸡蛋，不含加工品） */
+/** 野外采集与畜牧产物（山果 / 蘑菇 / 鸡蛋 / 猪肉 / 牛肉，不含加工品） */
 const FORAGE_IDS: ReadonlySet<string> = new Set([
   WILD_IDS.berry,
   WILD_IDS.egg,
   WILD_IDS.mushroom,
+  LIVESTOCK_IDS.pork,
+  LIVESTOCK_IDS.beef,
 ]);
 
 /** 加工成品（酱菜 + A2 四成品） */

@@ -17,13 +17,14 @@ import { DOORS, NPC_SPOTS, ORIGIN_X, REGIONS, REGION_HEIGHT, INTERIOR_REGION_IDS
 import { HELP_SECTIONS } from '../data/help';
 import { playerPos } from '../session';
 import { domMetricsPanel } from '../dom/metricsPanel';
-import { audio, craft, createNewSlot, deleteSlotById, economy, enterSlot, fishJournal, flags, hotbar, inventory, relation, restartGame, save, time, upgrades } from '../context';
+import { animal, audio, collectAnimalProduct, collection, craft, createNewSlot, deleteSlotById, economy, enterSlot, fishJournal, flags, hotbar, inventory, relation, restartGame, save, sellAnimal, skill, time, upgrades } from '../context';
 import type { SlotInfo } from '../systems/saveSystem';
 import { RECIPES } from '../data/recipes';
 import { FISHES, RARITY_COLOR, fishConditionText } from '../data/fish';
 import { AUDIO_CHANNELS, CHANNEL_LABELS, formatVolume } from '../systems/audioSettings';
 import type { AudioChannel } from '../systems/audioSettings';
-import { ITEM_BY_ID, type ItemConfig } from '../data/items';
+import { ITEM_BY_ID, collectionTotalOf, type CollectionGroup, type ItemConfig } from '../data/items';
+import { moodTier, speciesDef } from '../data/animals';
 import { NPCS } from '../data/npcs';
 import { SEASONS, TOTAL_DAYS } from '../data/seasons';
 import { TOOLS, type ToolId } from '../data/tools';
@@ -32,8 +33,10 @@ import { currentGuide, firstActionReward, type Milestone } from '../systems/onbo
 import { FARM_COLS, FARM_ROWS } from '../systems/farmSystem';
 import { INVENTORY_SLOTS } from '../systems/inventorySystem';
 import { SPEED_OPTIONS } from '../systems/timeSystem';
+import { LEVEL_THRESHOLDS, SKILL_LABEL } from '../data/skills';
 import { makeToolTextures, TOOL_ICON, TOOL_ICON_SOURCE_SIZE } from './art';
 import { PRODUCE_ART, SEED_ART } from './art/cropArt';
+import { ITEM_ART } from './art/itemArt';
 import {
   BUTTON_W,
   HOTBAR_WIDTH,
@@ -80,6 +83,24 @@ const SLOT_STROKE_SELECTED = UI.colors.strokeGold;
 const SWATCH_SEED = 0x9ab779;
 const SWATCH_PRODUCE = 0xd6a53d;
 
+/** 图鉴面板标签：四个收集分组 + 成就页 */
+type CollectionTab = CollectionGroup | 'achievements';
+
+const COLLECTION_GROUP_LABEL: Record<CollectionGroup, string> = {
+  crop: '作物',
+  fish: '鱼',
+  forage: '采集',
+  processed: '加工',
+};
+
+const COLLECTION_TABS: ReadonlyArray<{ key: CollectionTab; label: string }> = [
+  { key: 'crop', label: '作物' },
+  { key: 'fish', label: '鱼' },
+  { key: 'forage', label: '采集' },
+  { key: 'processed', label: '加工' },
+  { key: 'achievements', label: '成就' },
+];
+
 
 /**
  * 界面层深度：菜单是**入口**，从它打开的面板是**内容**。
@@ -116,6 +137,10 @@ const MINIMAP_CHIPS: ReadonlyArray<{ id: string; label: string; band: number; fr
   { id: 'n1', label: '陈', band: 1, frac: 0.25 },
   { id: 'n2', label: '云', band: 1, frac: 0.5 },
   { id: 'n3', label: '满', band: 1, frac: 0.75 },
+  { id: 'cave', label: '矿', band: 1, frac: 0.92 },
+  // 集市虽从村东进门，但村侧标列已排陈/云/满/矿四枚，再加一枚纵向叠字；
+  // 故挂最末河边带旁独占一行，方位上同为村外远郊。
+  { id: 'market', label: '集', band: 2, frac: 0.5 },
 ];
 const MINIMAP_H = Math.round(MINIMAP_SCALE * REGION_HEIGHT * MINIMAP_OUTDOOR.length);
 const MINIMAP = {
@@ -182,7 +207,7 @@ export class UIScene extends Phaser.Scene {
   private craftPanel?: Phaser.GameObjects.Container;
   private craftRows: Array<{
     id: string;
-    cost: Phaser.GameObjects.Text;
+    cost: Phaser.GameObjects.Text[];
     button: Phaser.GameObjects.Rectangle;
     buttonLabel: Phaser.GameObjects.Text;
   }> = [];
@@ -190,6 +215,36 @@ export class UIScene extends Phaser.Scene {
   // ---- 鱼图鉴面板（v2 N16）----
   private fishPanel?: Phaser.GameObjects.Container;
   private fishRows: Array<{ state: Phaser.GameObjects.Text }> = [];
+
+  // ---- 图鉴与成就面板（A7 界面接入）----
+  /** 分组标签键：四组收集 + 成就页 */
+  private collectionTab: CollectionTab = 'crop';
+  private collectionPanel?: Phaser.GameObjects.Container;
+  private collectionHeader?: Phaser.GameObjects.Text;
+  private collectionRows: Array<{ name: Phaser.GameObjects.Text; state: Phaser.GameObjects.Text }> = [];
+  private collectionTabs: Array<{ rect: Phaser.GameObjects.Rectangle; label: Phaser.GameObjects.Text; key: CollectionTab }> = [];
+
+  // ---- 技能等级面板（B5 界面接入）：四条技能线等级 + 经验进度，纯展示无奖励 ----
+  private skillPanel?: Phaser.GameObjects.Container;
+  private skillRows: Array<{
+    name: Phaser.GameObjects.Text;
+    level: Phaser.GameObjects.Text;
+    bar: Phaser.GameObjects.Rectangle;
+    fill: Phaser.GameObjects.Rectangle;
+    note: Phaser.GameObjects.Text;
+  }> = [];
+
+  // ---- 牲畜信息面板（B3 阶段 2）：右键牲口打开，可收产物 / 售卖 ----
+  private animalPanel?: Phaser.GameObjects.Container;
+  /** 当前查看的牲口 id；null = 面板未指向任何牲口 */
+  private animalPanelId: string | null = null;
+  private animalTitle?: Phaser.GameObjects.Text;
+  private animalMoodText?: Phaser.GameObjects.Text;
+  private animalStatusText?: Phaser.GameObjects.Text;
+  private animalProductText?: Phaser.GameObjects.Text;
+  private animalCollectBtn?: Phaser.GameObjects.Rectangle;
+  private animalCollectLabel?: Phaser.GameObjects.Text;
+  private animalSellLabel?: Phaser.GameObjects.Text;
 
   // ---- 音量设置面板（需求 9）----
   private volumePanel?: Phaser.GameObjects.Container;
@@ -258,6 +313,8 @@ export class UIScene extends Phaser.Scene {
   private slotKeyHandler?: (e: KeyboardEvent) => void;
   /** 「删除时空」的二步确认：第一次点只亮警告，3 秒内再点才真的删 */
   private slotDeleteConfirm: { id: string; at: number } | null = null;
+  /** 导入存档用的隐藏文件选择框（懒创建，Phaser 无原生文件选择 API） */
+  private saveFileInput?: HTMLInputElement;
   /** 登记所有关闭叉号：面板归属 + 坐标 + 命中区（供测试断言统一性） */
   private closeButtons: Array<{
     panel: Phaser.GameObjects.Container;
@@ -380,6 +437,9 @@ export class UIScene extends Phaser.Scene {
     if (id === 'craft') return this.craftPanel?.visible ?? false;
     if (id === 'volume') return this.volumePanel?.visible ?? false;
     if (id === 'help') return this.helpPanel?.visible ?? false;
+    if (id === 'fish') return this.fishPanel?.visible ?? false;
+    if (id === 'collection') return this.collectionPanel?.visible ?? false;
+    if (id === 'skill') return this.skillPanel?.visible ?? false;
     return this.menuPanel?.visible ?? false;
   }
 
@@ -450,6 +510,9 @@ export class UIScene extends Phaser.Scene {
     this.createVolumeControl();
     this.createCraftPanel();
     this.createFishPanel();
+    this.createCollectionPanel();
+    this.createSkillPanel();
+    this.createAnimalPanel();
     this.createHelpPanel();
     this.createMenuPanel();
     this.createSlotPanel();
@@ -492,6 +555,14 @@ export class UIScene extends Phaser.Scene {
       }),
       bus.on('money:changed', (p) => this.renderMoney(p.money)),
       bus.on('ui:message', (p) => this.showMessage(p.text, p.kind, p.ttlMs)),
+      // 成就首次达成：弹一条解锁提示，比普通反馈稍久停留后自动淡出
+      bus.on('achievement:unlocked', (p) =>
+        this.showMessage(`成就达成 · ${p.label}`, 'success', 2800),
+      ),
+      // 技能跨档升级：弹一条升级提示（纯展示，不挂钩奖励）
+      bus.on('skill:leveledUp', (p) =>
+        this.showMessage(`技能升级 · ${SKILL_LABEL[p.skill]} Lv.${p.to}`, 'success', 2800),
+      ),
       bus.on('inventory:changed', () => this.renderHotbar()),
       bus.on('selection:changed', () => this.renderHotbar()),
       bus.on('audio:volumeChanged', () => this.renderVolumePanel()),
@@ -528,12 +599,18 @@ export class UIScene extends Phaser.Scene {
       }),
       bus.on('slot:entered', () => this.resetGuide()),
       bus.on('game:restarted', () => this.resetGuide()),
+      bus.on('slot:entered', () => this.closeAnimalPanel()),
+      bus.on('game:restarted', () => this.closeAnimalPanel()),
       bus.on('game:restarted', () => this.renderGoal()),
       bus.on('shop:opened', () => this.setBottomInteractive(false)),
       bus.on('shop:closed', () => this.setBottomInteractive(true)),
       // 点击场景里的邻居 → 开对话框。对话框是界面层的东西，
       // 与摊位一样收在本场景里启停，场景层只负责告诉我们「点了谁」
       bus.on('npc:interact', (p) => this.openDialogue(p.npcId)),
+      // 右键牲口 → 开信息面板；收产物后面板刷新，售出后关闭面板
+      bus.on('animal:inspect', (p) => this.openAnimalPanel(p.animalId)),
+      bus.on('animal:collected', () => this.refreshAnimalPanelIfOpen()),
+      bus.on('animal:sold', () => this.closeAnimalPanel()),
       // 秋分终局：开结算；结算里点「重开」则清档重开
       bus.on('festival:begin', () => this.openFestival()),
       bus.on('festival:restart', () => {
@@ -1053,6 +1130,449 @@ export class UIScene extends Phaser.Scene {
     });
   }
 
+  // ---- 图鉴与成就面板（A7 界面接入）----
+
+  private createCollectionPanel(): void {
+    const panel = this.anchor(this.add.container(0, 0).setVisible(false), 'center');
+    const pw = 460;
+    const px = (VIEW_WIDTH - pw) / 2;
+    const py = 52;
+    const headerH = 30;
+    const tabH = 28;
+    const rowH = 28;
+    const maxRows = 15;
+    const ph = headerH + tabH + 10 + rowH * maxRows + 10;
+
+    addPanelFrame(this, panel, px, py, pw, ph, { headerH });
+    panel.add(
+      addText(this, px + 14, py + 7, '图鉴 · 成就', {
+        fontFamily: FONT_FAMILY,
+        fontSize: '13px',
+        color: UI.font.text,
+      }),
+    );
+    this.closeButtonOwner = 'collection';
+    this.addCloseX(panel, px + pw - 16, py + 15, () => this.toggleCollectionPanel(false));
+
+    // 标签行：四个收集分组 + 成就页，横排五个小按钮
+    const tw = (pw - 28 - 4 * 6) / 5;
+    const tabY = py + headerH + 6;
+    COLLECTION_TABS.forEach((tab) => {
+      const i = COLLECTION_TABS.indexOf(tab);
+      const tx = px + 14 + i * (tw + 6);
+      const rect = this.add.rectangle(tx + tw / 2, tabY + tabH / 2, tw, tabH - 6, UI.colors.panelSoft, 0.96);
+      rect.setStrokeStyle(1, UI.colors.paperLine, 0.9);
+      rect.setInteractive({ useHandCursor: true });
+      rect.on('pointerdown', () => this.switchCollectionTab(tab.key));
+      const label = addText(this, tx + tw / 2, tabY + tabH / 2, tab.label, {
+        fontFamily: FONT_FAMILY,
+        fontSize: '12px',
+        color: UI.font.text,
+      }).setOrigin(0.5, 0.5);
+      panel.add(rect);
+      panel.add(label);
+      this.collectionTabs.push({ rect, label, key: tab.key });
+    });
+
+    this.collectionHeader = addText(this, px + 14, py + headerH + tabH + 4, '', {
+      fontFamily: FONT_FAMILY,
+      fontSize: '12px',
+      color: UI.font.goldInk,
+    });
+    panel.add(this.collectionHeader);
+
+    this.collectionPanel = panel;
+    this.renderCollectionPanel();
+  }
+
+  /** 切换标签页并就地重绘列表 */
+  private switchCollectionTab(key: CollectionTab): void {
+    if (key === this.collectionTab) return;
+    this.collectionTab = key;
+    this.renderCollectionPanel();
+  }
+
+  /** 按当前标签刷新标签高亮与列表行 */
+  private renderCollectionPanel(): void {
+    if (!this.collectionPanel) return;
+    const panel = this.collectionPanel;
+
+    // 清掉上一页的列表行（标签按钮常驻，不销毁）
+    for (const row of this.collectionRows) {
+      panel.remove(row.name, true);
+      panel.remove(row.state, true);
+    }
+    this.collectionRows = [];
+    this.refreshCollectionTabs();
+
+    const pw = 460;
+    const px = (VIEW_WIDTH - pw) / 2;
+    const py = 52;
+    const headerH = 30;
+    const tabH = 28;
+    const rowH = 28;
+    const listY = py + headerH + tabH + 22;
+
+    if (this.collectionTab === 'achievements') {
+      const achs = collection.achievements();
+      const doneCount = achs.filter((a) => a.done).length;
+      this.collectionHeader?.setText(`成就 ${doneCount}/${achs.length}`);
+      achs.forEach((ach, i) => {
+        const ry = listY + i * rowH;
+        const name = addText(this, px + 14, ry, ach.label, {
+          fontFamily: FONT_FAMILY,
+          fontSize: '12px',
+          color: UI.font.text,
+        });
+        const state = addText(this, px + pw - 16, ry, ach.done ? '已达成' : '未达成', {
+          fontFamily: FONT_FAMILY,
+          fontSize: '11px',
+          color: ach.done ? UI.font.goldInk : UI.font.dim,
+        }).setOrigin(1, 0);
+        panel.add(name);
+        panel.add(state);
+        this.collectionRows.push({ name, state });
+      });
+      return;
+    }
+
+    const group = this.collectionTab;
+    const ids = collectionTotalOf(group);
+    const prog = collection.progress()[group];
+    const collected = new Set(collection.collectedIds);
+    this.collectionHeader?.setText(`${COLLECTION_GROUP_LABEL[group]} ${prog.collected}/${prog.total}`);
+    ids.forEach((id, i) => {
+      const ry = listY + i * rowH;
+      const meta = ITEM_BY_ID.get(id);
+      const name = addText(this, px + 14, ry, meta?.name ?? id, {
+        fontFamily: FONT_FAMILY,
+        fontSize: '12px',
+        color: UI.font.text,
+      });
+      const got = collected.has(id);
+      const state = addText(this, px + pw - 16, ry, got ? '已收录' : '未收录', {
+        fontFamily: FONT_FAMILY,
+        fontSize: '11px',
+        color: got ? '#4f7f8d' : UI.font.dim,
+      }).setOrigin(1, 0);
+      panel.add(name);
+      panel.add(state);
+      this.collectionRows.push({ name, state });
+    });
+  }
+
+  /** 刷新标签按钮的选中/未选中外观 */
+  private refreshCollectionTabs(): void {
+    for (const t of this.collectionTabs) {
+      const active = t.key === this.collectionTab;
+      t.rect.setFillStyle(active ? UI.colors.panelMuted : UI.colors.panelSoft, active ? 1 : 0.96);
+      t.rect.setStrokeStyle(active ? 2 : 1, active ? UI.colors.strokeGold : UI.colors.paperLine, 0.9);
+      t.label.setColor(active ? UI.font.goldInk : UI.font.text);
+      t.label.setFontStyle(active ? 'bold' : 'normal');
+    }
+  }
+
+  /** 传值则显式开关（叉号用），不传则取反 */
+  toggleCollectionPanel(open?: boolean): void {
+    if (!this.collectionPanel) return;
+    const next = open ?? !this.collectionPanel.visible;
+    if (next === this.collectionPanel.visible) return;
+    if (next) {
+      this.renderCollectionPanel();
+      panelIn(this, this.collectionPanel);
+    } else {
+      this.collectionPanel.setVisible(false);
+    }
+    bus.emit(next ? 'journal:opened' : 'journal:closed', {});
+  }
+
+  // ---- 技能等级面板（B5 界面接入）：四条技能线等级 + 经验进度，纯展示无奖励 ----
+
+  private createSkillPanel(): void {
+    const panel = this.anchor(this.add.container(0, 0).setVisible(false), 'center');
+    const pw = 430;
+    const px = (VIEW_WIDTH - pw) / 2;
+    const py = 64;
+    const headerH = 30;
+    const rowH = 58;
+    const rows = skill.progress();
+    const ph = headerH + 10 + rowH * rows.length;
+
+    addPanelFrame(this, panel, px, py, pw, ph, { headerH });
+    panel.add(
+      addText(this, px + 14, py + 7, '技能 · 成长', {
+        fontFamily: FONT_FAMILY,
+        fontSize: '13px',
+        color: UI.font.text,
+      }),
+    );
+    this.closeButtonOwner = 'skill';
+    this.addCloseX(panel, px + pw - 16, py + 15, () => this.toggleSkillPanel(false));
+
+    this.skillPanel = panel;
+    this.renderSkillPanel();
+  }
+
+  /** 按当前技能进度重绘每行的等级、进度条与备注 */
+  private renderSkillPanel(): void {
+    if (!this.skillPanel) return;
+    const panel = this.skillPanel;
+
+    for (const row of this.skillRows) {
+      panel.remove(row.name, true);
+      panel.remove(row.level, true);
+      panel.remove(row.bar, true);
+      panel.remove(row.fill, true);
+      panel.remove(row.note, true);
+    }
+    this.skillRows = [];
+
+    const pw = 430;
+    const px = (VIEW_WIDTH - pw) / 2;
+    const py = 64;
+    const headerH = 30;
+    const rowH = 58;
+    const barW = pw - 28;
+    const listY = py + headerH + 10;
+
+    skill.progress().forEach((entry, i) => {
+      const ry = listY + i * rowH;
+      const name = addText(this, px + 14, ry, entry.label, {
+        fontFamily: FONT_FAMILY,
+        fontSize: '13px',
+        color: UI.font.text,
+      });
+      const level = addText(this, px + pw - 16, ry, `Lv. ${entry.level + 1}`, {
+        fontFamily: FONT_FAMILY,
+        fontSize: '12px',
+        color: UI.font.goldInk,
+      }).setOrigin(1, 0);
+
+      const bar = this.add
+        .rectangle(px + 14, ry + 24, barW, 10, UI.colors.progressBg, 1)
+        .setOrigin(0, 0);
+      const currentFloor = LEVEL_THRESHOLDS[entry.level] ?? 0;
+      const nextFloor = LEVEL_THRESHOLDS[entry.level + 1] ?? currentFloor;
+      const span = Math.max(1, nextFloor - currentFloor);
+      const pct = entry.maxed
+        ? 1
+        : Math.max(0, Math.min(1, (entry.xp - currentFloor) / span));
+      const fill = this.add
+        .rectangle(px + 14, ry + 24, barW * pct, 10, UI.colors.progress, 1)
+        .setOrigin(0, 0);
+
+      const noteText = entry.maxed
+        ? '已满级'
+        : `经验 ${entry.xp} · 再获 ${entry.toNext} 点升级`;
+      const note = addText(this, px + 14, ry + 38, noteText, {
+        fontFamily: FONT_FAMILY,
+        fontSize: '10px',
+        color: UI.font.dim,
+      });
+
+      panel.add([name, level, bar, fill, note]);
+      this.skillRows.push({ name, level, bar, fill, note });
+    });
+  }
+
+  /** 传值则显式开关（叉号用），不传则取反；复用 journal 只读面板闸门 */
+  toggleSkillPanel(open?: boolean): void {
+    if (!this.skillPanel) return;
+    const next = open ?? !this.skillPanel.visible;
+    if (next === this.skillPanel.visible) return;
+    if (next) {
+      this.renderSkillPanel();
+      panelIn(this, this.skillPanel);
+    } else {
+      this.skillPanel.setVisible(false);
+    }
+    bus.emit(next ? 'journal:opened' : 'journal:closed', {});
+  }
+
+  // ---- 牲畜信息面板（B3 阶段 2）----
+
+  /**
+   * 右键牲口弹出的信息面板：展示心情档位、今日饲喂状态与可收产物，
+   * 底部两个按钮分别收产物、整只出栏售卖。面板是模态浮层，打开时广播
+   * `animal:panel:opened`，FarmScene 收到后冻结下层输入。
+   */
+  private createAnimalPanel(): void {
+    const panel = this.anchor(this.add.container(0, 0).setVisible(false), 'center');
+    const pw = 300;
+    const px = (VIEW_WIDTH - pw) / 2;
+    const py = 80;
+    const ph = 150;
+
+    addPanelFrame(this, panel, px, py, pw, ph, { headerH: 28 });
+    panel.add(
+      addText(this, px + 14, py + 7, '牲口 · 生长情况', {
+        fontFamily: FONT_FAMILY,
+        fontSize: '13px',
+        color: UI.font.text,
+      }),
+    );
+    this.addCloseX(panel, px + pw - 16, py + 15, () => this.toggleAnimalPanel(false));
+
+    this.animalTitle = addText(this, px + 14, py + 34, '', {
+      fontFamily: FONT_FAMILY,
+      fontSize: '13px',
+      color: UI.font.goldInk,
+    });
+    panel.add(this.animalTitle);
+
+    this.animalMoodText = addText(this, px + 14, py + 56, '', {
+      fontFamily: FONT_FAMILY,
+      fontSize: '11px',
+      color: UI.font.dim,
+    });
+    panel.add(this.animalMoodText);
+
+    this.animalStatusText = addText(this, px + 14, py + 78, '', {
+      fontFamily: FONT_FAMILY,
+      fontSize: '11px',
+      color: UI.font.dim,
+    });
+    panel.add(this.animalStatusText);
+
+    this.animalProductText = addText(this, px + 14, py + 96, '', {
+      fontFamily: FONT_FAMILY,
+      fontSize: '11px',
+      color: UI.font.dim,
+    });
+    panel.add(this.animalProductText);
+
+    const bw = 120;
+    const bh = 24;
+    const by = py + 124;
+
+    // 收取产物：有配额才亮
+    const collectBtn = this.add.rectangle(px + 14 + bw / 2, by, bw, bh, SLOT_BG_EMPTY, 0.95);
+    collectBtn.setStrokeStyle(1, SLOT_STROKE, 0.9);
+    collectBtn.setInteractive({ useHandCursor: true });
+    collectBtn.on('pointerdown', () => this.doCollectAnimal());
+    panel.add(collectBtn);
+    const collectLabel = addText(this, px + 14 + bw / 2, by, '收取产物', {
+      fontFamily: FONT_FAMILY,
+      fontSize: '12px',
+      color: UI.font.onDarkDim,
+    }).setOrigin(0.5, 0.5);
+    panel.add(collectLabel);
+    this.animalCollectBtn = collectBtn;
+    this.animalCollectLabel = collectLabel;
+
+    // 整只售卖：售价取物种档案 sellPrice
+    const sellBtn = this.add.rectangle(px + pw - 14 - bw / 2, by, bw, bh, SLOT_BG_EMPTY, 0.95);
+    sellBtn.setStrokeStyle(1, SLOT_STROKE, 0.9);
+    sellBtn.setInteractive({ useHandCursor: true });
+    sellBtn.on('pointerdown', () => this.doSellAnimal());
+    panel.add(sellBtn);
+    const sellLabel = addText(this, px + pw - 14 - bw / 2, by, '售卖', {
+      fontFamily: FONT_FAMILY,
+      fontSize: '12px',
+      color: UI.font.onDarkDim,
+    }).setOrigin(0.5, 0.5);
+    panel.add(sellLabel);
+    this.animalSellLabel = sellLabel;
+
+    this.animalPanel = panel;
+  }
+
+  /** 右键场景牲口 → 定位并打开对应面板；查无此畜（已售出）给提示 */
+  private openAnimalPanel(animalId: string): void {
+    const snap = animal.byId(animalId);
+    if (!snap) {
+      this.showMessage('这只牲口不在栏里了', 'warn');
+      return;
+    }
+    this.animalPanelId = animalId;
+    if (!this.animalPanel) return;
+    this.renderAnimalPanel();
+    panelIn(this, this.animalPanel);
+    this.animalPanel.setDepth(PANEL_DEPTH);
+    bus.emit('animal:panel:opened', { animalId });
+  }
+
+  /** 传值则显式开关（叉号用），不传则取反 */
+  toggleAnimalPanel(open?: boolean): void {
+    if (!this.animalPanel) return;
+    const next = open ?? !this.animalPanel.visible;
+    if (next === this.animalPanel.visible) return;
+    if (next) {
+      this.renderAnimalPanel();
+      panelIn(this, this.animalPanel);
+    } else {
+      this.animalPanel.setVisible(false);
+      this.animalPanelId = null;
+    }
+    bus.emit(next ? 'animal:panel:opened' : 'animal:panel:closed', {});
+  }
+
+  /** 关闭面板（售出 / 切换时空等路径调用）；已关则幂等返回 */
+  private closeAnimalPanel(): void {
+    if (!this.animalPanel || !this.animalPanel.visible) return;
+    this.animalPanel.setVisible(false);
+    this.animalPanelId = null;
+    bus.emit('animal:panel:closed', {});
+  }
+
+  /** 面板正开着时按最新数据刷新；没开则不动 */
+  private refreshAnimalPanelIfOpen(): void {
+    if (this.animalPanel?.visible) this.renderAnimalPanel();
+  }
+
+  /** 按当前牲口快照刷新标题、心情、饲喂状态、产物与两个按钮可用态 */
+  private renderAnimalPanel(): void {
+    if (!this.animalPanel) return;
+    const snap = this.animalPanelId ? animal.byId(this.animalPanelId) : null;
+    if (!snap) {
+      this.closeAnimalPanel();
+      return;
+    }
+
+    const def = speciesDef(snap.species);
+    const tier = moodTier(snap.mood);
+    const seq = snap.id.split('-')[1] ?? '';
+    const productName = ITEM_BY_ID.get(snap.productItemId)?.name ?? '产物';
+
+    this.animalTitle?.setText(`${def.label}${seq ? ` · ${seq} 号` : ''}`);
+    this.animalMoodText?.setText(`心情：${tier.label}（${snap.mood}/5）· ${tier.desc}`);
+    this.animalStatusText?.setText(snap.fedToday ? '今日已喂' : '今日未喂');
+    this.animalProductText?.setText(snap.yield > 0 ? `可收：${productName} ×${snap.yield}` : '今日暂无可收产物');
+
+    const canCollect = snap.yield > 0;
+    this.animalCollectBtn?.setFillStyle(canCollect ? UI.colors.good : SLOT_BG_EMPTY, canCollect ? 1 : 0.6);
+    this.animalCollectBtn?.setStrokeStyle(1, canCollect ? UI.colors.strokeGold : SLOT_STROKE, canCollect ? 1 : 0.6);
+    this.animalCollectLabel?.setColor(canCollect ? UI.font.onDark : UI.font.onDarkDim);
+
+    this.animalSellLabel?.setText(`售卖 · ${def.sellPrice} 文`);
+  }
+
+  /** 收走当前牲口当日产物并入包；失败保留配额并提示原因 */
+  private doCollectAnimal(): void {
+    if (!this.animalPanelId) return;
+    const r = collectAnimalProduct(this.animalPanelId);
+    if (r.ok) {
+      const item = ITEM_BY_ID.get(r.itemId);
+      this.showMessage(`收了 ${item?.name ?? '产物'} ×${r.qty}`, 'success');
+      this.renderHotbar();
+    } else {
+      this.showMessage(r.reason, 'warn');
+    }
+    this.renderAnimalPanel();
+  }
+
+  /** 整只出栏售卖；成功后面板关闭（立绘由场景层 animal:sold 事件移除） */
+  private doSellAnimal(): void {
+    if (!this.animalPanelId) return;
+    const r = sellAnimal(this.animalPanelId);
+    if (r.ok) {
+      this.showMessage(`卖掉 ${r.label}，得 ${r.sellPrice} 文`, 'success');
+      this.closeAnimalPanel();
+    } else {
+      this.showMessage(r.reason, 'warn');
+    }
+  }
+
   /**
    * 制造面板（需求 13）：顶栏「制造」按钮（或按 C）打开。
    *
@@ -1067,9 +1587,12 @@ export class UIScene extends Phaser.Scene {
     // 容器自身的 x 从 0 起算、子对象用绝对坐标，所以位移量直接加在容器上即可
     const panel = this.anchor(this.add.container(0, 0).setVisible(false), 'right');
     const px = 400;
-    const py = 44;
+    const py = 40;
     const pw = 330;
-    const rowH = 54;
+    // 12 条配方若沿用 54px 行高，面板底边会落到 721、超出 640 视口约 80px，
+    // 末尾两行被切在屏外；收敛到 46px 后底边约 622，全部行可见且不相压。
+    const rowH = 46;
+    const COST_COL_W = 118;
 
     addPanelFrame(this, panel, px, py, pw, 24 + rowH * RECIPES.length, { headerH: 24 });
     panel.add(addText(this, px + 12, py + 6, '制造 · 杂物材料与农产品加工', {
@@ -1087,23 +1610,27 @@ export class UIScene extends Phaser.Scene {
         fontSize: '13px',
         color: UI.font.goldInk,
       }));
-      panel.add(addText(this, px + 12, ry + 17, recipe.desc, {
+      panel.add(addText(this, px + 12, ry + 15, recipe.desc, {
         fontFamily: FONT_FAMILY,
         fontSize: '10px',
         color: UI.font.dim,
       }));
 
-      const cost = addText(this, px + 12, ry + 32, '', {
-        fontFamily: FONT_FAMILY,
-        fontSize: '11px',
-        color: UI.font.dim,
+      // 材料按列摆放：名称与数量在同一列内，两项材料各占固定列宽，数量上下对齐
+      const costTexts = recipe.cost.map((_c, ci) => {
+        const cost = addText(this, px + 12 + ci * COST_COL_W, ry + 29, '', {
+          fontFamily: FONT_FAMILY,
+          fontSize: '11px',
+          color: UI.font.dim,
+        });
+        panel.add(cost);
+        return cost;
       });
-      panel.add(cost);
 
       const bw = 62;
       const bx = px + pw - bw / 2 - 10;
-      const by = ry + 20;
-      const button = this.add.rectangle(bx, by, bw, 24, SLOT_BG_EMPTY, 0.95);
+      const by = ry + 12;
+      const button = this.add.rectangle(bx, by, bw, 22, SLOT_BG_EMPTY, 0.95);
       button.setStrokeStyle(1, SLOT_STROKE, 0.9);
       button.setInteractive({ useHandCursor: true });
       button.on('pointerdown', () => this.doCraft(recipe.id));
@@ -1116,7 +1643,7 @@ export class UIScene extends Phaser.Scene {
       }).setOrigin(0.5, 0.5);
       panel.add(buttonLabel);
 
-      this.craftRows.push({ id: recipe.id, cost, button, buttonLabel });
+      this.craftRows.push({ id: recipe.id, cost: costTexts, button, buttonLabel });
     });
 
     this.craftPanel = panel;
@@ -1316,6 +1843,8 @@ export class UIScene extends Phaser.Scene {
         label: '时空管理',
         onClick: () => this.openSlotPanel(false),
       },
+      { label: '导出存档', onClick: () => this.exportSave() },
+      { label: '导入存档', onClick: () => this.importSave() },
     ];
 
     rows.forEach((row, i) => {
@@ -1582,6 +2111,74 @@ export class UIScene extends Phaser.Scene {
     this.refreshSlotRows();
   }
 
+  /** 导出当前激活槽为 JSON 文件下载；无激活槽（刚开新档未落盘）则提示 */
+  private exportSave(): void {
+    const json = save.exportJSON();
+    if (!json) {
+      this.showMessage('当前没有可导出的存档', 'warn');
+      return;
+    }
+    const filename = `山间小院-第${time.currentDay}天.json`;
+    const ok = this.downloadSaveFile(filename, json, 'application/json');
+    this.showMessage(ok ? '存档已导出为 JSON 文件' : '导出失败，浏览器拦截了下载', ok ? 'success' : 'warn');
+  }
+
+  /** 触发隐藏文件选择框，从 JSON 文件导入为一个新时空（不覆盖现有进度、不自动切入） */
+  private importSave(): void {
+    const input = this.ensureSaveFileInput();
+    // 重复选同一个文件不会再触发 change，先把 value 清空再打开选择框
+    input.value = '';
+    input.click();
+  }
+
+  /** 懒创建一次隐藏的 <input type="file">，Phaser 没有原生文件选择 API */
+  private ensureSaveFileInput(): HTMLInputElement {
+    if (this.saveFileInput) return this.saveFileInput;
+    const input = document.createElement('input');
+    input.type = 'file';
+    input.accept = 'application/json,.json';
+    input.style.display = 'none';
+    input.addEventListener('change', () => {
+      const file = input.files?.[0];
+      if (!file) return;
+      const reader = new FileReader();
+      reader.onload = () => {
+        const raw = typeof reader.result === 'string' ? reader.result : '';
+        const r = save.importJSON(raw, file.name.replace(/\.json$/i, ''));
+        if (r.ok) {
+          this.showMessage(`已导入「${r.slot.name}」，可在时空管理中进入`, 'success');
+          this.refreshSlotRows();
+        } else {
+          this.showMessage(r.reason, 'warn');
+        }
+      };
+      reader.onerror = () => this.showMessage('读取存档文件失败', 'warn');
+      reader.readAsText(file);
+    });
+    document.body.appendChild(input);
+    this.saveFileInput = input;
+    return input;
+  }
+
+  /** Blob + 临时 <a> 触发文件下载（file:// 单文件版同样有效） */
+  private downloadSaveFile(filename: string, text: string, mime: string): boolean {
+    try {
+      const blob = new Blob([text], { type: `${mime};charset=utf-8` });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = filename;
+      a.style.display = 'none';
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
   /** 进入命名模式：开始累积键盘输入 */
   private beginSlotNaming(): void {
     this.slotNaming = true;
@@ -1776,16 +2373,17 @@ export class UIScene extends Phaser.Scene {
       const done = recipe.outcome.kind === 'toolUpgrade' && upgrades[recipe.outcome.upgrade];
       const check = craft.check(recipe);
 
-      row.cost.setText(
-        recipe.cost
-          .map((c) => {
-            const have = inventory.countOf(c.itemId);
-            const name = c.itemId === 'material:fiber' ? '纤维' : c.itemId === 'material:stone' ? '石料' : c.itemId === 'material:wood' ? '木料' : '材料';
-            return `${name} ${have}/${c.qty}`;
-          })
-          .join('  '),
-      );
-      row.cost.setColor(check.ok ? UI.font.greenInk : '#a04e3b');
+      const costColor = check.ok ? UI.font.greenInk : '#a04e3b';
+      recipe.cost.forEach((c, ci) => {
+        const have = inventory.countOf(c.itemId);
+        const name = ITEM_BY_ID.get(c.itemId)?.name ?? '材料';
+        const costText = row.cost[ci];
+        if (!costText) return;
+        costText.setText(`${name} ${have}/${c.qty}`);
+        costText.setColor(costColor);
+      });
+      // 成本项少于列数时，多余的材料格清空，避免上一条配方的文字残留
+      for (let ci = recipe.cost.length; ci < row.cost.length; ci += 1) row.cost[ci].setText('');
 
       const usable = check.ok && !done;
       row.button.setFillStyle(usable ? UI.colors.good : SLOT_BG_EMPTY, usable ? 1 : 0.6);
@@ -1938,6 +2536,8 @@ export class UIScene extends Phaser.Scene {
       n2: 0x745a3c,
       n3: 0x5f4c34,
       field: 0x8f7b3f,
+      cave: 0x5a6058,
+      market: 0x9a7b3f,
     };
     MINIMAP_OUTDOOR.forEach((id, i) => {
       g.fillStyle(bandColor[id] ?? 0x5b7a4a, 0.95);
@@ -2311,8 +2911,10 @@ export class UIScene extends Phaser.Scene {
     if (this.menuPanel?.visible) this.renderMenuInfo();
   }
 
-  /** 物品对应的插画图标 key；鱼饵 / 鱼 / 物资 / 采集 / 加工品返回 null（回落色块） */
+  /** 物品对应的插画图标 key；未收录物品（鱼饵 / 鱼 / 其余物资采集加工品）返回 null（回落色块） */
   private cropIconKey(item: ItemConfig): string | null {
+    const itemArt = ITEM_ART[item.id];
+    if (itemArt) return itemArt.key;
     if (item.kind === 'seed') return SEED_ART[item.cropId]?.key ?? null;
     if (item.kind === 'produce' && /^C\d{2}$/.test(item.cropId)) {
       return PRODUCE_ART[item.cropId]?.key ?? null;

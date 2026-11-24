@@ -66,6 +66,10 @@ export const EVENT_SPECS: Readonly<Record<string, EventSpec>> = {
   'quest:fulfilled': { label: '完成委托', category: 'action' },
   'waterwheel:repaired': { label: '修好水车', category: 'action' },
   'facility:used': { label: '用设施', category: 'action' },
+  'feeder:filled': { label: '往槽里放料', category: 'action' },
+  'animal:fed': { label: '投喂牲口', category: 'action' },
+  'animal:collected': { label: '收取畜产物', category: 'action' },
+  'animal:sold': { label: '卖出牲口', category: 'action' },
 
   // —— 派生状态 ——
   'plot:stateChanged': { label: '地块状态变化', category: 'state' },

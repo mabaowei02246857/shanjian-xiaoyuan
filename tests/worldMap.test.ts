@@ -7,6 +7,7 @@ import { FACILITIES } from '../src/data/facilities';
 import {
   COOP_RECT,
   COOP_GATE,
+  CAVE_RECT,
   DOCK_RECT,
   DOORS,
   DOOR_ROOM,
@@ -18,7 +19,8 @@ import {
   FIELD_PIXEL_RECT,
   YARD_FIELD_GATE,
   MARKET_RECT,
-  MINE_RECT,
+  MARKET_STALL_RECT,
+  VILLAGE_STALL_RECT,
   NEIGHBOR_ROOM_RECTS,
   NPC_SPOTS,
   ORCHARD_RECT,
@@ -200,7 +202,7 @@ describe('世界骨架 —— 范围与自洽', () => {
       鸡舍外空地: COOP_RECT,
       晒场: WORKSHOP_RECT,
       林间: WOODS_RECT,
-      集市: MARKET_RECT,
+      村东空地: VILLAGE_STALL_RECT,
       渡口: DOCK_RECT,
     };
     for (const [name, r] of Object.entries(east)) {
@@ -362,7 +364,7 @@ describe('一屏一区 —— 每个区域都要走得到屏幕的四条边', ()
       workshop: WORKSHOP_RECT,
       woods: WOODS_RECT,
       dock: DOCK_RECT,
-      mine: MINE_RECT,
+      mine: CAVE_RECT,
       stage: STAGE_RECT,
     };
     for (const f of FACILITIES) {
@@ -416,10 +418,9 @@ describe('牲畜围栏：四面封合 + 小门出入（2026-11-21）', () => {
 });
 
 describe('农田屏（2026-11-21 追加第 8 区）', () => {
-  it('第 140 行起属于「农田」，世界高度随之扩到 8 屏', () => {
+  it('第 140 行起属于「农田」，起点落在第 7 屏', () => {
     expect(regionOfRow(140)).toBe('field');
     expect(REGIONS.field.top).toBe(REGION_HEIGHT * 7);
-    expect(WORLD_HEIGHT).toBe(REGION_HEIGHT * 8);
   });
 
   it('农田田块与北口门格都在世界范围内、可走', () => {
@@ -436,5 +437,66 @@ describe('农田屏（2026-11-21 追加第 8 区）', () => {
     const back = DOORS.find((d) => d.at.x === FIELD_GATE.x && d.at.y === FIELD_GATE.y)!;
     expect(out.to).toEqual({ x: FIELD_GATE.x, y: FIELD_GATE.y + 2 });
     expect(back.to).toEqual({ x: YARD_FIELD_GATE.x, y: YARD_FIELD_GATE.y + 2 });
+  });
+});
+
+describe('矿洞屏（2026-11-21 追加第 9 区）', () => {
+  it('第 160 行起属于「矿洞」，起点落在第 8 屏', () => {
+    expect(regionOfRow(160)).toBe('cave');
+    expect(REGIONS.cave.top).toBe(REGION_HEIGHT * 8);
+    expect(WORLD_HEIGHT).toBe(REGION_HEIGHT * 10);
+  });
+
+  it('洞内可走区是一间收窄的封闭小室（2026-11-22）', () => {
+    const row = REGIONS.cave.row;
+    expect(CAVE_RECT.y1).toBe(row + 1);
+    expect(CAVE_RECT.y2).toBe(row + REGION_ROWS - 2);
+    // 小室横向收窄：不再铺满整区宽，居中偏左围一间岩壁小室
+    expect(CAVE_RECT.x1).toBe(3);
+    expect(CAVE_RECT.x2).toBe(18);
+  });
+
+  it('村西洞口 ↔ 洞内的两扇门：触发格与落点都可走，落点不压门槛', () => {
+    const into = DOORS.find((d) => d.at.x === 8 && d.at.y === 51)!;
+    const out = DOORS.find((d) => d.at.x === 8 && d.at.y === REGIONS.cave.row)!;
+    expect(isWalkableTile(into.at.x, into.at.y)).toBe(true);
+    expect(isWalkableTile(into.to.x, into.to.y)).toBe(true);
+    expect(isWalkableTile(out.at.x, out.at.y)).toBe(true);
+    expect(isWalkableTile(out.to.x, out.to.y)).toBe(true);
+    // 落点都避开门槛格（落地即被二次传送的老坑）
+    expect(into.to).not.toEqual(into.at);
+    expect(out.to).not.toEqual(out.at);
+  });
+});
+
+describe('集市屏（2026-11-22 追加第 10 区，路线 A）', () => {
+  it('第 180 行起属于「集市」，起点落在第 9 屏', () => {
+    expect(regionOfRow(180)).toBe('market');
+    expect(REGIONS.market.top).toBe(REGION_HEIGHT * 9);
+    expect(WORLD_HEIGHT).toBe(REGION_HEIGHT * 10);
+  });
+
+  it('集市是露天一屏，可走区铺满整屏 20 行与整宽', () => {
+    const row = REGIONS.market.row;
+    expect(MARKET_RECT.y1).toBe(row);
+    expect(MARKET_RECT.y2).toBe(row + REGION_ROWS - 1);
+    expect(MARKET_RECT.x1).toBe(0);
+    expect(MARKET_RECT.x2).toBe(WORLD_TILES.cols - 1);
+    // 摊位与戏台区块中央都走得到
+    const stallCx = Math.floor((MARKET_STALL_RECT.x1 + MARKET_STALL_RECT.x2) / 2);
+    const stageCx = Math.floor((STAGE_RECT.x1 + STAGE_RECT.x2) / 2);
+    expect(isWalkableTile(stallCx, 186)).toBe(true);
+    expect(isWalkableTile(stageCx, 186)).toBe(true);
+  });
+
+  it('村东 ↔ 集市的两扇门：触发格与落点都可走，落点不压门槛', () => {
+    const into = DOORS.find((d) => d.at.x === 37 && d.at.y === 58)!;
+    const back = DOORS.find((d) => d.at.x === 37 && d.at.y === REGIONS.market.row)!;
+    expect(isWalkableTile(into.at.x, into.at.y)).toBe(true);
+    expect(isWalkableTile(into.to.x, into.to.y)).toBe(true);
+    expect(isWalkableTile(back.at.x, back.at.y)).toBe(true);
+    expect(isWalkableTile(back.to.x, back.to.y)).toBe(true);
+    expect(into.to).not.toEqual(into.at);
+    expect(back.to).not.toEqual(back.at);
   });
 });

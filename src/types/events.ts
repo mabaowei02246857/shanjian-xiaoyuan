@@ -211,6 +211,22 @@ export interface GameEventMap {
   /** 敲击一个产出物（砍树的第 1、2 下都发这个，hits === needed 时才算拿走） */
   'facility:struck': { facilityId: string; spotIndex: number; hits: number; needed: number };
 
+  /** 投喂一只牲口（B3）：草料 / 精饲料消耗由编排层扣减，系统层只记心情与投喂日 */
+  'animal:fed': { animalId: string; species: string; feedItemId: string; mood: number; day: number };
+  /** 收走一只牲口当日挂账的产物（B3）：入包由编排层完成 */
+  'animal:collected': { animalId: string; species: string; itemId: string; qty: number; mood: number; day: number };
+  /** 一只在栏牲口被卖掉（B3 阶段 2）：钱由编排层入账，场景据此移除该动物 */
+  'animal:sold': { animalId: string; species: string; sellPrice: number; day: number };
+  /** 玩家右键一只牲口：场景层把「看哪只」传给界面层开信息面板 */
+  'animal:inspect': { animalId: string };
+  /** 牲畜信息面板开合（模态：打开时冻结地块输入） */
+  'animal:panel:opened': { animalId: string };
+  'animal:panel:closed': Record<string, never>;
+  /** 食槽存量变化：放料 / 取料后广播，场景据此刷新槽内料量表现 */
+  'feeder:changed': { hay: number; feed: number; total: number };
+  /** 玩家往食槽放了一份料（B3 阶段 2）：背包扣减由编排层完成 */
+  'feeder:filled': { feedItemId: string; hay: number; feed: number };
+
   /** 制造完成（需求 13） */
   'craft:done': { recipeId: string; itemId?: string; qty?: number; capacity?: number; upgrade?: string };
 

@@ -173,6 +173,13 @@ export interface SaveGame {
     dishes?: Record<string, number>;
     result?: string;
   };
+  /** 畜牧状态（B3）：每只牲口的心情 / 投喂日 / 当日配额 / 是否已售。旧档缺省 = 按初始档案重建 */
+  animals?: {
+    day: number;
+    animals: Record<string, { species: string; mood: number; fedDay: number; yield: number; yieldDay: number; sold?: boolean }>;
+  };
+  /** 食槽存量（B3 阶段 2）：草料 / 精饲料份数。旧档缺省 = 空槽 */
+  feeder?: { hay?: number; feed?: number };
 }
 
 /** 一次存档所需的全部数据，由场景层从各系统汇总 */
@@ -201,7 +208,7 @@ export class SaveSystem {
     }
   }
 
-  /** 最近一次成功存档的时刻，供界面显示「已保存」提示 */
+  /** 最近一次成功存档的时刻（界面「已保存」toast 已按拍板移除，此状态保留供记录/调试） */
   get lastSavedAt(): number | null {
     return this.lastAt;
   }
@@ -639,6 +646,8 @@ function validateSave(parsed: unknown): SaveGame | null {
     memories: normalizeMemories(s.memories),
     fishJournal: normalizeFishJournal(s.fishJournal),
     festival: normalizeFestival(s.festival),
+    animals: normalizeAnimals(s.animals),
+    feeder: normalizeFeeder(s.feeder),
   };
 }
 
@@ -768,4 +777,36 @@ function normalizeFestival(raw: SaveGame['festival']): SaveGame['festival'] | un
   const result = typeof raw.result === 'string' ? raw.result : undefined;
   if (!events && !invited && !dishes && !result) return undefined;
   return { events, invited, dishes, result };
+}
+
+/** 畜牧片段容错：日期为正整数，逐只心情 / 投喂日 / 配额校验为整数；物种合法性由 animalSystem.load 再过滤。全空则不存该字段 */
+function normalizeAnimals(raw: SaveGame['animals']): SaveGame['animals'] | undefined {
+  if (!raw || typeof raw !== 'object') return undefined;
+  const day = typeof raw.day === 'number' && Number.isInteger(raw.day) && raw.day > 0 ? raw.day : undefined;
+  if (!raw.animals || typeof raw.animals !== 'object') return undefined;
+  const out: NonNullable<SaveGame['animals']>['animals'] = {};
+  for (const [id, a] of Object.entries(raw.animals)) {
+    if (!a || typeof a !== 'object') continue;
+    const species = typeof a.species === 'string' ? a.species : undefined;
+    const mood = typeof a.mood === 'number' && Number.isInteger(a.mood) ? a.mood : undefined;
+    const fedDay = typeof a.fedDay === 'number' && Number.isInteger(a.fedDay) && a.fedDay >= 0 ? a.fedDay : undefined;
+    const yieldQty = typeof a.yield === 'number' && Number.isInteger(a.yield) && a.yield >= 0 ? a.yield : undefined;
+    const yieldDay = typeof a.yieldDay === 'number' && Number.isInteger(a.yieldDay) ? a.yieldDay : undefined;
+    if (!species || mood === undefined || fedDay === undefined || yieldQty === undefined || yieldDay === undefined) continue;
+    const sold = a.sold === true;
+    out[id] = { species, mood, fedDay, yield: yieldQty, yieldDay, sold };
+  }
+  if (day === undefined || Object.keys(out).length === 0) return undefined;
+  return { day, animals: out };
+}
+
+/** 食槽片段容错：草料 / 精饲料份数钳为非负整数；全 0 则不存该字段 */
+function normalizeFeeder(raw: SaveGame['feeder']): SaveGame['feeder'] | undefined {
+  if (!raw || typeof raw !== 'object') return undefined;
+  const clean = (n: unknown): number =>
+    typeof n === 'number' && Number.isInteger(n) && n >= 0 ? n : 0;
+  const hay = clean(raw.hay);
+  const feed = clean(raw.feed);
+  if (hay === 0 && feed === 0) return undefined;
+  return { hay, feed };
 }

@@ -28,8 +28,23 @@ export const MENU_HEAD_H = 96;
 export const MENU_ROW_H = 46;
 export const MENU_ROW_TOP = MENU_HEAD_H + 12;
 
-/** 菜单行数（与下面的 MENU_ROWS 一一对应） */
-const MENU_ROW_COUNT = 9;
+/**
+ * 菜单里各行的顺序 —— UI 与测试共用，改顺序只改这里。
+ *
+ * 2026-10-02：顶栏精简为「只留季节与钱」，流速 / 音量 / 制造 / 说明
+ * 的入口全部落到这里；日期与待播种子也挪进头部。
+ *
+ * 2026-10-09：原来的「restart（清档重开）」改为「slots（时空管理）」——
+ * 不再删档重来，而是多平行时空存档：在这里切换 / 新建 / 删除时空。
+ *
+ * 2026-11-22：追加 export / import（把当前存档导出为 JSON 文件、从 JSON 文件导入
+ * 为一个新时空）。行数由本元组长度派生，增删项时不用再回来手改计数。
+ */
+export const MENU_ROWS = ['day', 'shop', 'craft', 'fish', 'help', 'minimap', 'volume', 'speed', 'slots', 'export', 'import'] as const;
+export type MenuRowId = (typeof MENU_ROWS)[number];
+
+/** 菜单行数（与上面的 MENU_ROWS 一一对应，由其长度派生） */
+const MENU_ROW_COUNT = MENU_ROWS.length;
 
 /**
  * 面板高度按行数算 —— 之前写死 442 只够 7 行，加到第 9 行时按钮已经压到
@@ -57,18 +72,6 @@ export function menuRowCenterY(index: number): number {
 /** 面板内按钮的中心 x（960 基准，不随视口变化） */
 export const MENU_ROW_CENTER_X = MENU_PANEL_X + MENU_PANEL_W / 2;
 
-/**
- * 菜单里各行的顺序 —— UI 与测试共用，改顺序只改这里。
- *
- * 2026-10-02：顶栏精简为「只留季节与钱」，流速 / 音量 / 制造 / 说明
- * 的入口全部落到这里；日期与待播种子也挪进头部。
- *
- * 2026-10-09：原来的「restart（清档重开）」改为「slots（时空管理）」——
- * 不再删档重来，而是多平行时空存档：在这里切换 / 新建 / 删除时空。
- */
-export const MENU_ROWS = ['day', 'shop', 'craft', 'fish', 'help', 'minimap', 'volume', 'speed', 'slots'] as const;
-export type MenuRowId = (typeof MENU_ROWS)[number];
-
 /** 供测试读取的一份纯数据快照（960 基准；点击时另加 modalShift()） */
 export function menuLayout() {
   const y = (id: MenuRowId) => menuRowCenterY(MENU_ROWS.indexOf(id));
@@ -87,5 +90,7 @@ export function menuLayout() {
     volumeButtonY: y('volume'),
     speedButtonY: y('speed'),
     slotsButtonY: y('slots'),
+    exportButtonY: y('export'),
+    importButtonY: y('import'),
   };
 }

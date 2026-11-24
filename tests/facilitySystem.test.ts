@@ -82,6 +82,15 @@ describe('设施表本身', () => {
         expect(x.visual.spots.length, `${x.name} 至少要有一处水面可撒网`).toBeGreaterThan(1);
         continue;
       }
+      // 常驻矿点例外（2026-11-22）：矿石一直留在原地、不再生也不补新矿，
+      // 矿点可以画得比每日额度多（玩家在多个矿点间挑着采），只需 ≥ 每日次数。
+      if (x.persistent) {
+        expect(
+          x.visual.spots.length,
+          `${x.name} 常驻矿点（${x.visual.spots.length}）少于每日次数（${x.dailyUses}）`,
+        ).toBeGreaterThanOrEqual(x.dailyUses);
+        continue;
+      }
       expect(
         x.visual.spots.length,
         `${x.name} 画了 ${x.visual.spots.length} 个产出物，但每日 ${x.dailyUses} 次`,
@@ -515,7 +524,8 @@ describe('树林（2026-10-04 合并林间与树林）：拿什么工具决定�
       // 酱缸与鱼汛两类没有「点位被拿走、等几天再长回来」这回事（2026-11-20）：
       //   - 酱缸常驻：产出节奏由入缸天数决定
       //   - 鱼汛每天轮转：点位不是长出来的，是鱼群游到哪
-      if (f.brew || f.tide) continue;
+      // 常驻点位（2026-11-21 矿洞）：矿石一直立在原地，采了不消失、不补新矿
+      if (f.brew || f.tide || f.persistent) continue;
       expect(f.regrowDays, `设施「${f.name}」没写 regrowDays → 会退化成换日就满`).toBeDefined();
     }
   });
@@ -536,6 +546,35 @@ describe('树林（2026-10-04 合并林间与树林）：拿什么工具决定�
     expect(w.facility.isSpotAvailable(woods, TREE)).toBe(true);
     // 回来之后进度也清干净了（不是砍到一半就回来了）
     expect(w.facility.hitProgress(woods, TREE)).toBe(0);
+  });
+
+  it('矿洞常驻 + 当日不限次数：矿石采了不消失、不进再生表，也不扣额度', () => {
+    const w = makeWorld();
+    const mine = f('mine');
+    expect(mine.persistent).toBe(true);
+    expect(mine.unlimited).toBe(true);
+    expect(w.facility.isSpotAvailable(mine, 0)).toBe(true);
+
+    const spotCount = mine.visual!.spots.length;
+
+    // 采一次：成功，点位仍在场上（不像树林那样进入「再生中」）
+    const r = w.facility.use(mine, 'hoe', 0);
+    expect(r.ok).toBe(true);
+    expect(w.facility.isSpotAvailable(mine, 0)).toBe(true);
+    // 不限次数：剩余量只受场上点位约束，不随使用下降
+    expect(w.facility.remaining(mine)).toBe(spotCount);
+
+    // 连续采超过每日额度（6 次）仍成功 —— 当天可无限敲，不存在「额度用完」
+    for (let i = 1; i < spotCount + 3; i += 1) {
+      expect(w.facility.use(mine, 'hoe', i % spotCount).ok).toBe(true);
+    }
+    expect(w.facility.remaining(mine)).toBe(spotCount);
+    expect(w.facility.isSpotAvailable(mine, 0)).toBe(true);
+
+    // 换日：矿石一块不少；不限次数口径下剩余仍是全部点位
+    w.time.advanceDay();
+    expect(w.facility.remaining(mine)).toBe(spotCount);
+    expect(w.facility.isSpotAvailable(mine, 0)).toBe(true);
   });
 
   it('砍树给木料、一天的量够修水车前进一步，但砍不完整片林子', () => {
@@ -958,7 +997,7 @@ describe('矿洞（2026-11-21）：锄头敲矿，石料与铜矿石按点位固
     expect(r.ok).toBe(false);
     expect(w.inventory.countOf(MATERIAL_IDS.stone)).toBe(0);
     expect(w.inventory.countOf(ORE_ID)).toBe(0);
-    expect(w.facility.remaining(mine())).toBe(mine().dailyUses);
+    expect(w.facility.remaining(mine())).toBe(mine().visual!.spots.length);
   });
 
   it('点位 0 敲两下 → 石料 +2；点位 1 敲两下 → 铜矿石 +1（同点永远同产出）', () => {
@@ -975,32 +1014,26 @@ describe('矿洞（2026-11-21）：锄头敲矿，石料与铜矿石按点位固
     const r1 = w.facility.hit(mine(), 1, 'hoe');
     expect(r1.done).toBe(true);
     expect(w.inventory.countOf(ORE_ID)).toBe(o0 + 1);
-    expect(w.facility.remaining(mine())).toBe(mine().dailyUses - 2);
+    // 不限次数：剩余量恒为场上全部点位，不随已采次数下降
+    expect(w.facility.remaining(mine())).toBe(mine().visual!.spots.length);
   });
 
-  it('每日 6 次用完就拦下，换日重置', () => {
+  it('当天可无限开采：超过每日额度仍成功，矿石常驻不等再生', () => {
     const w = makeWorld();
-    for (let i = 0; i < mine().dailyUses; i += 1) {
-      w.facility.hit(mine(), i, 'hoe');
-      w.facility.hit(mine(), i, 'hoe');
+    const mineFac = mine();
+    const spots = mineFac.visual!.spots.length;
+    // 敲满一轮点位，再多敲几轮，都不该被「每日额度」拦下
+    for (let i = 0; i < spots + 3; i += 1) {
+      w.facility.hit(mineFac, i % spots, 'hoe');
+      w.facility.hit(mineFac, i % spots, 'hoe');
     }
-    expect(w.facility.remaining(mine())).toBe(0);
-    const over = w.facility.hit(mine(), 0, 'hoe');
-    expect(over.ok).toBe(false);
-    // 额度换日清零，但敲空的矿点要等满 4 天再生 —— 两者都满足后才回到 6/6
+    expect(w.facility.remaining(mineFac)).toBe(spots);
+    const again = w.facility.hit(mineFac, 0, 'hoe');
+    expect(again.ok).toBe(true);
+    // 矿石常驻：隔天回来一块不少，剩余仍是全部点位
     for (let d = 0; d < 4; d += 1) w.time.advanceDay();
-    expect(w.facility.remaining(mine())).toBe(mine().dailyUses);
-  });
-
-  it('敲空的矿点 4 天后才再生（不是换日就满）', () => {
-    const w = makeWorld();
-    w.facility.hit(mine(), 0, 'hoe');
-    w.facility.hit(mine(), 0, 'hoe');
-    expect(w.facility.isSpotAvailable(mine(), 0)).toBe(false);
-    for (let d = 0; d < 3; d += 1) w.time.advanceDay();
-    expect(w.facility.isSpotAvailable(mine(), 0)).toBe(false);
-    w.time.advanceDay();
-    expect(w.facility.isSpotAvailable(mine(), 0)).toBe(true);
+    expect(w.facility.isSpotAvailable(mineFac, 0)).toBe(true);
+    expect(w.facility.remaining(mineFac)).toBe(spots);
   });
 });
 

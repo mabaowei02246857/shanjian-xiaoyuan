@@ -1,5 +1,6 @@
 import { bus } from './bus';
 import { AnalyticsSystem } from './systems/analyticsSystem';
+import { AnimalSystem } from './systems/animalSystem';
 import { EconomySystem } from './systems/economySystem';
 import { FacilitySystem } from './systems/facilitySystem';
 import { FarmSystem, FARM_COLS, FARM_ROWS } from './systems/farmSystem';
@@ -26,24 +27,29 @@ import {
   buybackQty as sessionBuybackQty,
   buyFertilizer as sessionBuyFertilizer,
   buyMaterialPack as sessionBuyMaterialPack,
+  collectAnimalProduct as sessionCollectAnimal,
   createNewSlot as sessionCreateNewSlot,
   deleteSlotById as sessionDeleteSlot,
   enterSlot as sessionEnterSlot,
+  feedAnimalsFromTrough as sessionFeedFromTrough,
   fulfillQuest as sessionFulfillQuest,
   giftToNpc as sessionGift,
   loadOrStartNew as sessionLoadOrStartNew,
   renameSlotById as sessionRenameSlot,
   repairWaterwheel as sessionRepairWaterwheel,
   restartGame as sessionRestartGame,
+  sellAnimal as sessionSellAnimal,
   saveNow as sessionSaveNow,
   startupBoot as sessionStartupBoot,
   startNewGame as sessionStartNewGame,
+  addFeedToTrough as sessionAddFeedToTrough,
   takeSnapshot,
 } from './session';
 import { AudioSettings } from './systems/audioSettings';
 import { CollectionSystem } from './systems/collectionSystem';
 import { CraftSystem } from './systems/craftSystem';
 import { DeliverySystem } from './systems/deliverySystem';
+import { FeederSystem } from './systems/feederSystem';
 import { flags, upgrades } from './session';
 import type { GameWorld, GiftResult, QuestResult } from './session';
 
@@ -131,8 +137,12 @@ const npcMemory = new NpcMemorySystem(bus);
 const fishJournal = new FishJournalSystem(bus);
 /** 节气活动 / 宴席状态（v2 FestivalState） */
 const festivalState = new FestivalStateSystem(bus);
+/** 畜牧（B3）：鸡 / 猪 / 牛的心情、投喂与当日产出配额 */
+const animal = new AnimalSystem(bus, time);
+/** 栏内食槽（B3 阶段 2）：存放草料 / 精饲料，牲口自行取食 */
+const feeder = new FeederSystem(bus);
 
-const world: GameWorld = { bus, time, inventory, economy, relation, hotbar, farm, save, analytics, facility, collection, delivery, quest, weather, skill, story, npcSchedule, npcMemory, fishJournal, festivalState };
+const world: GameWorld = { bus, time, inventory, economy, relation, hotbar, farm, save, analytics, facility, collection, delivery, quest, weather, skill, story, npcSchedule, npcMemory, fishJournal, festivalState, animal, feeder };
 
 // 戏台看戏（2026-11-21）：facilitySystem 只负责扣钱与限次（entertain 分支），
 // 「看戏拉近邻里关系」这层增益放在装配层 —— 与送礼/委托交差同一套路：
@@ -143,7 +153,7 @@ bus.on('facility:used', (p) => {
   sessionSaveNow(world);
 });
 
-export { analytics, audio, bus, collection, craft, delivery, economy, facility, farm, flags, hotbar, inventory, quest, relation, save, store, time, upgrades, weather, skill, world, story, npcSchedule, npcMemory, fishJournal, festivalState };
+export { analytics, audio, bus, collection, craft, delivery, economy, facility, farm, flags, feeder, hotbar, inventory, quest, relation, save, store, time, upgrades, weather, skill, world, story, npcSchedule, npcMemory, fishJournal, festivalState, animal };
 
 /** 开始新的一局（发放初始种子） */
 export const startNewGame = (): void => sessionStartNewGame(world);
@@ -195,6 +205,15 @@ export const buyMaterialPack = (kind: 'wood' | 'stone') => sessionBuyMaterialPac
 
 /** 邻居服务：向某位 NPC 送一份收成（A4） */
 export const giftToNpc = (npcId: string, itemId: string): GiftResult => sessionGift(world, npcId, itemId);
+
+/** 畜牧（B3 阶段 2）：往食槽放一份料（先草料后精饲料） */
+export const addFeedToTrough = () => sessionAddFeedToTrough(world);
+/** 畜牧：槽里有料时让今日未喂的在栏牲口依次来吃 */
+export const feedAnimalsFromTrough = () => sessionFeedFromTrough(world);
+/** 畜牧：收一只牲口当日产物入包 */
+export const collectAnimalProduct = (animalId: string) => sessionCollectAnimal(world, animalId);
+/** 畜牧：卖掉一只在栏牲口并入账 */
+export const sellAnimal = (animalId: string) => sessionSellAnimal(world, animalId);
 
 /** 告示板：交差当日待办委托（A5） */
 export const fulfillQuest = (): QuestResult => sessionFulfillQuest(world);

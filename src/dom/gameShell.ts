@@ -4,6 +4,7 @@ import { bus, economy, hotbar, inventory, quest, skill, store, time, weather } f
 import { CROPS } from '../data/crops';
 import { ITEM_BY_ID, produceId, seedId, type ItemConfig } from '../data/items';
 import { PRODUCE_ART, SEED_ART } from '../scenes/art/cropArt';
+import { ITEM_ART } from '../scenes/art/itemArt';
 import { LEVEL_THRESHOLDS, MAX_SKILL_LEVEL } from '../data/skills';
 import { WEATHER_LABEL, type WeatherType } from '../data/weather';
 
@@ -15,6 +16,8 @@ interface ShellLogEntry {
 interface UISceneBridge {
   toggleMenuPanel?: () => void;
   toggleShop?: () => void;
+  toggleCollectionPanel?: () => void;
+  toggleSkillPanel?: () => void;
 }
 
 const LEVEL_TITLES = ['初到山间', '山居人家', '种春好手', '南坡熟人', '小院主人'];
@@ -250,10 +253,12 @@ function cropMonogram(kind: string): string {
 }
 
 /**
- * 作物种子/成品的 AI 图标 dataURL；非作物物品（鱼饵 / 鱼 / 采集 / 加工 / 物资）
+ * 物品插画图标的 dataURL；未收录物品（鱼饵 / 鱼 / 其余采集加工物资）
  * 返回 null，行首回落到原有色块字标。判定口径与背包格、商店行保持一致。
  */
 function cropIconUrl(item: ItemConfig): string | null {
+  const itemArt = ITEM_ART[item.id];
+  if (itemArt) return itemArt.url;
   if (item.kind === 'seed') return SEED_ART[item.cropId]?.url ?? null;
   if (item.kind === 'produce' && /^C\d{2}$/.test(item.cropId)) {
     return PRODUCE_ART[item.cropId]?.url ?? null;
@@ -462,6 +467,8 @@ function bindEvents(): void {
     if (!action) return;
     if (action === 'market') callUi('toggleShop');
     if (action === 'menu') callUi('toggleMenuPanel');
+    if (action === 'collection') callUi('toggleCollectionPanel');
+    if (action === 'skill') callUi('toggleSkillPanel');
     if (action === 'next-day') bus.emit('ui:dayAdvanceRequested', {});
     if (action === 'toggle-left-panel') applyPanelState('left', !panelState.left);
     if (action === 'toggle-right-panel') applyPanelState('right', !panelState.right);
@@ -501,7 +508,8 @@ export function mountGameShell(): void {
           <small>竹篮</small>
         </div>
         <button type="button" class="hs-text-action" data-shell-action="market">赶集</button>
-        <button type="button" class="hs-text-action hs-text-action--solid" data-shell-action="menu">菜单</button>
+        <button type="button" class="hs-text-action" data-shell-action="skill">技能</button>
+        <button type="button" class="hs-text-action hs-text-action--solid" data-shell-action="collection">图鉴</button>
       </div>
       <div class="hs-day-track" aria-hidden="true"><span data-shell="day-progress"></span></div>
       <span class="hs-time-note" data-shell="time-left">芒种 · 新绿</span>

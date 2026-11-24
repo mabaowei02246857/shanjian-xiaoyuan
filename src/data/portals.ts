@@ -41,8 +41,8 @@ export const DOOR_PRESS_SETTLE_MS = 340;
 /** 门开着但没人用，多久自动关上 */
 export const DOOR_AUTO_CLOSE_MS = 2400;
 
-/** 门扇形态：自家屋是双扇木门；村屋门洞里站着邻居，用布帘（不挡人、更好看） */
-export type DoorArt = 'leaf' | 'curtain';
+/** 门扇形态：自家屋是双扇木门；村屋门洞里站着邻居，用布帘（不挡人、更好看）；矿洞是岩壁缺口，没有门扇 */
+export type DoorArt = 'leaf' | 'curtain' | 'cave';
 
 /** 门洞里透出来的东西：屋里看是暗的，从屋里往外看是亮天光 */
 export type DoorTone = 'interior' | 'daylight';
@@ -77,6 +77,8 @@ export interface DoorPortalSpec {
    * 村屋门开在村道上，挡了等于在街心立一道隐形的墙，所以不挡。
    */
   solid: boolean;
+  /** 门楣上挂的匾额文字（可选）：只给「路外人认不出来路」的露天门挂，屋内/帘门不挂 */
+  label?: string;
 }
 
 export interface ExitPortalSpec {
@@ -120,6 +122,7 @@ function makeDoor(spec: {
   solid: boolean;
   w: number;
   h: number;
+  label?: string;
   sill?: number;
 }): DoorPortalSpec {
   return {
@@ -135,6 +138,7 @@ function makeDoor(spec: {
     cell: spec.at,
     front: spec.front,
     solid: spec.solid,
+    label: spec.label,
   };
 }
 
@@ -230,6 +234,29 @@ export const DOOR_PORTALS: readonly DoorPortalSpec[] = [
   }),
   makeDoor({
     id: 'field-to-yard', at: { x: 18, y: 141 }, front: { x: 18, y: 142 },
+    art: 'leaf', tone: 'daylight', solid: true, w: 40, h: 40,
+  }),
+  // 村西洞口 ↔ 矿洞室内（2026-11-21）：岩壁缺口，没有门扇。
+  // 户外那侧开在山坡上不挡路；洞内那侧是北墙岩壁，挡穿墙。
+  makeDoor({
+    id: 'mine-out', at: { x: 8, y: 51 }, front: { x: 8, y: 52 },
+    art: 'cave', tone: 'interior', solid: false, w: 40, h: 56,
+  }),
+  makeDoor({
+    id: 'mine-in', at: { x: 8, y: 160 }, front: { x: 8, y: 161 },
+    art: 'cave', tone: 'daylight', solid: true, w: 40, h: 40,
+  }),
+  // 村东空地 ↔ 集市屏（2026-11-22）：两扇都是露天乡集，往门里看是天光。
+  // 村侧这扇关门也要挡门洞：门前是开阔空地、南北都走得通，若不挡，玩家直冲会在
+  // 开门的 340ms 等待期内穿过门洞格、脱离触发格，看着像「穿过门却没进集市」。
+  // 挡一格后玩家必然停在门前格推门，门开再进，与院子北口通大田那扇门同构。
+  makeDoor({
+    id: 'market-out', at: { x: 37, y: 58 }, front: { x: 37, y: 59 },
+    art: 'leaf', tone: 'daylight', solid: true, w: 40, h: 40, label: '集市',
+  }),
+  makeDoor({
+    // 集市北墙门：楣上方会被屏顶裁掉、门槛下方又压站位，故不挂匾；回村靠北墙门、土路与落地提示指引。
+    id: 'market-in', at: { x: 37, y: 180 }, front: { x: 37, y: 181 },
     art: 'leaf', tone: 'daylight', solid: true, w: 40, h: 40,
   }),
 ];

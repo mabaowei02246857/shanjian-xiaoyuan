@@ -8,11 +8,13 @@ import { BAIT_PRICE, BUYBACK_LIMIT, BUYBACK_MULTIPLIER, buybackItemId, todayBuyb
 import type { MaterialPackKind } from './data/services';
 import type { ToolUpgrades } from './systems/craftSystem';
 import type { AnalyticsSystem } from './systems/analyticsSystem';
+import type { AnimalSystem } from './systems/animalSystem';
 import type { CollectionSystem } from './systems/collectionSystem';
 import type { DeliverySystem } from './systems/deliverySystem';
 import type { EconomySystem } from './systems/economySystem';
 import type { FacilitySystem } from './systems/facilitySystem';
 import type { FarmSystem } from './systems/farmSystem';
+import type { FeederSystem } from './systems/feederSystem';
 import type { HotbarSystem } from './systems/hotbarSystem';
 import type { InventorySystem } from './systems/inventorySystem';
 import type { RelationSystem } from './systems/relationSystem';
@@ -75,6 +77,10 @@ export interface GameWorld {
   fishJournal: FishJournalSystem;
   /** 节气活动 / 宴席邀请 / 菜品 / 结果（v2 FestivalState） */
   festivalState: FestivalStateSystem;
+  /** 畜牧（B3）：鸡 / 猪 / 牛的心情、投喂与当日产出配额 */
+  animal: AnimalSystem;
+  /** 栏内食槽（B3 阶段 2）：存放草料 / 精饲料，牲口自行取食 */
+  feeder: FeederSystem;
 }
 
 /** 开局赠送的种子包数。太少会让玩家一上来就被迫跑商店，太多则经济压力消失 */
@@ -287,6 +293,103 @@ export function giftToNpc(world: GameWorld, npcId: string, itemId: string): Gift
   return { ok: true, taste, gain, leveledUp: rel.leveledUp, stageName: rel.stageName };
 }
 
+/**
+ * 往食槽放一份料（B3 阶段 2）。点一下食槽放一份：先消耗背包里的草料，草料空了
+ * 再用精饲料。扣背包 → 入槽是原子的：入槽被拒时把刚扣的料放回，不让料凭空消失。
+ * 牲口随后自己来槽边取食（见 feedAnimalsFromTrough）。
+ */
+export type TroughFillResult =
+  | { ok: true; feedItemId: string; hay: number; feed: number }
+  | { ok: false; reason: string };
+
+/** 放料取用顺序：先便宜的基础草料，精饲料留着补救心情 */
+const TROUGH_FILL_ORDER = [MATERIAL_IDS.hay, MATERIAL_IDS.feed];
+
+export function addFeedToTrough(world: GameWorld): TroughFillResult {
+  const itemId = TROUGH_FILL_ORDER.find((id) => world.inventory.countOf(id) > 0);
+  if (!itemId) {
+    return { ok: false, reason: '背包里没有草料或精饲料——按 C 用纤维搓草料，或玉米磨精饲料' };
+  }
+
+  const removed = world.inventory.remove(itemId, 1);
+  if (!removed.ok) return { ok: false, reason: removed.reason };
+
+  const added = world.feeder.add(itemId, 1);
+  if (!added.ok) {
+    world.inventory.add(itemId, 1);
+    return { ok: false, reason: added.reason };
+  }
+
+  world.bus.emit('feeder:filled', { feedItemId: itemId, hay: added.hay, feed: added.feed });
+  saveNow(world);
+  return { ok: true, feedItemId: itemId, hay: added.hay, feed: added.feed };
+}
+
+/**
+ * 槽里有料时，让今日还没喂的在栏牲口依次来吃。每份料只喂一只；今日已喂的跳过，
+ * 槽空即停。投喂由 AnimalSystem 校验，成功后才从槽里取走对应那份料。
+ *
+ * @returns 本轮实际喂了几只
+ */
+export function feedAnimalsFromTrough(world: GameWorld): { fed: number } {
+  let fed = 0;
+  for (const animal of world.animal.list()) {
+    if (animal.fedToday) continue;
+    const feedItemId = world.feeder.nextFeedItem();
+    if (!feedItemId) break;
+    const r = world.animal.feed(animal.id, feedItemId);
+    if (r.ok) {
+      world.feeder.take(feedItemId);
+      fed += 1;
+    }
+  }
+  return { fed };
+}
+
+/** 收走一只牲口当日挂账的产物并入包（B3 阶段 2）。先试入包再清配额，背包满时不丢产物 */
+export type CollectAnimalResult =
+  | { ok: true; animalId: string; itemId: string; qty: number }
+  | { ok: false; reason: string };
+
+export function collectAnimalProduct(world: GameWorld, animalId: string): CollectAnimalResult {
+  const snap = world.animal.byId(animalId);
+  if (!snap) return { ok: false, reason: '没有这只牲口' };
+  if (snap.yield <= 0) return { ok: false, reason: '今天没有可收的产物' };
+
+  // 先试入包：背包满 / 堆叠不足时 add 不改状态，配额保持不动，产物不会凭空消失
+  const added = world.inventory.add(snap.productItemId, snap.yield);
+  if (!added.ok) return { ok: false, reason: added.reason };
+
+  const r = world.animal.collect(animalId);
+  if (!r.ok) {
+    world.inventory.remove(snap.productItemId, snap.yield);
+    return { ok: false, reason: r.reason };
+  }
+
+  saveNow(world);
+  return { ok: true, animalId, itemId: r.itemId, qty: r.qty };
+}
+
+/**
+ * 卖掉一只在栏牲口：AnimalSystem 标记售出 → 经济入账。售价取物种档案 sellPrice，
+ * 不经过背包（牲口本身不是物品）。重复售卖由系统层拒绝。
+ */
+export type SellAnimalResult =
+  | { ok: true; animalId: string; label: string; sellPrice: number; money: number }
+  | { ok: false; reason: string };
+
+export function sellAnimal(world: GameWorld, animalId: string): SellAnimalResult {
+  const snap = world.animal.byId(animalId);
+  if (!snap) return { ok: false, reason: '没有这只牲口' };
+
+  const r = world.animal.sell(animalId);
+  if (!r.ok) return { ok: false, reason: r.reason };
+
+  world.economy.gain(r.sellPrice);
+  saveNow(world);
+  return { ok: true, animalId, label: r.label, sellPrice: r.sellPrice, money: world.economy.money };
+}
+
 /** 委托交差结果：成功带报酬 / 好感 / 是否升阶；失败带界面可展示的原因 */
 export type QuestResult =
   | {
@@ -371,6 +474,8 @@ export function startNewGame(world: GameWorld): void {
   world.npcMemory.reset();
   world.fishJournal.reset();
   world.festivalState.reset();
+  world.animal.reset();
+  world.feeder.reset();
   resetPlayerPos();
   flags.waterwheel = false;
   world.farm.autoWater = false;
@@ -411,6 +516,8 @@ export function takeSnapshot(world: GameWorld): SaveSnapshot {
     memories: world.npcMemory.toJSON(),
     fishJournal: world.fishJournal.toJSON(),
     festival: world.festivalState.toJSON(),
+    animals: world.animal.toJSON(),
+    feeder: world.feeder.toJSON(),
   };
 }
 
@@ -545,6 +652,10 @@ function loadOrStartNewInner(world: GameWorld): 'loaded' | 'new' {
   world.fishJournal.load(data.fishJournal);
   // 恢复节气活动 / 宴席状态（旧档缺省 = 空）
   world.festivalState.load(data.festival);
+  // 恢复畜牧状态（旧档缺省 = 按初始档案重建；日期对不上按当天重算）
+  world.animal.load(data.animals, world.time.currentDay);
+  // 恢复食槽存量（旧档缺省 = 空槽）
+  world.feeder.load(data.feeder);
   return 'loaded';
 }
 

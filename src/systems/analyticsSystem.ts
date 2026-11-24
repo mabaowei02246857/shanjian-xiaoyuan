@@ -142,6 +142,11 @@ export class AnalyticsSystem {
     this.bus.on('quest:fulfilled', (p) => this.record('quest:fulfilled', p));
     this.bus.on('quest:expired', (p) => this.record('quest:expired', p));
 
+    this.bus.on('animal:fed', (p) => this.record('animal:fed', p));
+    this.bus.on('animal:collected', (p) => this.record('animal:collected', p));
+    this.bus.on('animal:sold', (p) => this.record('animal:sold', p));
+    this.bus.on('feeder:filled', (p) => this.record('feeder:filled', p));
+
     this.bus.on('relation:stageChanged', (p) => this.record('relation:stageChanged', p));
     this.bus.on('skill:leveledUp', (p) => this.record('skill:leveledUp', p));
 

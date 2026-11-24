@@ -170,6 +170,8 @@ export class FacilitySystem {
   isSpotAvailable(f: Facility, i: number): boolean {
     // 酱缸常驻（2026-11-20）：空着能放、满着能起，没有「被拿走在长」这回事
     if (f.brew) return true;
+    // 常驻点位（2026-11-21 矿洞）：矿石一直立在原地，采了也不消失、不等再生
+    if (f.persistent) return true;
     // 鱼汛（渡口）：点位不是长出来的东西，是每天轮转的鱼群
     if (f.tide) return this.hasTide(f, i);
     const clearedDay = this.regrow.get(this.spotKey(f, i));
@@ -229,7 +231,10 @@ export class FacilitySystem {
     // 酱缸：能做的事数是**空缸数**，不是「今天还剩几次」。
     // 三只缸都满着就是 0 —— 但这不是「额度用完」，是「都在腌，等它」。
     if (f.brew) return Math.max(0, this.spotCount(f) - this.brews.size);
-    const byQuota = Math.max(0, f.dailyUses - (this.used.get(f.id) ?? 0));
+    // 不限次数（unlimited，矿洞）：不设当日额度，剩余量只受场上点位约束。
+    const byQuota = f.unlimited
+      ? Number.POSITIVE_INFINITY
+      : Math.max(0, f.dailyUses - (this.used.get(f.id) ?? 0));
     const bySpots = this.availableSpotIndices(f).length;
     return Math.max(0, Math.min(byQuota, bySpots));
   }
@@ -725,9 +730,12 @@ export class FacilitySystem {
       (f.woodSpots?.length ?? 0) > 0 &&
       spotIndex !== undefined &&
       !f.woodSpots!.includes(spotIndex);
-    const n = (this.used.get(f.id) ?? 0) + (isMushroom ? 0 : 1);
+    // 不限次数（unlimited，矿洞）同样不占当日额度：次数计数对它没有意义
+    const skipQuota = isMushroom || f.unlimited === true;
+    const n = (this.used.get(f.id) ?? 0) + (skipQuota ? 0 : 1);
     this.used.set(f.id, n);
-    if (spotIndex !== undefined && spotIndex >= 0) {
+    // 常驻点位（矿洞）不进再生表：矿石采了还在原地，没有「等几天长回来」这回事
+    if (spotIndex !== undefined && spotIndex >= 0 && !f.persistent) {
       this.regrow.set(this.spotKey(f, spotIndex), this.usedDay);
     }
     this.bus.emit('facility:used', { facilityId: f.id, kind: f.kind, used: n, day: this.usedDay });

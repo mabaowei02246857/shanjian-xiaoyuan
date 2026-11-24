@@ -43,9 +43,9 @@ describe('门户覆盖面 —— DOORS 的每一条都有人接管', () => {
     expect(PORTALS.length).toBe(DOORS.length);
   });
 
-  it('门的数量与出口的数量都对得上（10 扇门 + 4 个出口）', () => {
-    // 2026-11-21：院子 ↔ 农田两扇院门加入，8 → 10
-    expect(doorIds.length).toBe(10);
+  it('门的数量与出口的数量都对得上（14 扇门 + 4 个出口）', () => {
+    // 2026-11-22：村东 ↔ 集市两扇门加入，12 → 14
+    expect(doorIds.length).toBe(14);
     expect(EXIT_PORTALS.length).toBe(4);
   });
 });
@@ -99,19 +99,37 @@ describe('门的几何 —— 必须由门洞格推出来', () => {
     }
   });
 
-  it('自家屋与室内门挡路，村屋门不挡（开在村道上，挡了就是街心一道隐形墙）', () => {
+  it('落点不落在任何一扇门（含对面那扇）的门前格上', () => {
+    // 上一条只比对自家门前格；跨屏往返时，落点压在**对面门**的门前格上同样会
+    // 落地一步就再次开门回穿（集市回村曾把落点放在村侧门的门前格，两条老断言都漏检）。
+    for (const p of DOOR_PORTALS) {
+      const to = p.door.to;
+      const ontoFront = DOOR_PORTALS.some((o) => o.front.x === to.x && o.front.y === to.y);
+      expect(
+        ontoFront,
+        `${p.id} 的落点 (${to.x},${to.y}) 正好是某扇门的门前格 —— 落地再朝门一步就被二次吞走`,
+      ).toBe(false);
+    }
+  });
+
+  it('屏界/屋墙门挡路，街心帘门与山坡缺口不挡', () => {
     const solidIds = cases.filter(([, solid]) => solid).map(([id]) => id);
     expect(solidIds.sort()).toEqual([
       'field-to-yard',
       'home-room',
       'home-yard',
+      'market-in',
+      'market-out',
+      'mine-in',
       'n1-in',
       'n2-in',
       'n3-in',
       'yard-to-field',
     ]);
+    // 不挡的 -out 只有三座村屋帘门（街心）与矿洞户外口（山坡缺口）；
+    // market-out 虽是 -out，但连着独立屏、空地南北可穿，关门必须挡门洞。
     for (const p of DOOR_PORTALS) {
-      if (p.id.endsWith('-out') && p.id !== 'home-yard') {
+      if (p.id.endsWith('-out') && p.id !== 'home-yard' && p.id !== 'market-out') {
         expect(p.solid, `${p.id} 开在村道上，不该挡路`).toBe(false);
       }
     }

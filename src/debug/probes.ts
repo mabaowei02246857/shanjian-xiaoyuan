@@ -31,6 +31,7 @@ import { buildExport, computeMetrics, toCsv } from '../systems/metricsSystem';
 import {
   advanceOneDay,
   analytics,
+  animal,
   bus,
   createNewSlot,
   deleteSlotById,
@@ -38,6 +39,7 @@ import {
   enterSlot,
   facility,
   farm,
+  feeder,
   inventory,
   save,
   saveNow,
@@ -169,9 +171,11 @@ export function buildProbes(game: Phaser.Game): Record<string, unknown> {
       const fx = (cam as unknown as {
         fadeEffect: { isRunning: boolean; isComplete: boolean; direction: boolean; alpha: number };
       }).fadeEffect;
+      const bounds = cam.getBounds();
       return {
         scrollX: cam.scrollX, scrollY: cam.scrollY, zoom: cam.zoom,
         vwX: cam.worldView.x, vwY: cam.worldView.y, vwW: cam.worldView.width, vwH: cam.worldView.height,
+        bounds: { x: bounds.x, y: bounds.y, w: bounds.width, h: bounds.height },
         fade: { running: fx?.isRunning, complete: fx?.isComplete, direction: fx?.direction, alpha: fx?.alpha },
         transitioning: scene.transitioning,
         px: scene.px, py: scene.py, tx: scene.tx, ty: scene.ty,
@@ -183,7 +187,8 @@ export function buildProbes(game: Phaser.Game): Record<string, unknown> {
         cameras: { main: Phaser.Cameras.Scene2D.Camera & { worldView: Phaser.Geom.Rectangle } };
       };
       const view = scene.cameras.main.worldView;
-      return { x: view.x, y: view.y, w: view.width, h: view.height };
+      const b = scene.cameras.main.getBounds();
+      return { x: view.x, y: view.y, w: view.width, h: view.height, bounds: { x: b.x, y: b.y, w: b.width, h: b.height } };
     },
     /**
      * 相机当前**锁定在哪个区域**（测试用）。
@@ -202,6 +207,43 @@ export function buildProbes(game: Phaser.Game): Record<string, unknown> {
       };
       const v = scene.cameras.main.worldView;
       return { region: scene.regionId, top: Math.round(v.y), bottom: Math.round(v.y + v.height) };
+    },
+    /** 临时诊断：列出 FarmScene 内指定前缀的 image 精灵 key/位置/可见性/纹理是否存在（递归 container） */
+    propSpriteDump: (prefix = 'sjy-prop-') => {
+      const scene = game.scene.getScene('FarmScene') as unknown as {
+        textures: Phaser.Textures.TextureManager;
+        children: { list: Phaser.GameObjects.GameObject[] };
+      };
+      const out: Array<Record<string, unknown>> = [];
+      const walk = (obj: Phaser.GameObjects.GameObject, parent: string): void => {
+        const im = obj as Phaser.GameObjects.Image;
+        const cont = obj as Phaser.GameObjects.Container;
+        if (im && im.texture && im.texture.key && im.texture.key.startsWith(prefix)) {
+          const b = im.getBounds();
+          out.push({
+            key: im.texture.key,
+            x: Math.round(im.x),
+            y: Math.round(im.y),
+            sx: Number(im.scaleX.toFixed(3)),
+            sy: Number(im.scaleY.toFixed(3)),
+            dw: Math.round(im.displayWidth),
+            dh: Math.round(im.displayHeight),
+            alpha: Number(im.alpha.toFixed(2)),
+            visible: im.visible,
+            active: im.active,
+            worldVisible: (im as unknown as { worldVisible: boolean }).worldVisible,
+            bx: Math.round(b.x),
+            by: Math.round(b.y),
+            bw: Math.round(b.width),
+            bh: Math.round(b.height),
+            tex: scene.textures.exists(im.texture.key),
+            parent,
+          });
+        }
+        if (cont && cont.list) cont.list.forEach((c) => walk(c, cont.type || 'container'));
+      };
+      for (const obj of scene.children.list) walk(obj, 'root');
+      return out;
     },
     /** 场景里各类杂物精灵的可见数（排查「草和石头没了」） */
     debrisSpriteStats: () => {
@@ -286,6 +328,22 @@ export function buildProbes(game: Phaser.Game): Record<string, unknown> {
     // 背包容量与物品（制造/扩容验证用，只读）
     bag: () => ({ used: inventory.usedSlots, capacity: inventory.capacity }),
     count: (itemId: string) => inventory.countOf(itemId),
+    // 背包全部格子明细（端到端卖收成前定位产物 id 用，只读）
+    bagItems: () => inventory.entries().map((s) => ({ itemId: s.itemId, count: s.count })),
+    /**
+     * 端到端用：直接走牌价卖出编排（与摊位「卖 1」按钮同一入口 economy.sell）。
+     *
+     * 摊位是 applyModalScale 弹窗：设计坐标叠加 legacyOffsetX 横移 + baseCanvasZoom，
+     * headless 坐标链路曾多次点空（按钮画在那里、点击却没反应）。这里验的是
+     * 「收成出背包 → 钱累加」这条结算链本身；按钮能不能点得到由截图与人工使用确认
+     * （与 clickClose 探针同一取舍）。
+     */
+    sell: (itemId: string, qty = 1) => {
+      const r = economy.sell(itemId, qty);
+      return r.ok
+        ? { ok: true, qty: r.qty, total: r.total, money: r.money }
+        : { ok: false, reason: r.reason };
+    },
     /**
      * 走到门/路牌上并触发传送（走 FarmScene 的真实路径 useDoor）。
      *
@@ -426,6 +484,14 @@ export function buildProbes(game: Phaser.Game): Record<string, unknown> {
     // 直接触发一次邻居交谈（绕过点击命中），用于二分定位对话链路问题
     interact: (npcId: string) => bus.emit('npc:interact', { npcId }),
 
+    // ---- 畜牧（B3 阶段 2）----
+    // 在栏牲口快照（系统层数据，供 e2e 断言售出过滤 / 心情 / 饲喂 / 配额）
+    animals: () => animal.list(),
+    // 食槽存量快照（草料 / 精饲料 / 合计）
+    feederStock: () => feeder.snapshot(),
+    // 等价于右键某只牲口：打开信息面板（绕过合成右键命中）
+    inspectAnimal: (animalId: string) => bus.emit('animal:inspect', { animalId }),
+
     // ---- 埋点指标面板（流程表 5.6）----
     //
     // 面板上显示的一切都从这几个探针读得到，且走的是**同一个函数**
@@ -537,19 +603,25 @@ export function buildProbes(game: Phaser.Game): Record<string, unknown> {
       const ui = game.scene.getScene('UIScene') as unknown as { debugPanelOpen: (i: string) => boolean } | null;
       return ui ? ui.debugPanelOpen(id) : false;
     },
-    /** 打开某个面板（craft / volume / help / menu），返回是否开成了 */
+    /** 打开某个面板（craft / fish / volume / help / menu），返回是否开成了 */
     openPanel: (id: string) => {
       const ui = game.scene.getScene('UIScene') as unknown as {
         toggleCraftPanel: (o?: boolean) => void;
+        toggleFishPanel: (o?: boolean) => void;
         toggleVolumePanel: (o?: boolean) => void;
         toggleHelpPanel: (o?: boolean) => void;
         toggleMenuPanel: (o?: boolean) => void;
+        toggleCollectionPanel: (o?: boolean) => void;
+        toggleSkillPanel: (o?: boolean) => void;
         debugPanelOpen: (id: string) => boolean;
       };
       if (id === 'craft') ui.toggleCraftPanel(true);
+      else if (id === 'fish') ui.toggleFishPanel(true);
       else if (id === 'volume') ui.toggleVolumePanel(true);
       else if (id === 'help') ui.toggleHelpPanel(true);
       else if (id === 'menu') ui.toggleMenuPanel(true);
+      else if (id === 'collection') ui.toggleCollectionPanel(true);
+      else if (id === 'skill') ui.toggleSkillPanel(true);
       return ui.debugPanelOpen(id);
     },
     /** 流速下拉是否展开（2026-10-04：改成下拉选择，不再点一下循环） */
@@ -865,6 +937,11 @@ export function buildProbes(game: Phaser.Game): Record<string, unknown> {
     /** 主动发一条提示（测淡出逻辑时需要一条必定显示的消息做触发源） */
     uiMessage: (text: string, kind: 'info' | 'success' | 'warn') => {
       bus.emit('ui:message', { text, kind });
+      return true;
+    },
+    /** 模拟一次成就解锁，弹解锁 toast（真机/回归复核用，不改动收集记录） */
+    achievementUnlock: (label: string) => {
+      bus.emit('achievement:unlocked', { achievementId: 'probe', label });
       return true;
     },
 

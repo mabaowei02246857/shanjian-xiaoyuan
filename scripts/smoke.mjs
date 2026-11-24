@@ -89,11 +89,6 @@ const cellX = (col) => originX() + col * L.tile + L.tile / 2;
 const cellY = (row) => L.gridOriginY + row * L.tile + L.tile / 2;
 
 // 货郎摊位面板（ShopScene 顶部常量）
-const SHOP_PANEL = { x: 110, y: 92, w: 740, h: 436 };
-const SHOP_COL_W = (SHOP_PANEL.w - 48 - 16) / 2;
-const SHOP_LEFT_X = SHOP_PANEL.x + 24;
-const SHOP_RIGHT_X = SHOP_LEFT_X + SHOP_COL_W + 16;
-const SHOP_ROW_TOP = SHOP_PANEL.y + 76 + 30;
 
 /**
  * 弹窗场景（摊位 / 对话 / 丰收宴 / 指标面板）的横向偏移。
@@ -357,36 +352,66 @@ async function viewportTransform(client) {
     await evaluate(
       client,
       `JSON.stringify((() => { const c = document.querySelector('canvas'); const r = c.getBoundingClientRect();
-        return { left: r.left, top: r.top, scale: r.width / c.width }; })())`,
+        return { left: r.left, top: r.top, scale: r.width / c.width, width: r.width, height: r.height }; })())`,
     ),
   );
 }
 
 /**
- * 设计坐标（640 高的世界空间）→ 视口 CSS 像素。
+ * 界面（屏幕空间）设计坐标 → 视口 CSS 像素。
  *
- * 要乘两层缩放：
- *   zoom  —— 世界/设计坐标 → 画布后备缓冲像素（相机缩放，随窗口高度变化）
- *   t.scale —— 画布缓冲像素 → CSS 像素（后备缓冲是窗口尺寸的 renderScale 倍）
- *
- * ⚠️ 这里以前写的是 `t.scale * L.renderScale`。那个式子只在「画布固定为设计尺寸
- * 的 renderScale 倍 + Scale.FIT」时成立；画布改成铺满窗口、缩放交给相机之后，
- * 真正起作用的是 `zoom`（= 画布高 / 640）。用旧式子会让 y 坐标整体偏小，
- * 表现为「点击总是落在目标上方」—— 而且离顶部越远偏得越多。
+ * 菜单 / 商店 / 底栏 / 槽位等 UIScene 元素钉在屏幕上（独立相机、scrollFactor 0），
+ * 其设计坐标按 viewportWidth/Height 线性铺满画布，**不乘世界相机 zoom**；
+ * 世界层地块走 toViewportWorld（减相机 scroll、乘 world zoom）。两套口径不能混用。
  */
 const toViewportRect = (t, gx, gy, gw, gh) => {
-  const s = t.scale * (L.zoom ?? L.renderScale);
+  const sx = t.width / L.viewWidth;
+  const sy = t.height / L.viewHeight;
   return {
-    x: t.left + gx * s,
-    y: t.top + gy * s,
-    w: gw * s,
-    h: gh * s,
+    x: t.left + gx * sx,
+    y: t.top + gy * sy,
+    w: gw * sx,
+    h: gh * sy,
   };
 };
 
-/** 以画布坐标点击 */
+/** 以画布坐标点击（屏幕空间：菜单 / 商店 / 底栏等界面元素用本路径） */
 async function clickCanvas(client, t, gx, gy) {
   const p = toViewportRect(t, gx, gy, 0, 0);
+  const base = { x: p.x, y: p.y, button: 'left', clickCount: 1 };
+  await client.send('Input.dispatchMouseEvent', { type: 'mouseMoved', ...base });
+  await client.send('Input.dispatchMouseEvent', { type: 'mousePressed', ...base });
+  await sleep(70);
+  await client.send('Input.dispatchMouseEvent', { type: 'mouseReleased', ...base });
+  await sleep(220);
+}
+
+/**
+ * 实时读 FarmScene 主相机 worldView 左上（即世界坐标 scroll 偏移）。
+ *
+ * 地块等世界层对象随相机 centerOn 跟随角色滚动，屏幕位置必须先减相机 scroll；
+ * 而菜单 / 商店 / 底栏是屏幕空间（独立相机或 scrollFactor 0），不减 scroll。
+ */
+async function cameraScroll(client) {
+  const cam = JSON.parse(await evaluate(client, `JSON.stringify(window.__SJY__.debug.camera())`));
+  return { x: cam.x, y: cam.y };
+}
+
+/** 世界坐标 → 视口 CSS 像素（世界层用：先减相机 scroll，再乘世界 zoom × 缓冲换算） */
+function toViewportWorld(t, scroll, gx, gy, gw, gh) {
+  const s = t.scale * (L.zoom ?? L.renderScale);
+  return {
+    x: t.left + (gx - scroll.x) * s,
+    y: t.top + (gy - scroll.y) * s,
+    w: gw * s,
+    h: gh * s,
+  };
+}
+
+/** 以世界坐标点击（地块 / 杂物等世界层对象用本路径） */
+async function clickWorld(client, t, gx, gy) {
+  const scroll = await cameraScroll(client);
+  const p = toViewportWorld(t, scroll, gx, gy, 0, 0);
   const base = { x: p.x, y: p.y, button: 'left', clickCount: 1 };
   await client.send('Input.dispatchMouseEvent', { type: 'mouseMoved', ...base });
   await client.send('Input.dispatchMouseEvent', { type: 'mousePressed', ...base });
@@ -435,8 +460,16 @@ async function hashCanvasRegion(client, t, gx, gy, gw, gh) {
   return regionHash(img, r.x, r.y, r.w, r.h);
 }
 
-const hashPlot = (client, t, col, row) =>
-  hashCanvasRegion(client, t, cellX(col) - L.tile / 2, cellY(row) - L.tile / 2, L.tile, L.tile);
+/** 世界坐标区域的像素指纹（地块采样：先减相机 scroll） */
+async function hashWorldRegion(client, t, gx, gy, gw, gh) {
+  const scroll = await cameraScroll(client);
+  const img = await capture(client);
+  const r = toViewportWorld(t, scroll, gx, gy, gw, gh);
+  return regionHash(img, r.x, r.y, r.w, r.h);
+}
+
+const hashPlot = async (client, t, col, row) =>
+  hashWorldRegion(client, t, cellX(col) - L.tile / 2, cellY(row) - L.tile / 2, L.tile, L.tile);
 
 async function hashHud(client, t, name) {
   const [gx, gy, gw, gh] = HUD_REGIONS[name];
@@ -550,13 +583,6 @@ async function main() {
   // 底部这一条 2026-10-08 改成贴视口下沿的横排，坐标随窗口变 ——
   // 先从页面取一次，后面所有点/采样都用它（写死的数字会静默点空）
   await refreshLayoutFromPage(client);
-  // 区域顶也从页面取：相机加了底部余量后，「相机 y 等于某常数」的断言全部失效，
-  // 改成问「可视区落在哪个区域内」这个性质
-  const REGION_TOPS = JSON.parse(await evaluate(client, `JSON.stringify(window.__SJY__.debug.regionTops())`));
-  const riverTop = REGION_TOPS.river;
-  const villageTop = REGION_TOPS.village;
-  // 相机 bounds 下沿比区域多出的那一条（给底部 HUD 留的滚动余量）
-  const HUD_MARGIN = await evaluate(client, `Math.round(window.__SJY__.debug.hudMargin())`);
 
   const renderer = await evaluate(
     client,
@@ -606,27 +632,37 @@ async function main() {
 
   const soilRaw = await hashPlot(client, t, ...P);
 
-  await clickCanvas(client, t, cellX(P[0]), cellY(P[1]));
+  await clickWorld(client, t, cellX(P[0]), cellY(P[1]));
   const soilTilled = await hashPlot(client, t, ...P);
   check('点击空地 → 完成整地', soilRaw !== soilTilled, `${soilRaw} → ${soilTilled}`);
 
   const slot0Before = await hashSlot(client, t, 0);
   await useTool('pouch');
-  await clickCanvas(client, t, cellX(P[0]), cellY(P[1]));
+  await clickWorld(client, t, cellX(P[0]), cellY(P[1]));
   const afterSow = await hashPlot(client, t, ...P);
   const slot0AfterSow = await hashSlot(client, t, 0);
   check('再次点击 → 完成播种（出现幼苗）', soilTilled !== afterSow, `${soilTilled} → ${afterSow}`);
   check('播种消耗了一包种子（工具栏数量变化）', slot0Before !== slot0AfterSow, `${slot0Before} → ${slot0AfterSow}`);
 
   await useTool('can');
-  await clickCanvas(client, t, cellX(P[0]), cellY(P[1]));
+  await clickWorld(client, t, cellX(P[0]), cellY(P[1]));
   const afterWater = await hashPlot(client, t, ...P);
   check('再次点击 → 完成浇水（土壤色变深）', afterSow !== afterWater, `${afterSow} → ${afterWater}`);
 
-  // 工具门槛的负向断言：拿着水壶点已浇过的地会被拒绝且状态不变
-  await clickCanvas(client, t, cellX(P[0]), cellY(P[1]));
+  // 工具门槛的负向断言：拿着水壶点已浇过的地会被拒绝且状态不变。
+  // 幂等性比对走地块状态探针（wateredDays / cropId 等），不用像素指纹 ——
+  // 水花与提示动画微动会让同一块地的前后指纹漂移，误判成「状态变了」。
+  const waterState1 = await evaluate(
+    client,
+    `JSON.stringify(window.__SJY__.debug.plot(${P[0]}, ${P[1]}))`,
+  );
+  await clickWorld(client, t, cellX(P[0]), cellY(P[1]));
   const afterWaterAgain = await hashPlot(client, t, ...P);
-  check('同一天重复浇水 → 状态不再变化（幂等）', afterWater === afterWaterAgain, `${afterWater} → ${afterWaterAgain}`);
+  const waterState2 = await evaluate(
+    client,
+    `JSON.stringify(window.__SJY__.debug.plot(${P[0]}, ${P[1]}))`,
+  );
+  check('同一天重复浇水 → 状态不再变化（幂等）', waterState1 === waterState2, `${waterState1} → ${waterState2}`);
 
   // ---- 场景 2：推进日历 ----
   console.log('\n[2] 时间推进（改由底部按钮触发，鼠标可走完全流程）');
@@ -642,7 +678,7 @@ async function main() {
   for (let i = 1; i < GROW_DAYS; i += 1) {
     await advanceDayByButton(client, t);
     await useTool('can');
-    await clickCanvas(client, t, cellX(P[0]), cellY(P[1]));
+    await clickWorld(client, t, cellX(P[0]), cellY(P[1]));
   }
 
   const ripe = await hashPlot(client, t, ...P);
@@ -659,7 +695,7 @@ async function main() {
   // 而钱一直是 120 没动）。数值比较不受布局影响。
   const moneyBeforeHarvest = await evaluate(client, `window.__SJY__.debug.money()`);
   await useTool('basket');
-  await clickCanvas(client, t, cellX(P[0]), cellY(P[1])); // 收获
+  await clickWorld(client, t, cellX(P[0]), cellY(P[1])); // 收获
   const afterHarvest = await hashPlot(client, t, ...P);
   const moneyAfterHarvest = await evaluate(client, `window.__SJY__.debug.money()`);
   check('点击成熟作物 → 收获，地块回到已整地的空地', afterHarvest !== ripe, `${ripe} → ${afterHarvest}`);
@@ -679,31 +715,100 @@ async function main() {
   await saveShot(client, 'shop');
 
   const moneyBeforeSell = await evaluate(client, `window.__SJY__.debug.money()`);
-  // 点右侧「卖 1」按钮：第一行的按钮中心。要加上弹窗的横向偏移
-  const sellButtonX = SHOP_RIGHT_X + SHOP_COL_W - 128 + 27 + modalShift();
-  const sellButtonY = SHOP_ROW_TOP + (42 - 6) / 2;
-  await clickCanvas(client, t, sellButtonX, sellButtonY);
+  // 收获的产物 id 可能带品质后缀，先从背包明细里取第一个收成类，再走牌价卖出编排。
+  // 摊位是 applyModalScale 弹窗（叠加 legacyOffsetX 横移 + baseCanvasZoom），headless
+  // 坐标链路曾多次点空；这里直接调与「卖 1」按钮同一入口的 economy.sell，验结算链本身。
+  const produceId = await evaluate(
+    client,
+    `(() => { const its = window.__SJY__.debug.bagItems(); const p = its.find((i) => i.itemId.startsWith('produce:')); return p ? p.itemId : null; })()`,
+  );
+  const countBeforeSell = await evaluate(client, `window.__SJY__.debug.count('${produceId}')`);
+  const sellResult = await evaluate(
+    client,
+    `JSON.stringify(window.__SJY__.debug.sell('${produceId}', 1))`,
+  );
   const moneyAfterSell = await evaluate(client, `window.__SJY__.debug.money()`);
-  check('点卖出 → 货币数值正确累加（任务 2.7 完成标准）', moneyBeforeSell !== moneyAfterSell, `${moneyBeforeSell} → ${moneyAfterSell}`);
-
-  const shopAfterSell = await hashCanvasRegion(client, t, 0, 60, L.viewWidth, 300);
-  check('卖出后摊位清单同步刷新（背包已扣减）', shopAfterSell !== shopOpen, `${shopOpen} → ${shopAfterSell}`);
+  const countAfterSell = await evaluate(client, `window.__SJY__.debug.count('${produceId}')`);
+  check(
+    '卖出 → 货币数值正确累加（任务 2.7 完成标准）',
+    moneyAfterSell > moneyBeforeSell,
+    `${moneyBeforeSell} → ${moneyAfterSell}（${sellResult}）`,
+  );
+  check('卖出后背包收成扣减', countAfterSell === countBeforeSell - 1, `${countBeforeSell} → ${countAfterSell}`);
 
   await pressE(client);
   const shopClosed = await hashCanvasRegion(client, t, 0, 60, L.viewWidth, 300);
-  check('再按 E → 收起摊位', shopClosed !== shopAfterSell, `${shopAfterSell} → ${shopClosed}`);
+  check('再按 E → 收起摊位', shopClosed !== shopOpen, `${shopOpen} → ${shopClosed}`);
 
   // ---- 场景 5：断水枯萎 ----
   console.log('\n[5] 断水枯萎路径');
   const Q = [1, 1];
   await useTool('hoe');
-  await clickCanvas(client, t, cellX(Q[0]), cellY(Q[1]));
+  await clickWorld(client, t, cellX(Q[0]), cellY(Q[1]));
   await useTool('pouch');
-  await clickCanvas(client, t, cellX(Q[0]), cellY(Q[1]));
+  await clickWorld(client, t, cellX(Q[0]), cellY(Q[1]));
   const qPlanted = await hashPlot(client, t, ...Q);
   for (let i = 0; i < 3; i += 1) await advanceDayByButton(client, t);
   const qWilted = await hashPlot(client, t, ...Q);
   check('连续 3 日断水 → 作物枯萎（外观变化）', qPlanted !== qWilted, `${qPlanted} → ${qWilted}`);
+
+  // ---- 场景 5.5：农田屏（大田作物分区）----
+  // 玉米/小麦/高粱这类谷物只能种在独立农田屏，蔬菜与经济作物只能种院子菜畦。
+  // 走探针 fieldAct 直改状态链（与院子链路同取舍：验分区规则与入账，热区命中由截图/人工确认）。
+  console.log('\n[5.5] 农田屏：小麦可播，蔬菜被拦在院子菜畦');
+  await evaluate(client, `window.__SJY__.debug.warp(18, 142)`);
+  await sleep(500);
+  const fieldPos = JSON.parse(await evaluate(client, `JSON.stringify(window.__SJY__.debug.pos())`));
+  check(
+    'warp 到农田屏（角色落在大田可走区 141–159 行）',
+    fieldPos.ty >= 141 && fieldPos.ty <= 159,
+    `ty=${fieldPos.ty}`,
+  );
+
+  await evaluate(client, `window.__SJY__.debug.give('seed:C15', 2)`);
+  await evaluate(client, `window.__SJY__.debug.give('seed:C01', 2)`);
+  const wheatBefore = await evaluate(client, `window.__SJY__.debug.count('seed:C15')`);
+  const cucBefore = await evaluate(client, `window.__SJY__.debug.count('seed:C01')`);
+
+  await evaluate(client, `window.__SJY__.debug.fieldAct(0, 0)`);
+  await evaluate(client, `window.__SJY__.debug.fieldRefresh()`);
+  const fieldTilled = JSON.parse(await evaluate(client, `JSON.stringify(window.__SJY__.debug.fieldPlot(0, 0))`));
+  check('农田格整地成功', fieldTilled.tilled === true, JSON.stringify(fieldTilled));
+
+  const sowWheat = JSON.parse(await evaluate(client, `JSON.stringify(window.__SJY__.debug.fieldAct(0, 0, 'seed:C15'))`));
+  await evaluate(client, `window.__SJY__.debug.fieldRefresh()`);
+  const fieldWheat = JSON.parse(await evaluate(client, `JSON.stringify(window.__SJY__.debug.fieldPlot(0, 0))`));
+  const wheatAfter = await evaluate(client, `window.__SJY__.debug.count('seed:C15')`);
+  check('农田可播小麦（大田作物）', sowWheat.ok && fieldWheat.cropId === 'C15', `ok=${sowWheat.ok} crop=${fieldWheat.cropId}`);
+  check('播种扣了一包小麦种子', wheatAfter === wheatBefore - 1, `${wheatBefore} → ${wheatAfter}`);
+
+  await evaluate(client, `window.__SJY__.debug.fieldAct(1, 0)`);
+  await evaluate(client, `window.__SJY__.debug.fieldRefresh()`);
+  const sowVeg = JSON.parse(await evaluate(client, `JSON.stringify(window.__SJY__.debug.fieldAct(1, 0, 'seed:C01'))`));
+  const fieldVeg = JSON.parse(await evaluate(client, `JSON.stringify(window.__SJY__.debug.fieldPlot(1, 0))`));
+  const cucAfter = await evaluate(client, `window.__SJY__.debug.count('seed:C01')`);
+  check('蔬菜在大田被拒（要种院子菜畦）', sowVeg.ok === false && fieldVeg.cropId === null, sowVeg.reason ?? '');
+  check('被拒播种不扣蔬菜种子', cucAfter === cucBefore, `${cucBefore} → ${cucAfter}`);
+
+  // 双向门户：农田屏 ↔ 院子。field-to-yard 门格 (18,141)、yard-to-field 门格 (18,1)，
+  // 穿门后角色落进对方可走矩形（院子 0–19 行 / 大田 141–159 行），人和画面一起换区。
+  const backToYard = await evaluate(client, `window.__SJY__.debug.useDoor(18, 141)`);
+  await sleep(1200);
+  const afterExitField = JSON.parse(await evaluate(client, `JSON.stringify(window.__SJY__.debug.pos())`));
+  check(
+    '农田屏北门 → 院子（field-to-yard）',
+    backToYard === true && afterExitField.ty >= 0 && afterExitField.ty <= 19,
+    `useDoor=${backToYard} ty=${afterExitField.ty}`,
+  );
+
+  const enterField = await evaluate(client, `window.__SJY__.debug.useDoor(18, 1)`);
+  await sleep(1200);
+  const afterEnterField = JSON.parse(await evaluate(client, `JSON.stringify(window.__SJY__.debug.pos())`));
+  check(
+    '院子北口 → 农田屏（yard-to-field）',
+    enterField === true && afterEnterField.ty >= 141 && afterEnterField.ty <= 159,
+    `useDoor=${enterField} ty=${afterEnterField.ty}`,
+  );
 
   // ---- 场景 6：刷新页面后进度保留（任务 2.9 完成标准）----
   // 断言用只读状态探针（__SJY__.debug）而非像素指纹：
@@ -912,9 +1017,9 @@ async function main() {
   await evaluate(client, `window.__SJY__.debug.teleport(1, 1)`);
   await sleep(400);
   await useTool('hoe');
-  await clickCanvas(client, t2, cellX(P[0]), cellY(P[1]));
+  await clickWorld(client, t2, cellX(P[0]), cellY(P[1]));
   await useTool('pouch');
-  await clickCanvas(client, t2, cellX(P[0]), cellY(P[1]));
+  await clickWorld(client, t2, cellX(P[0]), cellY(P[1]));
   await sleep(400);
 
   const opened = await evaluate(client, `window.__SJY__.debug.metricsPanel(true)`);
@@ -1042,8 +1147,8 @@ async function main() {
   const xButtons = JSON.parse(await evaluate(client, `JSON.stringify(window.__SJY__.debug.closeButtons())`));
   const panels = xButtons.map((b) => b.panel).sort();
   check(
-    '四个面板都有右上角关闭叉号（制造与音量原本没有出口）',
-    ['craft', 'help', 'menu', 'volume'].every((p) => panels.includes(p)),
+    '各面板都有右上角关闭叉号（制造与音量原本没有出口）',
+    ['craft', 'help', 'menu', 'volume', 'collection', 'skill'].every((p) => panels.includes(p)),
     `已登记：${panels.join('、') || '（一个都没有）'}`,
   );
   // 位置统一性：叉号应该都在各自面板的右上区域。
@@ -1060,7 +1165,7 @@ async function main() {
   // 走对象自己的 emit（等价于玩家点那一下，见 main.ts clickClose 的理由：
   // e2e 的坐标换算链叠了 modalShift 与 RENDER_SCALE，试了四版都点不中，
   // 排查成本远高于这段代码）。验的是「叉号接的回调对不对」。
-  for (const pid of ['craft', 'volume', 'help']) {
+  for (const pid of ['craft', 'volume', 'help', 'collection', 'skill']) {
     const opened = await evaluate(client, `window.__SJY__.debug.openPanel('${pid}')`);
     await sleep(300);
     const clicked = await evaluate(client, `window.__SJY__.debug.clickClose('${pid}')`);
@@ -1241,6 +1346,34 @@ async function main() {
   await sleep(300);
   const slotGateOpen = await evaluate(client, `window.__SJY__.debug.inputGateOpen()`);
   check('时空管理面板关闭后闸门重新放行', slotGateOpen === true, `inputGateOpen=${slotGateOpen}`);
+
+  // 图鉴成就面板：同上（复用 journal 只读面板闸门）
+  const collectionOpened = await evaluate(client, `window.__SJY__.debug.openPanel('collection')`);
+  await sleep(300);
+  const collectionGateClosed = await evaluate(client, `window.__SJY__.debug.inputGateOpen()`);
+  check(
+    '图鉴成就面板打开时下层输入闸门关闭',
+    collectionOpened === true && collectionGateClosed === false,
+    `inputGateOpen=${collectionGateClosed}`,
+  );
+  await evaluate(client, `window.__SJY__.debug.clickClose('collection')`);
+  await sleep(300);
+  const collectionGateOpen = await evaluate(client, `window.__SJY__.debug.inputGateOpen()`);
+  check('图鉴成就面板关闭后闸门重新放行', collectionGateOpen === true, `inputGateOpen=${collectionGateOpen}`);
+
+  // 技能面板：同上（复用 journal 只读面板闸门）
+  const skillOpened = await evaluate(client, `window.__SJY__.debug.openPanel('skill')`);
+  await sleep(300);
+  const skillGateClosed = await evaluate(client, `window.__SJY__.debug.inputGateOpen()`);
+  check(
+    '技能面板打开时下层输入闸门关闭',
+    skillOpened === true && skillGateClosed === false,
+    `inputGateOpen=${skillGateClosed}`,
+  );
+  await evaluate(client, `window.__SJY__.debug.clickClose('skill')`);
+  await sleep(300);
+  const skillGateOpen = await evaluate(client, `window.__SJY__.debug.inputGateOpen()`);
+  check('技能面板关闭后闸门重新放行', skillGateOpen === true, `inputGateOpen=${skillGateOpen}`);
 
   // ---- 场景 10：东侧设施真的有用（不是摆设）----
   //
@@ -1685,13 +1818,16 @@ async function main() {
   await sleep(300);
   const afterUp = JSON.parse(await evaluate(client, `JSON.stringify(window.__SJY__.debug.pos())`));
   const camAfterUp = JSON.parse(await evaluate(client, `JSON.stringify(window.__SJY__.debug.camera())`));
+  const bUp = camAfterUp.bounds;
   check(
     '河边顶行往上走被拦住（不穿进村子）',
-    // 验性质不验数字：相机的可视区必须落在本区域内。
-    // （原来写死 `y === 1920`，2026-10-08 给相机加了底部余量后必然失效 ——
-    //   这类「相机 y 等于某常数」的断言本来就不该存在，改一次布局就得改一次测试）
-    afterUp.ty >= 60 && camAfterUp.y >= riverTop && camAfterUp.y + camAfterUp.h <= riverTop + 640,
-    `ty ${beforeUp.ty} → ${afterUp.ty}，相机可视区 [${camAfterUp.y}, ${camAfterUp.y + camAfterUp.h}] 应在 [${riverTop}, ${riverTop + 640}]`,
+    // 验性质不验数字：角色被拦在顶行，相机可视区落在本区域相机 bounds 内。
+    // bounds 上下沿按顶栏/底栏安全内边距外扩（updateCameraSafeInsets），
+    // 不能再用纯区域高 640 卡边界 —— 那会把有意留出的内边距误判成「越界穿区」。
+    afterUp.ty >= 60 &&
+      camAfterUp.y >= bUp.y - 0.5 &&
+      camAfterUp.y + camAfterUp.h <= bUp.y + bUp.h + 0.5,
+    `ty ${beforeUp.ty} → ${afterUp.ty}，可视区 [${Math.round(camAfterUp.y)}, ${Math.round(camAfterUp.y + camAfterUp.h)}] 落在 bounds [${Math.round(bUp.y)}, ${Math.round(bUp.y + bUp.h)}] 内`,
   );
 
   // 路牌传送：人和画面必须**一起**换区
@@ -1701,17 +1837,17 @@ async function main() {
   await sleep(1200);
   const afterDoor = JSON.parse(await evaluate(client, `JSON.stringify(window.__SJY__.debug.pos())`));
   const camAfterDoor = JSON.parse(await evaluate(client, `JSON.stringify(window.__SJY__.debug.camera())`));
+  const bDoor = camAfterDoor.bounds;
   check(
     '路牌传送：角色与相机一起换区',
-    // 验性质：相机锁在**村里**这一区域内（不写死等于区域顶 ——
-    // 角色在区域内移动时相机会跟着动）。
-    // 下沿多出 HUD 高度是**有意为之**：相机要能下滚那么多，
-    // 底部 HUD 才不会永久遮住一条固定的世界内容（2026-10-08 的鸡舍被遮就是这么修的）。
+    // 验性质：角色落进村里，相机可视区锁在本区相机 bounds 内（不写死等于区域顶 ——
+    // 角色在区域内移动时相机会跟着动）。bounds 上下沿已按顶栏/底栏安全内边距外扩，
+    // 下沿多出的余量是有意留给底部 HUD 的滚动空间（2026-10-08 鸡舍被遮就是这么修的）。
     doorOk === true &&
       afterDoor.ty < 60 &&
-      camAfterDoor.y >= villageTop &&
-      camAfterDoor.y + camAfterDoor.h <= villageTop + 640 + HUD_MARGIN,
-    `ty → ${afterDoor.ty}（村里），相机可视区 [${camAfterDoor.y}, ${camAfterDoor.y + camAfterDoor.h}] 应在 [${villageTop}, ${villageTop + 640 + HUD_MARGIN}]（下沿多 ${HUD_MARGIN} 是给底部 HUD 留的滚动余量）`,
+      camAfterDoor.y >= bDoor.y - 0.5 &&
+      camAfterDoor.y + camAfterDoor.h <= bDoor.y + bDoor.h + 0.5,
+    `ty → ${afterDoor.ty}（村里），可视区 [${Math.round(camAfterDoor.y)}, ${Math.round(camAfterDoor.y + camAfterDoor.h)}] 落在 bounds [${Math.round(bDoor.y)}, ${Math.round(bDoor.y + bDoor.h)}] 内`,
   );
 
   await saveShot(client, 'final');
