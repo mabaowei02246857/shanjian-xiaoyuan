@@ -37,6 +37,11 @@ export function actById(id: string): StoryActDef | undefined {
   return STORY_ACTS.find((a) => a.id === id);
 }
 
+/** 按节气解析当前应属篇章；节气未登记到任何一幕时回退首幕 */
+export function actForSeason(seasonId: SeasonId): string {
+  return STORY_ACTS.find((a) => a.seasons.includes(seasonId))?.id ?? FIRST_ACT_ID;
+}
+
 /**
  * 一个剧情节点：一次性、有文案、有触发时机。
  *
@@ -52,7 +57,10 @@ export interface StoryNodeDef {
   text: string;
 }
 
-/** 第一幕「归院」的四个节点（方案 8.2：旧信、荒院、首次农事、陈伯登场） */
+/**
+ * 四幕节点骨架（完备化⑤）。第一幕「归院」四个节点由开局 / 首次农事 / 首次交谈触发；
+ * 后三幕各补「开场过渡 + 收束」两个骨架节点，台词为旁白或邻里一句，不做对话分支。
+ */
 export const STORY_NODES: readonly StoryNodeDef[] = [
   {
     id: 'n1-letter',
@@ -78,10 +86,51 @@ export const STORY_NODES: readonly StoryNodeDef[] = [
     title: '陈伯登场',
     text: '陈伯：你回来了。水车还立在河边，等你有空去看看。',
   },
+  {
+    id: 'n5-waterwheel',
+    act: 'act-2',
+    title: '水车通水',
+    text: '水车修好了，溪水顺着渠沟淌进田里，终于不用一趟趟挑水了。',
+  },
+  {
+    id: 'n6-neighbor-hand',
+    act: 'act-2',
+    title: '邻里搭手',
+    text: '陈伯路过渠边搭了把手：水道通了，这一茬庄稼就有指望了。',
+  },
+  {
+    id: 'n7-familiar',
+    act: 'act-3',
+    title: '日渐熟络',
+    text: '院子里进进出出都是熟人，送把菜、聊几句，日子慢慢热闹起来。',
+  },
+  {
+    id: 'n8-autumn-prep',
+    act: 'act-3',
+    title: '筹备秋收',
+    text: '秋风吹黄了田埂，晒场上空出地方，等着把一年的收成摊开。',
+  },
+  {
+    id: 'n9-feast-invite',
+    act: 'act-4',
+    title: '丰宴相邀',
+    text: '邻里约好秋分摆一桌丰收宴，各家端出自家最好的收成。',
+  },
+  {
+    id: 'n10-harvest-feast',
+    act: 'act-4',
+    title: '丰收落定',
+    text: '杯盏碰在一起，这一年的辛苦都落了地。小院的日子，才算真正扎下根来。',
+  },
 ];
 
 /** 按 id 查剧情节点 */
 export function storyNodeById(id: string): StoryNodeDef | undefined {
   return STORY_NODES.find((n) => n.id === id);
+}
+
+/** 取某篇章的开场节点（篇章切换时播出过渡台词用）；无登记返回 undefined */
+export function openingNodeOfAct(actId: string): StoryNodeDef | undefined {
+  return STORY_NODES.find((n) => n.act === actId);
 }
 

@@ -96,10 +96,16 @@ export interface TensionConfig {
   minZone: number;
   periodMs: number;
   assist?: boolean;
+  /** 绿区宽度被动系数（完备化②：钓鱼技能等级放宽容错，默认 1，不改鱼获与价格） */
+  zoneFactor?: number;
 }
 
 /** 按稀有度给时长：普通 3.5 秒，少见 5 秒，稀有 7 秒（均在 3–8 秒内） */
-export function tensionConfigFor(rarity: 'common' | 'uncommon' | 'rare', assist = false): TensionConfig {
+export function tensionConfigFor(
+  rarity: 'common' | 'uncommon' | 'rare',
+  assist = false,
+  zoneFactor = 1,
+): TensionConfig {
   const durationMs = rarity === 'common' ? 3500 : rarity === 'uncommon' ? 5000 : 7000;
   const base: TensionConfig = {
     durationMs,
@@ -108,6 +114,7 @@ export function tensionConfigFor(rarity: 'common' | 'uncommon' | 'rare', assist 
     baseZone: 0.48,
     minZone: 0.24,
     periodMs: 3200,
+    zoneFactor,
   };
   if (!assist) return base;
   // 辅助模式只放宽，不改变奖励（方案 7.3）
@@ -117,6 +124,7 @@ export function tensionConfigFor(rarity: 'common' | 'uncommon' | 'rare', assist 
     minZone: 0.3,
     periodMs: 3600,
     assist: true,
+    zoneFactor,
   };
 }
 
@@ -130,11 +138,12 @@ export function tensionZoneCenter(elapsedMs: number, cfg: TensionConfig): number
   return clamp01(0.5 + 0.26 * Math.sin(phase));
 }
 
-/** 绿区宽度（0..1）：随时间线性收窄到最小值 */
+/** 绿区宽度（0..1）：随时间线性收窄到最小值；辅助与技能被动系数叠加放宽 */
 export function tensionZoneWidth(elapsedMs: number, cfg: TensionConfig): number {
   const t = clamp01(elapsedMs / cfg.durationMs);
   const width = cfg.baseZone + (cfg.minZone - cfg.baseZone) * t;
-  return clamp01(cfg.assist ? width * 1.35 : width);
+  const factor = (cfg.assist ? 1.35 : 1) * (cfg.zoneFactor ?? 1);
+  return clamp01(width * factor);
 }
 
 /**

@@ -25,7 +25,7 @@ export const MENU_PANEL_W = 268;
 export const MENU_HEAD_H = 96;
 
 /** 菜单内按钮的行高与起始 y（相对面板顶） */
-export const MENU_ROW_H = 46;
+export const MENU_ROW_H = 35;
 export const MENU_ROW_TOP = MENU_HEAD_H + 12;
 
 /**
@@ -39,8 +39,10 @@ export const MENU_ROW_TOP = MENU_HEAD_H + 12;
  *
  * 2026-11-22：追加 export / import（把当前存档导出为 JSON 文件、从 JSON 文件导入
  * 为一个新时空）。行数由本元组长度派生，增删项时不用再回来手改计数。
+ *
+ * 2026-12-01：追加 title（回到标题 / 存档选择页）——此前进农场后没有回程入口。
  */
-export const MENU_ROWS = ['day', 'shop', 'craft', 'fish', 'help', 'minimap', 'volume', 'speed', 'slots', 'export', 'import'] as const;
+export const MENU_ROWS = ['day', 'shop', 'craft', 'fish', 'help', 'minimap', 'volume', 'speed', 'slots', 'export', 'import', 'title'] as const;
 export type MenuRowId = (typeof MENU_ROWS)[number];
 
 /** 菜单行数（与上面的 MENU_ROWS 一一对应，由其长度派生） */
@@ -92,5 +94,6 @@ export function menuLayout() {
     slotsButtonY: y('slots'),
     exportButtonY: y('export'),
     importButtonY: y('import'),
+    titleButtonY: y('title'),
   };
 }

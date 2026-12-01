@@ -44,8 +44,8 @@ const FALLBACK_LAYOUT = {
   viewWidth: 960,
   viewHeight: 640,
   zoom: 2,
-  worldWidth: 1600,
-  farmOriginX: 160,
+  worldWidth: 3200,
+  farmOriginX: 288,
   modalShift: 0,
   tile: 32,
   gridOriginY: 96,
@@ -569,9 +569,8 @@ async function main() {
   await client.send('Runtime.enable');
   await client.send('Page.enable');
 
-  const href = await evaluate(client, 'location.href');
-  const title = await evaluate(client, 'document.title');
-  check('已连接到游戏页面', href.startsWith(wanted), `${title || '(无标题)'} @ ${href}`);
+  // 浏览器首启可能先停在 NTP / 引导页，真正的目标页由下面 Page.navigate 接管；
+  // 这里不在引导页上误报「没连到游戏」，等导航完成后再核对。
 
   // 清掉上一轮留下的存档，保证从确定状态开始（否则断言不可重复）
   await evaluate(client, 'localStorage.clear()');
@@ -579,6 +578,9 @@ async function main() {
   await client.send('Page.navigate', { url: gameUrl(URL_OF_GAME, Date.now()) });
   const boot = await waitForGameReady(client, 15000);
   await sleep(400);
+  const hrefNow = await evaluate(client, 'location.href');
+  const titleNow = await evaluate(client, 'document.title');
+  check('已连接到游戏页面', hrefNow.startsWith(wanted), `${titleNow || '(无标题)'} @ ${hrefNow}`);
   check('FarmScene / UIScene 已激活', boot.farmActive && boot.uiActive, `场景：${boot.scenes.join(', ')}`);
   // 底部这一条 2026-10-08 改成贴视口下沿的横排，坐标随窗口变 ——
   // 先从页面取一次，后面所有点/采样都用它（写死的数字会静默点空）
@@ -735,6 +737,15 @@ async function main() {
     `${moneyBeforeSell} → ${moneyAfterSell}（${sellResult}）`,
   );
   check('卖出后背包收成扣减', countAfterSell === countBeforeSell - 1, `${countBeforeSell} → ${countAfterSell}`);
+
+  // 完备化①：高品质作物收 2~3 份，卖出 1 份验完扣减后把残留清掉，
+  // 避免同一产物长期占一格、把后续畜牧 / 钓鱼段的包位挤满（背包仅 8 格）。
+  if (produceId) {
+    await evaluate(
+      client,
+      `(() => { const c = window.__SJY__.debug.count('${produceId}'); if (c > 0) window.__SJY__.debug.sell('${produceId}', c); })()`,
+    );
+  }
 
   await pressE(client);
   const shopClosed = await hashCanvasRegion(client, t, 0, 60, L.viewWidth, 300);
@@ -1148,7 +1159,7 @@ async function main() {
   const panels = xButtons.map((b) => b.panel).sort();
   check(
     '各面板都有右上角关闭叉号（制造与音量原本没有出口）',
-    ['craft', 'help', 'menu', 'volume', 'collection', 'skill'].every((p) => panels.includes(p)),
+    ['craft', 'help', 'menu', 'volume', 'collection', 'skill', 'quest', 'delivery'].every((p) => panels.includes(p)),
     `已登记：${panels.join('、') || '（一个都没有）'}`,
   );
   // 位置统一性：叉号应该都在各自面板的右上区域。
@@ -1165,7 +1176,7 @@ async function main() {
   // 走对象自己的 emit（等价于玩家点那一下，见 main.ts clickClose 的理由：
   // e2e 的坐标换算链叠了 modalShift 与 RENDER_SCALE，试了四版都点不中，
   // 排查成本远高于这段代码）。验的是「叉号接的回调对不对」。
-  for (const pid of ['craft', 'volume', 'help', 'collection', 'skill']) {
+  for (const pid of ['craft', 'volume', 'help', 'collection', 'skill', 'quest', 'delivery']) {
     const opened = await evaluate(client, `window.__SJY__.debug.openPanel('${pid}')`);
     await sleep(300);
     const clicked = await evaluate(client, `window.__SJY__.debug.clickClose('${pid}')`);
@@ -1375,11 +1386,211 @@ async function main() {
   const skillGateOpen = await evaluate(client, `window.__SJY__.debug.inputGateOpen()`);
   check('技能面板关闭后闸门重新放行', skillGateOpen === true, `inputGateOpen=${skillGateOpen}`);
 
+  // 村道告示板：复用 journal 只读面板闸门
+  const questOpened = await evaluate(client, `window.__SJY__.debug.openPanel('quest')`);
+  await sleep(300);
+  const questGateClosed = await evaluate(client, `window.__SJY__.debug.inputGateOpen()`);
+  check(
+    '告示板面板打开时下层输入闸门关闭',
+    questOpened === true && questGateClosed === false,
+    `inputGateOpen=${questGateClosed}`,
+  );
+  await evaluate(client, `window.__SJY__.debug.clickClose('quest')`);
+  await sleep(300);
+  const questGateOpen = await evaluate(client, `window.__SJY__.debug.inputGateOpen()`);
+  check('告示板面板关闭后闸门重新放行', questGateOpen === true, `inputGateOpen=${questGateOpen}`);
+
+  // ---- 村道告示板与邻居交差（A5 界面）----
+  const boardCell = JSON.parse(await evaluate(client, `JSON.stringify(window.__SJY__.debug.questBoardCell())`));
+  await evaluate(client, `window.__SJY__.debug.warp(20, 12)`);
+  await sleep(300);
+  const farClicked = await evaluate(client, `window.__SJY__.debug.clickQuestBoard()`);
+  await sleep(300);
+  const farOpen = await evaluate(client, `window.__SJY__.debug.panelOpen('quest')`);
+  check('离告示板太远点击不会打开面板（只提示走近）', farClicked === true && farOpen === false, `点中了热区=${farClicked} 面板=${farOpen}`);
+
+  await evaluate(client, `window.__SJY__.debug.warp(${boardCell.x + 1}, ${boardCell.y})`);
+  await sleep(300);
+  const nearClicked = await evaluate(client, `window.__SJY__.debug.clickQuestBoard()`);
+  await sleep(300);
+  const nearOpen = await evaluate(client, `window.__SJY__.debug.panelOpen('quest')`);
+  check('走到告示板相邻格点击能打开面板', nearClicked === true && nearOpen === true, `点中了热区=${nearClicked} 面板=${nearOpen}`);
+
+  const boardRows = JSON.parse(await evaluate(client, `JSON.stringify(window.__SJY__.debug.questPanelRows())`));
+  check(
+    '告示板当天待交付委托正常显示（未置灰）',
+    boardRows.length >= 1 && boardRows[0].status === '待交付' && boardRows[0].muted === false,
+    `行数=${boardRows.length} 首行=${boardRows[0]?.status}/${boardRows[0]?.muted}`,
+  );
+  await evaluate(client, `window.__SJY__.debug.clickClose('quest')`);
+  await sleep(300);
+
+  const quests = JSON.parse(await evaluate(client, `JSON.stringify(window.__SJY__.debug.questBoard())`));
+  const activeQuest = quests[0];
+  const wrongNpc = activeQuest.npcId === 'N01' ? 'N02' : 'N01';
+  await evaluate(client, `window.__SJY__.debug.interact('${wrongNpc}')`);
+  await sleep(400);
+  const wrongButton = await evaluate(client, `JSON.stringify(window.__SJY__.debug.questButton())`);
+  const wrong = JSON.parse(wrongButton);
+  const wrongClick = await evaluate(client, `window.__SJY__.debug.clickQuest()`);
+  check(
+    '找错邻居时交差按钮灰色禁用并指向正确邻居',
+    wrong.enabled === false && wrong.label.includes('今日委托找') && wrongClick === false,
+    `按钮=${wrong.label} enabled=${wrong.enabled} 点击=${wrongClick}`,
+  );
+  await evaluate(client, `window.__SJY__.debug.closeDialogue()`);
+  await sleep(300);
+
+  const moneyBeforeQuest = await evaluate(client, `window.__SJY__.debug.money()`);
+  await evaluate(client, `window.__SJY__.debug.give('${activeQuest.itemId}', ${activeQuest.qty})`);
+  await evaluate(client, `window.__SJY__.debug.interact('${activeQuest.npcId}')`);
+  await sleep(400);
+  const right = JSON.parse(await evaluate(client, `JSON.stringify(window.__SJY__.debug.questButton())`));
+  const rightClick = await evaluate(client, `window.__SJY__.debug.clickQuest()`);
+  await sleep(300);
+  const after = JSON.parse(await evaluate(client, `JSON.stringify(window.__SJY__.debug.questButton())`));
+  const moneyAfterQuest = await evaluate(client, `window.__SJY__.debug.money()`);
+  check(
+    '找对邻居且物品凑齐时可交付，交付后按钮转为已交付',
+    right.enabled === true && rightClick === true && after.enabled === false && after.label === '委托已交付',
+    `交付前=${right.label}/${right.enabled} 点击=${rightClick} 交付后=${after.label}/${after.enabled}`,
+  );
+  check(
+    '交付后按约定发报酬（钱真的增加）',
+    moneyAfterQuest === moneyBeforeQuest + activeQuest.rewardMoney,
+    `交付前=${moneyBeforeQuest} → 交付后=${moneyAfterQuest}，应加 ${activeQuest.rewardMoney}`,
+  );
+  await evaluate(client, `window.__SJY__.debug.closeDialogue()`);
+  await sleep(300);
+
+  await evaluate(client, `window.__SJY__.debug.openPanel('quest')`);
+  await sleep(300);
+  const doneRows = JSON.parse(await evaluate(client, `JSON.stringify(window.__SJY__.debug.questPanelRows())`));
+  check(
+    '已交付的委托在告示板整行置灰',
+    doneRows[0]?.status === '已交付' && doneRows[0]?.muted === true,
+    `首行=${doneRows[0]?.status}/${doneRows[0]?.muted}`,
+  );
+  await evaluate(client, `window.__SJY__.debug.clickClose('quest')`);
+  await sleep(300);
+
+  // ---- 邻居送礼面板（A4 界面）----
+  await evaluate(client, `window.__SJY__.debug.give('produce:C04', 2)`);
+  await evaluate(client, `window.__SJY__.debug.give('material:fiber', 1)`);
+  await evaluate(client, `window.__SJY__.debug.interact('N01')`);
+  await sleep(400);
+
+  const giftEntry = JSON.parse(await evaluate(client, `JSON.stringify(window.__SJY__.debug.giftEntry())`));
+  check('邻居对话底栏有「送礼」入口', giftEntry?.visible === true, `入口=${JSON.stringify(giftEntry)}`);
+
+  const giftOpened = await evaluate(client, `window.__SJY__.debug.openGift()`);
+  await sleep(250);
+  const giftPanel = JSON.parse(await evaluate(client, `JSON.stringify(window.__SJY__.debug.giftPanel())`));
+  const cornRow = giftPanel.rows.find((row) => row.itemId === 'produce:C04');
+  const fiberRow = giftPanel.rows.find((row) => row.itemId === 'material:fiber');
+  check(
+    '送礼面板列出背包全部物品（可送与不可送都在）',
+    giftOpened === true && giftPanel.open === true && Boolean(cornRow) && Boolean(fiberRow),
+    `面板=${giftPanel.open} 行数=${giftPanel.rows.length} 玉米=${JSON.stringify(cornRow)} 纤维=${JSON.stringify(fiberRow)}`,
+  );
+  check(
+    '不可送的物资整行灰色禁用',
+    fiberRow?.enabled === false && fiberRow?.taste === 'rejected',
+    `纤维 enabled=${fiberRow?.enabled} taste=${fiberRow?.taste}`,
+  );
+
+  const fiberBefore = fiberRow?.count ?? 0;
+  const badGiftClick = await evaluate(client, `window.__SJY__.debug.clickGift('material:fiber')`);
+  const fiberAfter = JSON.parse(await evaluate(client, `JSON.stringify(window.__SJY__.debug.giftPanel())`)).rows.find(
+    (row) => row.itemId === 'material:fiber',
+  );
+  check(
+    '点灰色物资送不出去、数量不变',
+    badGiftClick === false && fiberAfter?.count === fiberBefore,
+    `点击=${badGiftClick} 份数=${fiberBefore}→${fiberAfter?.count}`,
+  );
+
+  const cornBefore = cornRow?.count ?? 0;
+  check('给陈伯的玉米标记为最爱', cornRow?.taste === 'loved' && cornRow?.enabled === true, `玉米=${JSON.stringify(cornRow)}`);
+  const cornClick = await evaluate(client, `window.__SJY__.debug.clickGift('produce:C04')`);
+  await sleep(250);
+  const afterGiftPanel = JSON.parse(await evaluate(client, `JSON.stringify(window.__SJY__.debug.giftPanel())`));
+  const cornAfter = afterGiftPanel.rows.find((row) => row.itemId === 'produce:C04');
+  check(
+    '点可送物品真的送出 1 份并即时刷新份数',
+    cornClick === true && afterGiftPanel.open === true && cornAfter?.count === cornBefore - 1,
+    `点击=${cornClick} 玉米 ${cornBefore}→${cornAfter?.count}`,
+  );
+
+  const closeGift = await evaluate(client, `window.__SJY__.debug.closeGift()`);
+  await sleep(200);
+  const entryAfterClose = await evaluate(client, `JSON.stringify(window.__SJY__.debug.giftEntry())`);
+  check('关送礼面板不关对话', closeGift === true && entryAfterClose !== 'null', `关闭=${closeGift} 对话入口=${entryAfterClose}`);
+  await evaluate(client, `window.__SJY__.debug.closeDialogue()`);
+  await sleep(300);
+  // 收尾：把本段新加进背包的玉米卖掉，释放它占的格。
+  // 后面钓鱼段要再塞鱼饵；若这里把背包塞到上限，鱼饵给不进去，
+  // 第一竿会「看起来落空」、第二竿却根本没鱼饵可抛，症状很容易误判成钓鱼坏了。
+  await evaluate(
+    client,
+    `(() => { const c = window.__SJY__.debug.count('produce:C04'); if (c > 0) window.__SJY__.debug.sell('produce:C04', c); })()`,
+  );
+
+  // ---- 门口出货箱（A6 界面）----
+  const deliveryOpened = await evaluate(client, `window.__SJY__.debug.openPanel('delivery')`);
+  await sleep(300);
+  const deliveryGateClosed = await evaluate(client, `window.__SJY__.debug.inputGateOpen()`);
+  check(
+    '出货箱面板打开时下层输入闸门关闭',
+    deliveryOpened === true && deliveryGateClosed === false,
+    `inputGateOpen=${deliveryGateClosed}`,
+  );
+  await evaluate(client, `window.__SJY__.debug.clickClose('delivery')`);
+  await sleep(300);
+  const deliveryGateOpen = await evaluate(client, `window.__SJY__.debug.inputGateOpen()`);
+  check('出货箱面板关闭后闸门重新放行', deliveryGateOpen === true, `inputGateOpen=${deliveryGateOpen}`);
+
+  const boxCell = JSON.parse(await evaluate(client, `JSON.stringify(window.__SJY__.debug.deliveryBoxCell())`));
+  await evaluate(client, `window.__SJY__.debug.warp(20, 12)`);
+  await sleep(300);
+  const boxFarClicked = await evaluate(client, `window.__SJY__.debug.clickDeliveryBox()`);
+  await sleep(300);
+  const boxFarOpen = await evaluate(client, `window.__SJY__.debug.panelOpen('delivery')`);
+  check('离出货箱太远点击不会打开面板', boxFarClicked === true && boxFarOpen === false, `点中热区=${boxFarClicked} 面板=${boxFarOpen}`);
+
+  await evaluate(client, `window.__SJY__.debug.warp(${boxCell.x}, ${boxCell.y + 1})`);
+  await sleep(300);
+  const boxNearClicked = await evaluate(client, `window.__SJY__.debug.clickDeliveryBox()`);
+  await sleep(300);
+  const boxNearOpen = await evaluate(client, `window.__SJY__.debug.panelOpen('delivery')`);
+  check('走到出货箱相邻格点击能打开面板', boxNearClicked === true && boxNearOpen === true, `点中热区=${boxNearClicked} 面板=${boxNearOpen}`);
+
+  const beforeRows = JSON.parse(await evaluate(client, `JSON.stringify(window.__SJY__.debug.deliveryRows())`));
+  const bagRow = beforeRows.find((r) => r.kind === 'bag' && r.itemId);
+  const pendingBefore = JSON.parse(await evaluate(client, `JSON.stringify(window.__SJY__.debug.deliveryPending())`));
+  const deposited = bagRow ? await evaluate(client, `window.__SJY__.debug.clickDeliveryRow(${bagRow.index})`) : false;
+  await sleep(300);
+  const pendingAfter = JSON.parse(await evaluate(client, `JSON.stringify(window.__SJY__.debug.deliveryPending())`));
+  const afterRows = JSON.parse(await evaluate(client, `JSON.stringify(window.__SJY__.debug.deliveryRows())`));
+  check(
+    '点背包行能把收成放进箱里（箱内清单出现同物品）',
+    deposited === true && pendingAfter.count === pendingBefore.count + 1 &&
+      afterRows.some((r) => r.kind === 'box' && r.itemId === bagRow?.itemId),
+    `放入=${deposited} 份数 ${pendingBefore.count} → ${pendingAfter.count} 物品=${bagRow?.itemId}`,
+  );
+  check(
+    '面板显示隔夜预计总额（按牌价，不当场入账）',
+    pendingAfter.total > pendingBefore.total && pendingAfter.entries.length >= 1,
+    `预计 ${pendingBefore.total} → ${pendingAfter.total} 文`,
+  );
+  await evaluate(client, `window.__SJY__.debug.clickClose('delivery')`);
+  await sleep(300);
+
   // ---- 场景 10：东侧设施真的有用（不是摆设）----
   //
   // 这组断言的由来是一句反馈：「新添加的建筑要有具体的实际的用途」。
   // 因此这里不只验「能不能点」，而是验**点了之后背包与次数真的变了**。
-  console.log('\n[10] 东侧设施：果园 / 鸡舍 / 晒场 / 林间 / 集市 / 渡口');
+  console.log('\n[10] 东侧设施：果园 / 鸡舍 / 晒场 / 林间 / 渡口 / 矿洞');
 
   await evaluate(client, `window.__SJY__.debug.metricsPanel(false)`);
   await evaluate(client, `window.__SJY__.debug.analyticsClear()`);
@@ -1388,8 +1599,8 @@ async function main() {
   const status0 = await evaluate(client, `JSON.stringify(window.__SJY__.debug.facilityStatus())`);
   const list0 = JSON.parse(status0);
   check(
-    '七处设施齐备（2026-11-21 新增矿洞与戏台）且各自有每日次数',
-    Array.isArray(list0) && list0.length === 7 && list0.every((x) => x.dailyUses > 0),
+    '六处设施齐备（果园/鸡舍/晒场/林间/渡口/矿洞）且各自有每日次数',
+    Array.isArray(list0) && list0.length === 6 && list0.every((x) => x.dailyUses > 0),
     list0.map((x) => `${x.name}${x.remaining}/${x.dailyUses}`).join(' '),
   );
 
@@ -1548,7 +1759,7 @@ async function main() {
     dockNoBait.message ?? '',
   );
 
-  // 卖出途径收敛：集市已删，「一键清仓卖」并进货郎摊的「全卖」。
+  // 卖出途径收敛：早先的「一键清仓卖」已并入货郎摊的「全卖」。
   // 这里验证清杂物产出的物资确实进背包（第 2 条诉求：草/石头进背包再卖/制作）
   const debrisList = JSON.parse(await evaluate(client, `JSON.stringify(window.__SJY__.debug.debris())`));
   const weed = debrisList.find((d) => d.kind === 'weed') ?? debrisList[0];
@@ -1604,6 +1815,197 @@ async function main() {
     const h = JSON.parse(await evaluate(client, `JSON.stringify(window.__SJY__.debug.materialHint('${mid}'))`));
     check(`${h.name} 也带用途说明`, h.kind === 'material' && !!h.desc, h.desc ?? '（没有说明）');
   }
+
+  // ---- 院子西侧三棚（2026-11-24 从村东迁回）----
+  //
+  // 这一段验的是「真的搬回院子里」而不是只加了三张图：
+  // 7 只牲口都在院子西侧 x0..8、三块棚牌可读；鸡窝的蛋只从畜牧产出里来，
+  // 没收到的蛋不能由设施凭空每天补 5 个。
+  console.log('\n[10a] 院子西侧三棚：牲畜迁回 / 公共食槽 / 鸡窝按畜牧产蛋');
+
+  const animalCells = JSON.parse(await evaluate(client, `JSON.stringify(window.__SJY__.debug.animalCells())`));
+  const animalList = JSON.parse(await evaluate(client, `JSON.stringify(window.__SJY__.debug.animals())`));
+  check(
+    '现有 7 只牲口全部落在院子西侧畜棚区',
+    animalList.length === 7 &&
+      animalCells.length === 7 &&
+      animalCells.every((a) => a.x >= 0 && a.x <= 8 && a.y >= 4 && a.y <= 19),
+    animalCells.map((a) => `${a.id}(${a.x},${a.y})`).join(' '),
+  );
+
+  const farmTexts = JSON.parse(await evaluate(client, `JSON.stringify(window.__SJY__.debug.texts().map((x) => x.t))`));
+  check(
+    '三棚各有中文牌，旧院地址有迁回院西的指示牌',
+    ['鸡棚', '猪棚', '牛棚', '畜棚已迁至院西 ←'].every((t) => farmTexts.includes(t)),
+    `牌面：${['鸡棚', '猪棚', '牛棚', '畜棚已迁至院西 ←'].map((t) => `${t}=${farmTexts.includes(t)}`).join('，')}`,
+  );
+
+  const eggsDay0 = JSON.parse(await evaluate(client, `JSON.stringify(window.__SJY__.debug.coopEggs())`));
+  const coopVis0 = JSON.parse(await evaluate(client, `JSON.stringify(window.__SJY__.debug.facilityVisible('coop'))`));
+  check(
+    '开局不喂鸡 → 在栏五窝各有一枚基础蛋（鸡每天下蛋，不再靠设施生蛋）',
+    eggsDay0.nestCount === 5 && eggsDay0.nests.filter((n) => n.yield >= 1).length === 5 && coopVis0.visible === 5,
+    `有蛋窝 ${eggsDay0.nestCount}/${coopVis0.total}，画面可见 ${coopVis0.visible}/${coopVis0.total}`,
+  );
+
+  await evaluate(client, `window.__SJY__.debug.give('material:feed', 7)`);
+  await evaluate(client, `window.__SJY__.debug.warp(6, 9)`);
+  await sleep(300);
+  for (let i = 0; i < 7; i += 1) {
+    await evaluate(client, `window.__SJY__.debug.troughFeed()`);
+    await sleep(220);
+  }
+  const fedAnimals = JSON.parse(await evaluate(client, `JSON.stringify(window.__SJY__.debug.animals())`));
+  const stockAfterFeed = JSON.parse(await evaluate(client, `JSON.stringify(window.__SJY__.debug.feederStock())`));
+  check(
+    '走到公共食槽连点 7 次精饲料 → 7 只牲口全喂到，槽里不留料',
+    fedAnimals.every((a) => a.fedToday === true) && stockAfterFeed.total === 0,
+    `已喂 ${fedAnimals.filter((a) => a.fedToday).length}/7，槽存 ${stockAfterFeed.total}`,
+  );
+
+  await evaluate(client, `window.__SJY__.debug.advanceDay()`);
+  await sleep(700);
+  const eggsDay1 = JSON.parse(await evaluate(client, `JSON.stringify(window.__SJY__.debug.coopEggs())`));
+  const coopVis1 = JSON.parse(await evaluate(client, `JSON.stringify(window.__SJY__.debug.facilityVisible('coop'))`));
+  check(
+    '鸡每天有基础蛋；喂过料过一夜 → 在栏五窝仍窝窝有蛋，画面五窝全可见',
+    eggsDay1.nestCount === 5 && eggsDay1.nests.filter((n) => n.yield >= 1).length === 5 && coopVis1.visible === 5,
+    `有蛋窝 ${eggsDay1.nestCount}/${coopVis1.total}，各窝 ${eggsDay1.nests.map((n) => n.yield).join('/')}，画面可见 ${coopVis1.visible}/${coopVis1.total}`,
+  );
+
+  const eggBagBeforePanel = await evaluate(client, `window.__SJY__.debug.count('produce:egg')`);
+  const panelPick = JSON.parse(await evaluate(client, `JSON.stringify(window.__SJY__.debug.collectAnimal('chicken-2'))`));
+  await sleep(300);
+  const eggsAfterPanel = JSON.parse(await evaluate(client, `JSON.stringify(window.__SJY__.debug.coopEggs())`));
+  const coopVis2 = JSON.parse(await evaluate(client, `JSON.stringify(window.__SJY__.debug.facilityVisible('coop'))`));
+  const eggBagAfterPanel = await evaluate(client, `window.__SJY__.debug.count('produce:egg')`);
+  check(
+    '畜牧面板收走鸡 2 的蛋 → 对应第 2 窝立刻空、画面同步少一只',
+    panelPick.ok === true &&
+      eggsAfterPanel.nests[1].yield === 0 &&
+      coopVis2.visible === 4 &&
+      eggBagAfterPanel === eggBagBeforePanel + panelPick.qty,
+    `第 2 窝 ${eggsAfterPanel.nests[1].yield}，可见 ${coopVis2.visible}/${coopVis2.total}，背包 ${eggBagBeforePanel}→${eggBagAfterPanel}`,
+  );
+
+  await evaluate(client, `window.__SJY__.debug.warp(5, 5)`);
+  await sleep(700);
+  const eggBagBeforeNest = await evaluate(client, `window.__SJY__.debug.count('produce:egg')`);
+  const nestPick = JSON.parse(
+    await evaluate(client, `window.__SJY__.debug.facilityPick('coop', 0).then((r) => JSON.stringify(r))`),
+  );
+  await sleep(600);
+  const eggsAfterNest = JSON.parse(await evaluate(client, `JSON.stringify(window.__SJY__.debug.coopEggs())`));
+  const eggBagAfterNest = await evaluate(client, `window.__SJY__.debug.count('produce:egg')`);
+  check(
+    '走到第 1 窝左键收蛋 → 入包且该窝清空（与面板同一份畜牧配额）',
+    nestPick.result.ok === true && eggsAfterNest.nests[0].yield === 0 && eggBagAfterNest > eggBagBeforeNest,
+    `第 1 窝 ${eggsAfterNest.nests[0].yield}，背包 ${eggBagBeforeNest}→${eggBagAfterNest}，剩余 ${eggsAfterNest.nestCount} 窝`,
+  );
+
+  // 收尾：把这一轮收下的蛋都卖掉，腾出背包格。后面钓鱼段要再塞 10 份鱼饵，
+  // 若这里让蛋长期占住最后一个格子，give('bait:bait') 会静默失败，
+  // 钓鱼首竿看起来「没抛出去」却会被误判成状态机坏了（2026-11-24 实测）。
+  await evaluate(client, `(() => { const c = window.__SJY__.debug.count('produce:egg'); if (c > 0) window.__SJY__.debug.sell('produce:egg', c); })()`);
+
+  // ---- 畜牧阶段 3（2026-11-25 拍板）：草料直购 / 添购扩舍 / 火腿深加工 / 围栏小门 ----
+  console.log('\n[10a-2] 畜牧阶段 3：草料直购、添购扩舍、腌熏火腿、围栏小门');
+
+  const cap0 = JSON.parse(await evaluate(client, `JSON.stringify(window.__SJY__.debug.animalCapacity())`));
+  check(
+    '开局容量：鸡 5/5、猪 1/1、牛 1/1',
+    cap0.chicken.count === 5 && cap0.chicken.capacity === 5 &&
+      cap0.pig.count === 1 && cap0.pig.capacity === 1 &&
+      cap0.cow.count === 1 && cap0.cow.capacity === 1,
+    JSON.stringify(cap0),
+  );
+
+  // 围栏：小门 (8,10) 与压列蛋窝 (8,5) 放行；东缘其余格拦下，两侧走道连通
+  const gateWalk = await evaluate(client, `window.__SJY__.debug.walkable(8,10)`);
+  const nestWalk = await evaluate(client, `window.__SJY__.debug.walkable(8,5)`);
+  const fenceBlocked = await evaluate(client, `window.__SJY__.debug.walkable(8,7)`);
+  const insideWalk = await evaluate(client, `window.__SJY__.debug.walkable(7,10)`);
+  const outsideWalk = await evaluate(client, `window.__SJY__.debug.walkable(9,10)`);
+  check(
+    '围栏只留小门与蛋窝通行，东缘其余格拦下、两侧连通',
+    gateWalk === true && nestWalk === true && fenceBlocked === false && insideWalk === true && outsideWalk === true,
+    `小门=${gateWalk} 窝位=${nestWalk} 拦格=${fenceBlocked} 栏内=${insideWalk} 院侧=${outsideWalk}`,
+  );
+
+  // 草料直购：货郎材料包链路，入包并按牌价扣款
+  const hayBefore = await evaluate(client, `window.__SJY__.debug.count('material:hay')`);
+  const moneyHay = await evaluate(client, `window.__SJY__.debug.money()`);
+  const hayPack = JSON.parse(await evaluate(client, `JSON.stringify(window.__SJY__.debug.buyPack('hay'))`));
+  const hayAfter = await evaluate(client, `window.__SJY__.debug.count('material:hay')`);
+  const moneyHayAfter = await evaluate(client, `window.__SJY__.debug.money()`);
+  check(
+    '货郎可直购草料：入包且按牌价扣款',
+    hayPack.ok === true && hayAfter === hayBefore + 1 && moneyHayAfter === moneyHay - 4,
+    `草料 ${hayBefore}→${hayAfter}，钱 ${moneyHay}→${moneyHayAfter}`,
+  );
+
+  // 火腿深加工：1 份猪肉 → 1 只火腿，原料扣减成品入包
+  // 背包仅 8 格，畜牧段后背包可能被既有产物占满，新物品 give 会被静默拒绝；
+  // 这里先卖光已有产物腾格（只清 produce，不动木料/石料/纤维等材料，避免影响树林段计数）。
+  await evaluate(
+    client,
+    `(() => { for (const s of window.__SJY__.debug.bagItems()) { if (s.itemId.startsWith('produce:')) window.__SJY__.debug.sell(s.itemId, s.count); } })()`,
+  );
+  const givePork = await evaluate(client, `window.__SJY__.debug.give('produce:pork', 1)`);
+  const porkBefore = await evaluate(client, `window.__SJY__.debug.count('produce:pork')`);
+  const hamBefore = await evaluate(client, `window.__SJY__.debug.count('produce:ham')`);
+  const hamCraft = JSON.parse(await evaluate(client, `JSON.stringify(window.__SJY__.debug.craftRecipe('ham'))`));
+  const porkAfter = await evaluate(client, `window.__SJY__.debug.count('produce:pork')`);
+  const hamAfter = await evaluate(client, `window.__SJY__.debug.count('produce:ham')`);
+  check(
+    '1 份猪肉腌熏成 1 只火腿：原料扣减、成品入包',
+    givePork === true && hamCraft.ok === true && porkAfter === porkBefore - 1 && hamAfter === hamBefore + 1,
+    `发料=${givePork} 猪肉 ${porkBefore}→${porkAfter}，火腿 ${hamBefore}→${hamAfter}`,
+  );
+
+  // 先扩舍再添购一头猪：容量 +1、在栏 +1，新立绘补画
+  await evaluate(client, `window.__SJY__.debug.grantMoney(500)`);
+  const exPig = JSON.parse(await evaluate(client, `JSON.stringify(window.__SJY__.debug.expandBarn('pig'))`));
+  const capAfterEx = JSON.parse(await evaluate(client, `JSON.stringify(window.__SJY__.debug.animalCapacity())`));
+  const buyPig = JSON.parse(await evaluate(client, `JSON.stringify(window.__SJY__.debug.buyAnimal('pig'))`));
+  const capAfterBuy = JSON.parse(await evaluate(client, `JSON.stringify(window.__SJY__.debug.animalCapacity())`));
+  const cellsAfterBuy = JSON.parse(await evaluate(client, `JSON.stringify(window.__SJY__.debug.animalCells())`));
+  check(
+    '先扩舍再添购一头猪：容量 +1、在栏 +1，新立绘补画',
+    exPig.ok === true && capAfterEx.pig.capacity === 2 &&
+      buyPig.ok === true && capAfterBuy.pig.count === 2 && cellsAfterBuy.length === 8,
+    `扩舍=${exPig.ok} 容量=${capAfterEx.pig.capacity} 添购=${buyPig.ok} 在栏=${capAfterBuy.pig.count} 立绘=${cellsAfterBuy.length}`,
+  );
+
+  // 完备化③：新添的鸡也占稳定窝位（chicken-1..10 ↔ 窝位 0..9）。
+  // 先扩鸡舍再添 chicken-6 → 第 6 窝（index 5）当天挂基础蛋，能在窝边左键收，不再只能走面板。
+  await evaluate(client, `window.__SJY__.debug.grantMoney(500)`);
+  const exChicken = JSON.parse(await evaluate(client, `JSON.stringify(window.__SJY__.debug.expandBarn('chicken'))`));
+  const buyChicken = JSON.parse(await evaluate(client, `JSON.stringify(window.__SJY__.debug.buyAnimal('chicken'))`));
+  const eggsNew = JSON.parse(await evaluate(client, `JSON.stringify(window.__SJY__.debug.coopEggs())`));
+  const coopVisNew = JSON.parse(await evaluate(client, `JSON.stringify(window.__SJY__.debug.facilityVisible('coop'))`));
+  const newNest = eggsNew.nests.find((n) => n.chickenId === 'chicken-6');
+  check(
+    '扩舍添购新鸡：新鸡占第 6 窝并挂基础蛋（窝位按稳定序号动态分配）',
+    exChicken.ok === true && buyChicken.ok === true && newNest && newNest.index === 5 && newNest.yield >= 1,
+    `扩舍=${exChicken.ok} 添购=${buyChicken.ok} 新鸡窝 ${newNest?.index ?? -1} yield=${newNest?.yield} 可见 ${coopVisNew.visible}/${coopVisNew.total}`,
+  );
+
+  await evaluate(client, `window.__SJY__.debug.warp(5, 6)`);
+  await sleep(500);
+  const bagBeforeNewNest = await evaluate(client, `window.__SJY__.debug.count('produce:egg')`);
+  const newNestPick = JSON.parse(await evaluate(client, `window.__SJY__.debug.facilityPick('coop', 5).then((r) => JSON.stringify(r))`));
+  await sleep(500);
+  const eggsAfterNewNest = JSON.parse(await evaluate(client, `JSON.stringify(window.__SJY__.debug.coopEggs())`));
+  const bagAfterNewNest = await evaluate(client, `window.__SJY__.debug.count('produce:egg')`);
+  check(
+    '新鸡所在第 6 窝左键收蛋入包且该窝清空（与面板同一份畜牧配额）',
+    newNestPick.result.ok === true && eggsAfterNewNest.nests[5].yield === 0 && bagAfterNewNest > bagBeforeNewNest,
+    `窝 6 yield=${eggsAfterNewNest.nests[5].yield}，背包 ${bagBeforeNewNest}→${bagAfterNewNest}`,
+  );
+
+  // 收尾：把火腿卖掉腾出背包格，避免占住后续钓鱼段的包位
+  await evaluate(client, `(() => { const h = window.__SJY__.debug.count('produce:ham'); if (h > 0) window.__SJY__.debug.sell('produce:ham', h); })()`);
 
   // ---- 树林：砍树得木料（2026-10-04）----
   console.log('\n[10b] 树林：拿斧头砍树');
@@ -2035,6 +2437,220 @@ async function main() {
     debrisAfterCreate.total > 0 && debrisAfterCreate.visible === debrisAfterCreate.total,
     `精灵 ${debrisAfterCreate.visible}/${debrisAfterCreate.total} 可见`,
   );
+
+  // ---- 二周目继承（NG+）：母局带一半金钱 / 全部种子 / 已造工具开新局，其余重置 ----
+  const parentId = await evaluate(client, `window.__SJY__.debug.activeSlot()`);
+  const parentSeedItems = JSON.parse(
+    await evaluate(client, `JSON.stringify(window.__SJY__.debug.bagItems().filter((b) => b.itemId.startsWith('seed:')))`),
+  );
+  await evaluate(client, `window.__SJY__.debug.grantMoney(200)`);
+  const initialMoney = await evaluate(client, `window.__SJY__.debug.initialMoney()`);
+
+  const plus = JSON.parse(
+    await evaluate(client, `JSON.stringify(window.__SJY__.debug.createPlusSlot('二周目冒烟'))`),
+  );
+  await sleep(2400);
+  const plusActive = await evaluate(client, `window.__SJY__.debug.activeSlot()`);
+  const plusDay = await evaluate(client, `window.__SJY__.debug.day()`);
+  const plusPlot = JSON.stringify(await evaluate(client, `window.__SJY__.debug.plot(0, 0)`));
+  const plusMoney = await evaluate(client, `window.__SJY__.debug.money()`);
+  const plusUpgrades = JSON.parse(
+    await evaluate(client, `JSON.stringify(window.__SJY__.debug.toolUpgrades())`),
+  );
+  const plusSeedItems = JSON.parse(
+    await evaluate(client, `JSON.stringify(window.__SJY__.debug.bagItems().filter((b) => b.itemId.startsWith('seed:')))`),
+  );
+
+  const expectedPlusMoney = initialMoney + Math.floor(200 * 0.5);
+  const seedsKept = parentSeedItems.every(
+    (p) => (plusSeedItems.find((q) => q.itemId === p.itemId)?.count ?? 0) >= p.count,
+  );
+  check(
+    '二周目：建槽成功并切到新时空，世界回到第 1 日、地块荒地',
+    plus.ok === true && plusActive === plus.id && plusDay === 1 && plusPlot === emptyPlot,
+    `激活=${plusActive}，第 ${plusDay} 天，plot=${plusPlot}`,
+  );
+  check(
+    '二周目：金钱结转为启动资金 + 一半母局余额（向下取整）',
+    plusMoney === expectedPlusMoney,
+    `母局 200 → 新局 ${plusMoney}（期望 ${expectedPlusMoney}）`,
+  );
+  check(
+    '二周目：母局种子全部带入，未造工具升级不残留',
+    seedsKept && Object.values(plusUpgrades).every((v) => v === false),
+    `种子 ${parentSeedItems.length} 种 → ${plusSeedItems.length} 种，升级=${JSON.stringify(plusUpgrades)}`,
+  );
+
+  // 收尾：删掉二周目测试槽，回到母局，不残留测试槽
+  await evaluate(client, `window.__SJY__.debug.deleteSlot('${plus.id}')`);
+  await sleep(1200);
+  await evaluate(client, `window.__SJY__.debug.enterSlotById('${parentId}')`);
+  await sleep(1200);
+
+  // ---- 回程：菜单「回到标题」→ 标题 / 存档选择页（2026-12-01）----
+  // 此前进农场是单向链路，没有回程入口。这里从菜单末行点回标题，核对：
+  // 标题场景激活、农场/UI/音效场景停止、DOM 外壳隐藏。
+  console.log('\n[回程] 菜单「回到标题」退回标题 / 存档选择页');
+  await evaluate(client, `window.__SJY__.menuPanel(true)`);
+  await sleep(300);
+  // 二步确认：第一次点只亮警告、不回程；3 秒内再点同一行才真的退回标题页。
+  await clickCanvas(client, t, L.menu.rowCenterX + modalShift(), L.menu.titleButtonY);
+  await sleep(300);
+  const beforeReturn = JSON.parse(await evaluate(client, `JSON.stringify({
+    title: window.__SJY__.game.scene.isActive('TitleScene'),
+    farm: window.__SJY__.game.scene.isActive('FarmScene'),
+  })`));
+  check('回到标题：首次点击仅警告、未回程', beforeReturn.farm === true && beforeReturn.title === false, JSON.stringify(beforeReturn));
+  await clickCanvas(client, t, L.menu.rowCenterX + modalShift(), L.menu.titleButtonY);
+  // 第二次点击后走穿黑淡出（380ms）再切场景，留足转场 + 标题页淡入时间。
+  await sleep(1100);
+
+  const sceneActive = JSON.parse(await evaluate(client, `JSON.stringify({
+    title: window.__SJY__.game.scene.isActive('TitleScene'),
+    farm: window.__SJY__.game.scene.isActive('FarmScene'),
+    ui: window.__SJY__.game.scene.isActive('UIScene'),
+    sfx: window.__SJY__.game.scene.isActive('SfxScene'),
+  })`));
+  const shellActive = await evaluate(
+    client,
+    `document.querySelector('#homestead-shell')?.classList.contains('is-active') ?? false`,
+  );
+
+  check('回到标题：TitleScene 已激活', sceneActive.title === true, JSON.stringify(sceneActive));
+  check(
+    '回到标题：农场 / UI / 音效场景已停止',
+    sceneActive.farm === false && sceneActive.ui === false && sceneActive.sfx === false,
+    JSON.stringify(sceneActive),
+  );
+  check('回到标题：HUD 外壳已隐藏', shellActive === false, `shellActive=${shellActive}`);
+
+  // ---- 首页时空管理（2026-12-01）：标题页上收与游戏内一致的时空管理能力 ----
+  // 回程复用 TitleScene 实例时，离场标志必须复位，否则删除 / 导出 / 再建局会被首行守卫静默拦住。
+  console.log('\n[首页] 标题页时空管理：复位标志 / 导出 / 导入 / 新建');
+  const leavingFlag = await evaluate(
+    client,
+    `window.__SJY__.game.scene.getScene('TitleScene').leaving`,
+  );
+  check('回程后首页离场标志已复位（再操作不被守卫拦截）', leavingFlag === false, `leaving=${leavingFlag}`);
+
+  // 导出当前激活时空：JSON 非空、版本号正确
+  const exported = await evaluate(client, `window.__SJY__.debug.exportJSON()`);
+  let exportedVersion = null;
+  try { exportedVersion = exported ? JSON.parse(exported).version : null; } catch { exportedVersion = null; }
+  check('首页可导出激活时空存档（JSON 版本号 4）', typeof exported === 'string' && exportedVersion === 4, `version=${exportedVersion}`);
+
+  // 导入：把刚导出的存档再导为新槽（不切入、不覆盖现有进度）；导出→导入全程页面内完成，
+  // 避免多行存档 JSON 跨 WebSocket 注入求值表达式。随后清理测试槽。
+  const importRes = JSON.parse(await evaluate(client, `(() => {
+    const before = window.__SJY__.debug.slots().length;
+    const raw = window.__SJY__.debug.exportJSON();
+    const r = window.__SJY__.debug.importJSON(raw, '冒烟回导');
+    const after = window.__SJY__.debug.slots();
+    return JSON.stringify({ ok: r.ok, reason: r.reason ?? null, slotId: r.slot?.id ?? null, before, after: after.length, names: after.map((s) => s.name) });
+  })()`));
+  check(
+    '首页导入合法存档成功并新增一条时空',
+    importRes.ok === true && importRes.after === importRes.before + 1,
+    `before=${importRes.before} after=${importRes.after}`,
+  );
+  check('导入槽名正确', importRes.names.includes('冒烟回导'), JSON.stringify(importRes.names));
+  if (importRes.ok) await evaluate(client, `window.__SJY__.debug.deleteSlot('${importRes.slotId}')`);
+
+  // ---- 新建 / 改名 DOM 弹窗（#312）：真实输入框 + 二周目可选 + 继承清单可见 ----
+  console.log('\n[首页] 创建 / 重命名弹窗：渲染 / 校验回显 / 二周目清单 / 改名往返');
+
+  // 打开创建弹窗
+  await evaluate(client, `window.__SJY__.debug.openSlotCreateDialog()`);
+  await sleep(120);
+  const dlgOpen = await evaluate(client, `window.__SJY__.debug.slotDialogOpen()`);
+  const dlgTexts = JSON.parse(
+    await evaluate(client, `JSON.stringify(window.__SJY__.debug.slotDialogTexts())`),
+  );
+  check(
+    '创建弹窗已打开并渲染标题 / 名字输入 / 二周目选项',
+    dlgOpen === true &&
+      dlgTexts.some((t) => t.includes('创建新时空')) &&
+      dlgTexts.some((t) => t.includes('时空名字')) &&
+      dlgTexts.some((t) => t.includes('二周目继承')),
+    JSON.stringify(dlgTexts),
+  );
+
+  // 空名提交：内联回显错误，弹窗不关
+  const emptySubmit = JSON.parse(
+    await evaluate(client, `(() => {
+      document.querySelector('.sjy-slot-input').value = '';
+      document.querySelector('.sjy-slot-btn.primary').click();
+      return JSON.stringify({
+        open: window.__SJY__.debug.slotDialogOpen(),
+        texts: window.__SJY__.debug.slotDialogTexts(),
+      });
+    })()`),
+  );
+  check(
+    '空名提交内联回显错误且弹窗保持打开',
+    emptySubmit.open === true && emptySubmit.texts.some((t) => t.includes('起个名字')),
+    JSON.stringify(emptySubmit.texts),
+  );
+
+  // 勾选二周目：带走 / 不带走清单在窗内展开
+  const plusList = JSON.parse(
+    await evaluate(client, `(() => {
+      const cb = document.querySelector('.sjy-slot-plus input[type=checkbox]');
+      cb.checked = true;
+      cb.dispatchEvent(new Event('change'));
+      return JSON.stringify({
+        checked: window.__SJY__.debug.slotDialogPlus(),
+        texts: window.__SJY__.debug.slotDialogTexts(),
+      });
+    })()`),
+  );
+  check(
+    '勾选二周目后继承清单（将带走 / 不带走）可见',
+    plusList.checked === true &&
+      plusList.texts.some((t) => t.includes('将带走')) &&
+      plusList.texts.some((t) => t.includes('不带走')),
+    JSON.stringify(plusList.texts),
+  );
+
+  // 取消关闭弹窗
+  await evaluate(client, `document.querySelector('.sjy-slot-btn.ghost').click()`);
+  await sleep(80);
+  check(
+    '取消按钮关闭创建弹窗',
+    (await evaluate(client, `window.__SJY__.debug.slotDialogOpen()`)) === false,
+    '',
+  );
+
+  // 改名往返：母局改一次名再改回，核对弹窗带入旧名 + 保存后落库
+  const renameRound = JSON.parse(
+    await evaluate(client, `(() => {
+      const slots = window.__SJY__.debug.slots();
+      const target = slots[0];
+      window.__SJY__.debug.openSlotRenameDialog(target.id);
+      const before = window.__SJY__.debug.slotDialogInput();
+      document.querySelector('.sjy-slot-input').value = '弹窗改名临时';
+      document.querySelector('.sjy-slot-btn.primary').click();
+      const after = window.__SJY__.debug.slots().find((s) => s.id === target.id).name;
+      // 改回原名，避免污染后续断言
+      window.__SJY__.debug.renameSlot(target.id, target.name);
+      const restored = window.__SJY__.debug.slots().find((s) => s.id === target.id).name;
+      return JSON.stringify({ oldName: target.name, before, after, restored });
+    })()`),
+  );
+  check(
+    '改名弹窗带入旧名、保存后落库并可还原',
+    renameRound.before === renameRound.oldName &&
+      renameRound.after === '弹窗改名临时' &&
+      renameRound.restored === renameRound.oldName,
+    JSON.stringify(renameRound),
+  );
+
+  // 首页新建时空（探针直调会话层，命名键盘链路另由浏览器实测覆盖），建完清理
+  const newBefore = JSON.parse(await evaluate(client, `JSON.stringify(window.__SJY__.debug.slots().length)`));
+  const newRes = JSON.parse(await evaluate(client, `JSON.stringify(window.__SJY__.debug.createSlot('冒烟新槽'))`));
+  const newAfter = JSON.parse(await evaluate(client, `JSON.stringify(window.__SJY__.debug.slots().length)`));
+  check('首页可新建时空', newRes.ok === true && newAfter === newBefore + 1, JSON.stringify(newRes));
+  if (newRes.ok) await evaluate(client, `window.__SJY__.debug.deleteSlot('${newRes.id}')`);
 
   client.ws.close();
 

@@ -63,3 +63,23 @@ export const PALETTE = {
 
 /** 色板值类型 */
 export type PaletteColor = (typeof PALETTE)[keyof typeof PALETTE];
+
+/**
+ * 两档 `0xRRGGBB` 颜色按 `t ∈ [0,1]` 逐通道线性插值（纯函数，无场景 / 贴图 / I/O 依赖）。
+ *
+ * 换季土壤色、树冠明暗过渡共用；从 `FarmScene.lerpColor` 下沉至此，便于直接单测。
+ * 通道四舍五入后重新打包成 24 位整数，越界 t 不做钳制（调用方保证区间）。
+ */
+export function lerpColor(a: number, b: number, t: number): number {
+  const ar = (a >> 16) & 255;
+  const ag = (a >> 8) & 255;
+  const ab = a & 255;
+  const br = (b >> 16) & 255;
+  const bg = (b >> 8) & 255;
+  const bb = b & 255;
+  return (
+    (Math.round(ar + (br - ar) * t) << 16) |
+    (Math.round(ag + (bg - ag) * t) << 8) |
+    Math.round(ab + (bb - ab) * t)
+  );
+}

@@ -3,6 +3,7 @@ import type { PlotState } from '../types/game';
 import type { DebrisKind } from './farmSystem';
 import type { KVStore } from './storage';
 import { SKILL_IDS } from '../data/skills';
+import { SPECIES_IDS } from '../data/animals';
 
 /**
  * 存档系统 —— 流程表任务 2.2 六模块之一、任务 2.9 的实现。
@@ -145,11 +146,12 @@ export interface SaveGame {
   delivery?: {
     pending?: Record<string, number>;
   };
-  /** 当日委托状态（A5）。旧档缺省 = 按当天新刷一条 */
+  /** 当日委托与最近告示板历史（A5）。旧档缺省 = 按当天新刷一条 */
   quest?: {
     templateId?: string;
     day?: number;
     done?: boolean;
+    history?: Array<{ templateId?: string; day?: number; done?: boolean; expired?: boolean }>;
   };
   /** 四条技能线累计经验（B5）。旧档缺省 = 全 0 级 */
   skills?: Record<string, number>;
@@ -173,10 +175,11 @@ export interface SaveGame {
     dishes?: Record<string, number>;
     result?: string;
   };
-  /** 畜牧状态（B3）：每只牲口的心情 / 投喂日 / 当日配额 / 是否已售。旧档缺省 = 按初始档案重建 */
+  /** 畜牧状态（B3）：每只牲口的心情 / 投喂日 / 当日配额 / 今日是否已收 / 是否已售；各棚容量（阶段 3）。旧档缺省 = 按初始档案重建 */
   animals?: {
     day: number;
-    animals: Record<string, { species: string; mood: number; fedDay: number; yield: number; yieldDay: number; sold?: boolean }>;
+    capacity?: Record<string, number>;
+    animals: Record<string, { species: string; mood: number; fedDay: number; yield: number; yieldDay: number; sold?: boolean; collectedToday?: boolean }>;
   };
   /** 食槽存量（B3 阶段 2）：草料 / 精饲料份数。旧档缺省 = 空槽 */
   feeder?: { hay?: number; feed?: number };
@@ -680,15 +683,26 @@ function normalizeDelivery(raw: SaveGame['delivery']): SaveGame['delivery'] | un
   return { pending };
 }
 
-/** 委托片段容错：模板编号 / 日期 / 完成标记逐项校验；模板合法性由 quest.load 再过滤 */
+/** 委托片段容错：当前条与历史逐项校验；模板合法性由 quest.load 再过滤 */
 function normalizeQuest(raw: SaveGame['quest']): SaveGame['quest'] | undefined {
   if (!raw || typeof raw !== 'object') return undefined;
-  const templateId = typeof raw.templateId === 'string' ? raw.templateId : undefined;
-  const day =
-    typeof raw.day === 'number' && Number.isInteger(raw.day) && raw.day > 0 ? raw.day : undefined;
-  const done = raw.done === true ? true : undefined;
-  if (!templateId || day === undefined) return undefined;
-  return { templateId, day, done };
+  const normalizeEntry = (entry: { templateId?: string; day?: number; done?: boolean; expired?: boolean }) => {
+    const templateId = typeof entry.templateId === 'string' ? entry.templateId : undefined;
+    const day =
+      typeof entry.day === 'number' && Number.isInteger(entry.day) && entry.day > 0 ? entry.day : undefined;
+    if (!templateId || day === undefined) return null;
+    return { templateId, day, done: entry.done === true, expired: entry.expired === true };
+  };
+  const current = normalizeEntry(raw);
+  if (!current) return undefined;
+  const history = Array.isArray(raw.history)
+    ? raw.history
+        .filter((entry): entry is { templateId?: string; day?: number; done?: boolean; expired?: boolean } => !!entry && typeof entry === 'object')
+        .map(normalizeEntry)
+        .filter((entry): entry is NonNullable<ReturnType<typeof normalizeEntry>> => entry !== null)
+        .slice(0, 6)
+    : undefined;
+  return { ...current, history };
 }
 
 /** 技能经验片段容错：四条技能线逐项校验为非负有限整数，缺项补 0；不认识的键丢弃 */
@@ -794,10 +808,21 @@ function normalizeAnimals(raw: SaveGame['animals']): SaveGame['animals'] | undef
     const yieldDay = typeof a.yieldDay === 'number' && Number.isInteger(a.yieldDay) ? a.yieldDay : undefined;
     if (!species || mood === undefined || fedDay === undefined || yieldQty === undefined || yieldDay === undefined) continue;
     const sold = a.sold === true;
-    out[id] = { species, mood, fedDay, yield: yieldQty, yieldDay, sold };
+    // 旧档没有 collectedToday：保持 undefined，让 animalSystem 按「老档」补一次基础蛋；
+    // 新档原样保留，防同一天读档把已收的蛋重新补满。
+    const collectedToday = typeof a.collectedToday === 'boolean' ? a.collectedToday : undefined;
+    out[id] = { species, mood, fedDay, yield: yieldQty, yieldDay, sold, collectedToday };
   }
   if (day === undefined || Object.keys(out).length === 0) return undefined;
-  return { day, animals: out };
+  // 各棚容量（阶段 3）：只保留合法物种，逐物种钳为非负整数；旧档缺省 / 越界由 animalSystem 回初始容量
+  const capacity: Record<string, number> = {};
+  if (raw.capacity && typeof raw.capacity === 'object') {
+    for (const [sid, n] of Object.entries(raw.capacity)) {
+      if (!SPECIES_IDS.includes(sid as (typeof SPECIES_IDS)[number])) continue;
+      if (typeof n === 'number' && Number.isInteger(n) && n >= 0) capacity[sid] = n;
+    }
+  }
+  return { day, capacity, animals: out };
 }
 
 /** 食槽片段容错：草料 / 精饲料份数钳为非负整数；全 0 则不存该字段 */

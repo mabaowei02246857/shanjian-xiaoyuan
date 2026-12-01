@@ -2,17 +2,23 @@ import { describe, expect, it } from 'vitest';
 
 import { CROPS } from '../src/data/crops';
 import { BAIT_ID, FERTILIZER_ID, MATERIAL_IDS, produceId, seedId } from '../src/data/items';
+import { SPECIES } from '../src/data/animals';
 import { todayBuybackCrop, MATERIAL_PACKS } from '../src/data/services';
 import { INITIAL_MONEY } from '../src/config';
 import {
   STARTER_SEED_COUNT,
+  MONEY_LEGACY_RATIO,
   advanceOneDay,
   buyBait,
   buybackFromNpc,
   buybackQty,
   buyFertilizer,
   buyMaterialPack,
+  buyAnimal,
+  expandBarn,
   createNewSlot,
+  createNewGamePlusSlot,
+  upgrades,
   deleteSlotById,
   enterSlot,
   loadOrStartNew,
@@ -38,6 +44,8 @@ import { cloneStore, collect, makeWorld } from './helpers';
 
 const SEASON_CROP = CROPS.find((c) => c.sowSeason === 'mangzhong')!;
 const SEED = seedId(SEASON_CROP.id);
+const OTHER_CROP = CROPS.find((c) => c.id !== SEASON_CROP.id)!;
+const OTHER_SEED = seedId(OTHER_CROP.id);
 
 describe('startNewGame —— 开局', () => {
   it('回到第 1 日、初始资金、空地', () => {
@@ -345,6 +353,71 @@ describe('平行时空：创建 / 切换 / 删除', () => {
   });
 });
 
+describe('二周目继承（NG+）：带部分金钱 / 种子 / 工具等级开新局', () => {
+  it('只结转一半金钱、全部种子与已造工具升级，其余进度清零', () => {
+    const w = makeWorld();
+    startNewGame(w.world);
+
+    // 母局：攒钱、备他季种子、存材料与产物、造两件工具、种地、推进天数、刷好感
+    w.economy.gain(100);
+    w.inventory.add(OTHER_SEED, 4);
+    w.inventory.add(MATERIAL_IDS.wood, 3);
+    w.inventory.add(produceId(SEASON_CROP.id), 2);
+    upgrades.hoe = true;
+    upgrades.axe = true;
+    w.farm.act(0, 0);
+    w.time.setDay(12);
+    w.relation.gain('N01', 100);
+    saveNow(w.world);
+    const slotA = w.save.activeSlot!;
+    const legacySeasonSeed = w.inventory.countOf(SEED);
+
+    const r = createNewGamePlusSlot(w.world, '二周目');
+    expect(r.ok).toBe(true);
+    expect(w.save.listSlots()).toHaveLength(2);
+
+    // 新局回到第 1 日、荒地、好感归零
+    expect(w.time.currentDay).toBe(1);
+    expect(w.farm.lifecycleAt(0, 0)).toBe('wild');
+    expect(w.relation.toJSON()['N01']).toBe(0);
+
+    // 金钱：新局启动资金之上叠一半母局余额（向下取整）
+    const expectMoney = INITIAL_MONEY + Math.floor((INITIAL_MONEY + 100) * MONEY_LEGACY_RATIO);
+    expect(w.economy.money).toBe(expectMoney);
+
+    // 种子带入；材料 / 产物不带
+    expect(w.inventory.countOf(OTHER_SEED)).toBe(4);
+    expect(w.inventory.countOf(SEED)).toBe(STARTER_SEED_COUNT + legacySeasonSeed);
+    expect(w.inventory.countOf(MATERIAL_IDS.wood)).toBe(0);
+    expect(w.inventory.countOf(produceId(SEASON_CROP.id))).toBe(0);
+
+    // 已造工具保留，未造的仍是初始
+    expect(upgrades.hoe).toBe(true);
+    expect(upgrades.axe).toBe(true);
+    expect(upgrades.watering).toBe(false);
+    expect(upgrades.sickle).toBe(false);
+
+    // 母局旧槽进度保留，不被二周目抹掉
+    enterSlot(w.world, slotA);
+    expect(w.time.currentDay).toBe(12);
+  });
+
+  it('母局没钱时新局只有启动资金，不会扣成负数', () => {
+    const w = makeWorld();
+    startNewGame(w.world);
+    w.economy.spend(INITIAL_MONEY);
+    const r = createNewGamePlusSlot(w.world, '穷二周目');
+    expect(r.ok).toBe(true);
+    expect(w.economy.money).toBe(INITIAL_MONEY);
+  });
+
+  it('名字为空 / 超长时同样拒绝创建', () => {
+    const w = makeWorld();
+    expect(createNewGamePlusSlot(w.world, '   ').ok).toBe(false);
+    expect(createNewGamePlusSlot(w.world, '这是一个特别特别特别长的时空名字').ok).toBe(false);
+  });
+});
+
 describe('advanceOneDay —— 推进一日（按钮与快捷键共用这一份实现）', () => {
   it('推进一天：日数 +1，并广播日期提示', () => {
     const w = makeWorld();
@@ -584,5 +657,84 @@ describe('邻居服务 —— 高价收购 / 修水车 / 鱼饵', () => {
     // 余额不足：拒绝，钱物都不动
     expect(buyMaterialPack(w.world, 'stone').ok).toBe(false);
     expect(w.inventory.countOf(MATERIAL_IDS.stone)).toBe(MATERIAL_PACKS.stone.qty);
+  });
+
+  it('草料可在货郎摊上直购：扣钱入包，买价高于卖出价不可套利', () => {
+    const w = makeWorld();
+    w.economy.load({ money: MATERIAL_PACKS.hay.price });
+
+    expect(buyMaterialPack(w.world, 'hay').ok).toBe(true);
+    expect(w.inventory.countOf(MATERIAL_IDS.hay)).toBe(MATERIAL_PACKS.hay.qty);
+    expect(w.economy.money).toBe(0);
+
+    // 余额不足：拒绝，草料数量与钱都不动
+    expect(buyMaterialPack(w.world, 'hay').ok).toBe(false);
+    expect(w.inventory.countOf(MATERIAL_IDS.hay)).toBe(MATERIAL_PACKS.hay.qty);
+    expect(w.economy.money).toBe(0);
+  });
+});
+
+describe('阶段 3 添购牲口与扩舍（编排层）', () => {
+  it('先扩舍再添购：按档案价扣款入栏，余额与在栏数同步', () => {
+    const w = makeWorld();
+    w.economy.load({ money: 500 });
+
+    const ex = expandBarn(w.world, 'pig');
+    expect(ex.ok).toBe(true);
+    if (ex.ok) {
+      expect(ex.capacity).toBe(SPECIES.pig.baseCapacity + SPECIES.pig.expandStep);
+      expect(w.economy.money).toBe(500 - SPECIES.pig.expandCost);
+    }
+
+    const b = buyAnimal(w.world, 'pig');
+    expect(b.ok).toBe(true);
+    if (b.ok) {
+      expect(b.animalId).toBe('pig-2');
+      expect(b.count).toBe(2);
+      expect(w.economy.money).toBe(500 - SPECIES.pig.expandCost - SPECIES.pig.buyPrice);
+    }
+    expect(w.animal.countOf('pig')).toBe(2);
+  });
+
+  it('棚满时添购被拒，不扣款不入栏', () => {
+    const w = makeWorld();
+    w.economy.load({ money: 500 });
+    const moneyBefore = w.economy.money;
+
+    // 猪开局 1/1 已满
+    const b = buyAnimal(w.world, 'pig');
+    expect(b.ok).toBe(false);
+    expect(w.economy.money).toBe(moneyBefore);
+    expect(w.animal.countOf('pig')).toBe(SPECIES.pig.count);
+  });
+
+  it('钱不够时添购 / 扩舍均被拒，状态与钱都不动', () => {
+    const w = makeWorld();
+    // 先把鸡棚腾出容量（扩一档），再把钱压到买不起一只鸡
+    expect(expandBarn(w.world, 'chicken').ok).toBe(true);
+    w.economy.load({ money: 10 });
+
+    const b = buyAnimal(w.world, 'chicken');
+    expect(b.ok).toBe(false);
+    expect(w.animal.countOf('chicken')).toBe(SPECIES.chicken.count);
+
+    const ex = expandBarn(w.world, 'pig');
+    expect(ex.ok).toBe(false);
+    expect(w.animal.capacityOf('pig')).toBe(SPECIES.pig.baseCapacity);
+    expect(w.economy.money).toBe(10);
+  });
+
+  it('扩舍到封顶后再扩被拒，不扣款', () => {
+    const w = makeWorld();
+    w.economy.load({ money: 1000 });
+    // 猪 base1、max4、step1：连扩 3 次到封顶
+    for (let i = 0; i < SPECIES.pig.maxCapacity - SPECIES.pig.baseCapacity; i += 1) {
+      expect(expandBarn(w.world, 'pig').ok).toBe(true);
+    }
+    const moneyBefore = w.economy.money;
+    const ex = expandBarn(w.world, 'pig');
+    expect(ex.ok).toBe(false);
+    expect(w.economy.money).toBe(moneyBefore);
+    expect(w.animal.capacityOf('pig')).toBe(SPECIES.pig.maxCapacity);
   });
 });

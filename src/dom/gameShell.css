@@ -18,6 +18,17 @@
   color: var(--hs-ink);
   font-family: "Microsoft YaHei", "PingFang SC", system-ui, sans-serif;
   pointer-events: none;
+  /* 标题 / 开屏阶段整套游戏内 HUD 外壳先隐藏，进入农场（会话开始 / 进槽）后再 .is-active 显示 */
+  visibility: hidden;
+  opacity: 0;
+  transition:
+    opacity 180ms ease,
+    visibility 180ms ease;
+}
+
+#homestead-shell.is-active {
+  visibility: visible;
+  opacity: 1;
 }
 
 #homestead-shell *,
@@ -44,9 +55,10 @@
   display: grid;
   grid-template-columns: minmax(220px, 1fr) auto minmax(340px, 1fr);
   align-items: center;
-  gap: 20px;
+  /* 2026-11-25 小幅放松：左右外边距 20→24、三列间隔 20→24；不改顶栏高度与子项尺寸，窄屏媒体查询仍保持紧凑 */
+  gap: 24px;
   height: 76px;
-  padding: 10px 20px 12px;
+  padding: 10px 24px 12px;
   color: #f5ead0;
   border-bottom: 1px solid rgba(245, 234, 208, 0.16);
   background:
@@ -177,11 +189,37 @@
   font-size: 10px;
 }
 
+.hs-weather-line {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.hs-weather-icon {
+  font-style: normal;
+  font-size: 11px;
+  line-height: 1;
+  color: #dbe7c7;
+}
+
+/* 顶栏常驻区域名：标明「我现在在哪一屏」，随场景层 region:changed 刷新 */
+.hs-region-chip {
+  display: inline-flex;
+  align-items: center;
+  padding: 4px 10px;
+  color: #ffe3a1;
+  font-size: 11px;
+  white-space: nowrap;
+  border: 1px solid rgba(255, 227, 161, 0.28);
+  border-radius: 4px;
+  background: rgba(255, 222, 144, 0.08);
+}
+
 .hs-top-actions {
   display: flex;
   align-items: center;
   justify-content: flex-end;
-  gap: 8px;
+  gap: 10px;
   min-width: 0;
 }
 
@@ -229,7 +267,7 @@
 }
 
 .hs-text-action,
-.hs-market-button,
+.hs-shop-button,
 .hs-next-day {
   min-height: 38px;
   border-radius: 3px;
@@ -356,7 +394,7 @@
 }
 
 .hs-section-heading h2,
-.hs-market-copy h2,
+.hs-shop-copy h2,
 .hs-quest-section h2 {
   margin: 3px 0 0;
   font-family: "STKaiti", "KaiTi", "Microsoft YaHei", serif;
@@ -482,7 +520,7 @@
 }
 
 .hs-basket-summary,
-.hs-market-change,
+.hs-shop-change,
 .hs-page-count {
   color: #84764f;
   font-family: Consolas, monospace;
@@ -735,7 +773,7 @@ button.hs-crop-row {
   border-width: 0 1px 1px 0;
 }
 
-.hs-market-teaser {
+.hs-shop-teaser {
   padding: 0;
   overflow: hidden;
   border-bottom: 1px solid var(--hs-line);
@@ -831,19 +869,19 @@ button.hs-crop-row {
   text-shadow: 1px 2px 0 rgba(25, 31, 24, 0.7);
 }
 
-.hs-market-copy {
+.hs-shop-copy {
   position: relative;
   padding: 15px 16px 16px;
 }
 
-.hs-market-copy p {
+.hs-shop-copy p {
   margin: 0 0 12px;
   color: #69634d;
   font-size: 9px;
   line-height: 1.7;
 }
 
-.hs-market-button {
+.hs-shop-button {
   min-height: 31px;
   padding: 0 12px;
   color: #f5ead0;
@@ -854,7 +892,7 @@ button.hs-crop-row {
   box-shadow: 0 3px 0 #344831;
 }
 
-.hs-market-button:hover {
+.hs-shop-button:hover {
   background: #5f7b4c;
 }
 

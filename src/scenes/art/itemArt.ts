@@ -13,6 +13,7 @@ import hayUrl from '../../assets/items/material-hay.png?inline';
 import feedUrl from '../../assets/items/material-feed.png?inline';
 import porkUrl from '../../assets/items/produce-pork.png?inline';
 import beefUrl from '../../assets/items/produce-beef.png?inline';
+import hamUrl from '../../assets/items/produce-ham.png?inline';
 import oreUrl from '../../assets/items/material-ore.png?inline';
 
 export interface ItemArtAsset {
@@ -26,6 +27,7 @@ export const ITEM_ART: Record<string, ItemArtAsset> = {
   'material:feed': { key: 'sjy-itemimg-material-feed', url: feedUrl },
   'produce:pork': { key: 'sjy-itemimg-produce-pork', url: porkUrl },
   'produce:beef': { key: 'sjy-itemimg-produce-beef', url: beefUrl },
+  'produce:ham': { key: 'sjy-itemimg-produce-ham', url: hamUrl },
   'material:ore': { key: 'sjy-itemimg-material-ore', url: oreUrl },
 };
 

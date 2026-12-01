@@ -4,6 +4,8 @@ import type { Quality } from '../data/items';
 import type { GiftTaste } from '../data/gifts';
 import type { WeatherType } from '../data/weather';
 import type { SkillId } from '../data/skills';
+import type { SpeciesId } from '../data/animals';
+import type { RegionId } from '../data/worldMap';
 
 /** 背包格子（载荷里只带最小信息，界面按 itemId 查物品表） */
 export interface InventorySlotPayload {
@@ -152,8 +154,8 @@ export interface GameEventMap {
 
   /** 关系阶段变化。注意载荷里没有点数 —— 阶段制替代好感点数制的落地 */
   'relation:stageChanged': { npcId: string; from: number; to: number; stageName: string };
-  /** 送出一份礼物。载荷含口味与本次好感增益；是否升阶由 leveledUp 给出 */
-  'npc:gifted': { npcId: string; itemId: string; taste: GiftTaste; gain: number; leveledUp: boolean };
+  /** 送出一份礼物。载荷含口味、本次好感增益与未加成的基础好感；是否升阶由 leveledUp 给出 */
+  'npc:gifted': { npcId: string; itemId: string; taste: GiftTaste; gain: number; baseGain: number; leveledUp: boolean };
 
   /** 存档写入 / 读取 / 清除 */
   'save:written': { day: number; at: number };
@@ -169,6 +171,14 @@ export interface GameEventMap {
    * 因此单独发一条，避免界面把「切时空」误读成「这局玩坏了重来」。
    */
   'slot:entered': { slotId: string; day: number };
+  /**
+   * 从农场退回标题 / 存档选择页。
+   *
+   * 与 slot:entered 方向相反：此时农场、UI、音效等场景即将全部停止，
+   * HUD 外壳要同步隐藏并清空模态遮罩，避免它压在标题选档界面上。
+   * 触发时机是「当前进度已先落盘、场景尚未停止」之间，外壳收到后只做显隐清理。
+   */
+  'title:returned': Record<string, never>;
   /**
    * 一局游戏被重置（清档重开）。
    *
@@ -201,7 +211,7 @@ export interface GameEventMap {
   'debris:regrown': { x: number; y: number; kind: 'weed' | 'rock' | 'branch'; day: number; yard?: boolean };
 
   /**
-   * 使用了一处设施（东侧新地块：果园 / 鸡舍 / 晒场 / 林间 / 集市 / 渡口）。
+   * 使用了一处设施（东侧新地块：果园 / 鸡舍 / 晒场 / 林间 / 渡口 / 矿洞）。
    *
    * 埋点只订阅它，玩法代码里不出现采集调用（约束三）。
    * 载荷里带 `used` 是当日第几次 —— 有了它就能算「一处设施平均被用了几次」，
@@ -217,6 +227,12 @@ export interface GameEventMap {
   'animal:collected': { animalId: string; species: string; itemId: string; qty: number; mood: number; day: number };
   /** 一只在栏牲口被卖掉（B3 阶段 2）：钱由编排层入账，场景据此移除该动物 */
   'animal:sold': { animalId: string; species: string; sellPrice: number; day: number };
+  /** 添购一只牲口入栏（阶段 3）：钱由编排层扣款，场景据此补画该动物 */
+  'animal:bought': { animalId: string; species: SpeciesId; label: string; day: number };
+  /** 某一物种棚舍扩容一档（阶段 3）：钱由编排层扣款，场景刷新棚牌容量 */
+  'animal:expanded': { species: SpeciesId; label: string; capacity: number; day: number };
+  /** 点击畜棚棚牌：界面层打开对应物种的棚舍管理面板（阶段 3） */
+  'barn:manage': { species: SpeciesId };
   /** 玩家右键一只牲口：场景层把「看哪只」传给界面层开信息面板 */
   'animal:inspect': { animalId: string };
   /** 牲畜信息面板开合（模态：打开时冻结地块输入） */
@@ -241,6 +257,12 @@ export interface GameEventMap {
    * 其余是草地，同一步在不同地面上应该听起来不一样。
    */
   'player:stepped': { surface: 'grass' | 'wood' | 'sand' };
+
+  /**
+   * 玩家跨屏进入另一区域（院子/邻居村/河边/矿洞…）。
+   * 场景层按角色所在纵向位置判定并广播，顶栏常驻区域名据此刷新；界面层不另存区域状态。
+   */
+  'region:changed': { regionId: RegionId; name: string };
 
   /** 使用了门 / 路牌（进屋、出门、切地图）。kind 区分「进门」与「出门」的听感 */
   'door:used': { kind: 'enter' | 'leave' };
@@ -281,6 +303,10 @@ export interface GameEventMap {
    * 两层谁也不用认识谁。
    */
   'npc:interact': { npcId: string };
+  /** 玩家点击村道旁的告示板：只读查看委托，交差仍须找发布邻居 */
+  'ui:questBoardRequested': Record<string, never>;
+  /** 玩家点击自家门口的出货箱：打开入箱面板 */
+  'ui:deliveryBoxRequested': Record<string, never>;
 
   /**
    * 邻居对话框开合。
@@ -298,6 +324,8 @@ export interface GameEventMap {
   'festival:begin': Record<string, never>;
   /** 玩家在结算界面点了「重开」，交由编排层清档重开 */
   'festival:restart': Record<string, never>;
+  /** 玩家在结算界面选择留在当前世界继续经营：只关结算界面，不清档、不重开 */
+  'festival:continue': Record<string, never>;
 
   // ---- v2 改造：剧情 / 日程 / 记忆 / 鱼图鉴 / 宴席状态 ----
 
@@ -390,9 +418,32 @@ export interface GameEventMap {
   'slot:opened': Record<string, never>;
   'slot:closed': Record<string, never>;
 
+  /**
+   * 时空创建 / 重命名 DOM 模态弹窗开合（#313）。
+   *
+   * 弹窗是真实 HTML `<input>`，盖在 Phaser 画布之上。Phaser 输入监听挂在 window 层，
+   * 画布之上那次点击仍会被命中测试送到下层全屏遮罩 / 槽行，连带触发关闭或误进入。
+   * 因此弹窗占用期间，所属场景必须冻结自己的 Phaser 输入派发；关闭后恢复。
+   */
+  'slot-dialog:opened': Record<string, never>;
+  'slot-dialog:closed': Record<string, never>;
+
   /** 流速下拉开合：同上 */
   'speed:opened': Record<string, never>;
   'speed:closed': Record<string, never>;
+
+  /**
+   * 界面路由切换：当前主界面 / 功能页发生变化（页面级路由骨架的统一导航事件）。
+   *
+   * 与各面板 `xxx:opened/closed` 互补：后者描述单个模态的开合，前者描述
+   * 「当前走到了信息架构的哪一页」，供闸门、埋点与后续返回层级统一读取。
+   * from / to 为路由 id（见 scenes/navigation.ts 的 ROUTES 表），domain 为任务域。
+   */
+  'route:changed': {
+    from: string;
+    to: string;
+    domain: string;
+  };
 }
 
 /** 全部合法事件名 */

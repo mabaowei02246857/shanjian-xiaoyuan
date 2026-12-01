@@ -2,14 +2,14 @@ import type { EventBus } from '../bus';
 import { FACILITIES, type Facility } from '../data/facilities';
 import { AGED_IDS, BIG_FISH_ID, FISH_ID, ITEM_BY_ID, MATERIAL_IDS, PROCESSED_IDS, WILD_IDS } from '../data/items';
 import { daysUntilRegrown, hasRegrown } from '../data/regrow';
+import { foragingHitsSaved, type SkillId } from '../data/skills';
 import { TOOLS_BY_ID, toolHotkey, type ToolId } from '../data/tools';
 import type { ToolUpgrades } from './craftSystem';
-import type { EconomySystem } from './economySystem';
 import type { InventorySystem } from './inventorySystem';
 import type { TimeSystem } from './timeSystem';
 
 /**
- * 东侧六处设施的结算 —— 果园 / 鸡舍 / 晒场 / 林间 / 集市 / 渡口。
+ * 东侧六处设施的结算 —— 果园 / 鸡舍 / 晒场 / 林间 / 渡口 / 矿洞。
  *
  * 需求原话是「新添加的建筑要有具体的实际的用途，不能只是摆设」。这里落的就是那个用途：
  * 六处都能真的换来东西或钱，且**每天有次数上限** ——
@@ -34,7 +34,7 @@ export interface FacilityUseResult {
   message: string;
   /** 本次获得的物品 */
   gained?: { itemId: string; qty: number };
-  /** 本次卖出的钱（集市） */
+  /** 本次卖出的钱 */
   earned?: number;
   /**
    * 本次拿走的是哪个点位（有的话）。
@@ -126,8 +126,10 @@ export class FacilitySystem {
     private readonly inventory: InventorySystem,
     /** 工具升级状态由编排层持有（要随存档往返），这里只读引用；不传 = 全部未升级 */
     private readonly upgrades?: ToolUpgrades,
-    /** 经济系统（2026-11-21 戏台看戏要花钱）；不传 = entertain 分支不可用（旧测试如此） */
-    private readonly economy?: EconomySystem,
+    /**
+     * 只读技能视图（可选）：觅食等级减免树木敲击次数。不注入时按 0 级（基准）处理。
+     */
+    private readonly skill?: { levelOf: (skill: SkillId) => number },
   ) {
     this.usedDay = time.currentDay;
 
@@ -292,12 +294,6 @@ export class FacilitySystem {
       return this.brewAt(f, spotIndex);
     }
 
-    // 娱乐消费（2026-11-21 戏台）：花钱看戏，不产出物品；关系增益由 session 监听
-    // facility:used(kind=stage) 结算。钱不够 / 今天看过 → 只提示不扣钱。
-    if (f.action === 'entertain') {
-      return this.entertain(f);
-    }
-
     /**
      * 「场上还有没有东西可动」要排在「今天还有没有额度」**之前**（2026-10-08）。
      *
@@ -340,26 +336,6 @@ export class FacilitySystem {
       default:
         return { ok: false, reason: 'unknown-action', message: `${f.name}暂时没有可做的事` };
     }
-  }
-
-  /**
-   * 看戏（2026-11-21）：花 costCoins 文，每日限 dailyUses 次。
-   * 校验前置（次数 / 钱）后才扣钱并 commit；commit 广播 facility:used(kind=stage)，
-   * session 据此给三位邻里各 +3 关系 —— 消费与增益分两层，各自可单测。
-   */
-  private entertain(f: Facility): FacilityUseResult {
-    if (this.remaining(f) <= 0) {
-      return { ok: false, reason: 'daily-limit', message: `${f.name}今天已经${f.verb}过了，明天再来` };
-    }
-    const cost = f.costCoins ?? 0;
-    if (!this.economy) {
-      return { ok: false, reason: 'no-economy', message: `${f.name}暂时开不了戏` };
-    }
-    if (!this.economy.spend(cost)) {
-      return { ok: false, reason: 'no-money', message: `${f.name}要 ${cost} 文 —— 钱不够，先去卖些收成` };
-    }
-    this.commit(f);
-    return { ok: true, message: `花 ${cost} 文看了一场戏 —— 邻里们看得开心，彼此更熟络了` };
   }
 
   /** 这处设施里等得最久的那个点位还要几天（用于「大约 N 天后长起来」） */
@@ -702,9 +678,12 @@ export class FacilitySystem {
   hitsNeeded(f: Facility, spotIndex: number): number {
     if ((f.woodSpots?.length ?? 0) > 0) {
       // 树 5 下才倒（2026-10-09 提高难度：防止连点把林子瞬间砍空），菌丛仍是 1 下；
-      // 锋利斧头（A8）把树木敲击降到 3 下 —— 只省力气，不增加单次木料产出
+      // 锋利斧头（A8）把树木敲击降到 3 下；觅食技能按等级减免敲击 —— 两者**取较优、
+      // 不叠加**，只省力气，不增加单次木料产出。菌丛不参与减次（保底 1 下）。
       if ((f.woodSpots ?? []).includes(spotIndex)) {
-        return this.upgrades?.axe ? 3 : 5;
+        const axeHits = this.upgrades?.axe ? 3 : 5;
+        const saved = foragingHitsSaved(this.skill?.levelOf('foraging') ?? 0);
+        return Math.max(1, Math.min(axeHits, 5 - saved));
       }
       return 1;
     }

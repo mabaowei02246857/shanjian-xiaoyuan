@@ -25,7 +25,7 @@ import { GRID_ORIGIN_Y, REGION_ROWS, TILE, VIEW_HEIGHT, VIEW_WIDTH, WORLD_HEIGHT
 /** 每个区域的高度（像素）= 一屏。见 config.ts 的 REGION_ROWS */
 export const REGION_HEIGHT = REGION_ROWS * TILE;
 
-export const REGION_IDS = ['yard', 'room', 'village', 'river', 'n1', 'n2', 'n3', 'field', 'cave', 'market'] as const;
+export const REGION_IDS = ['yard', 'room', 'village', 'river', 'n1', 'n2', 'n3', 'field', 'cave'] as const;
 export type RegionId = (typeof REGION_IDS)[number];
 
 /** 室内区域：自家屋内、三间邻居室内与矿洞。室内隐藏户外工具条、脚步声/门音效按室内处理。 */
@@ -51,7 +51,6 @@ export interface RegionSpec {
  *
  * field（2026-11-21 追加）：专门的农田屏，只种玉米/小麦/高粱这类大田作物。
  * cave（2026-11-21 追加）：村西洞口走进去的小矿洞，与室内同模型，四周岩壁围合。
- * market（2026-11-22 追加）：村东走门进去的乡集一屏，露天模型，杂货摊位与戏台都在这屏。
  * 追加在世界末尾而不是插在中间，是为了**一格都不动**既有区域的行号 ——
  * 院子/屋内/村/河边/三座村屋/农田的坐标与门户早已验证过，整体下移会大面积失效。
  */
@@ -65,7 +64,6 @@ export const REGIONS: Record<RegionId, RegionSpec> = {
   n3: { id: 'n3', name: '小满家', row: 120, top: 3840 },
   field: { id: 'field', name: '农田', row: 140, top: 4480 },
   cave: { id: 'cave', name: '矿洞', row: 160, top: 5120 },
-  market: { id: 'market', name: '集市', row: 180, top: 5760 },
 };
 
 /** 遍历顺序（小地图与测试用它） */
@@ -110,13 +108,15 @@ export function regionAtPlayer(py: number): RegionId {
  * 农田格 → 世界格的偏移。
  *
  * ⚠️ 这里用的仍是 `VIEW_WIDTH`（960）而不是 `WORLD_WIDTH`：
- * 它是**农田在原始 960 宽版面上的居中位置**，是一个已经冻结的世界坐标。
- * 世界加宽是在东侧追加，农田原地不动 —— 一旦改成按 WORLD_WIDTH 居中，
- * 农田、农舍、门垫、村口路牌全都会平移，而它们的坐标散落在三个文件里，
- * 改一处漏一处就是「门垫和门对不上」这类极难排查的问题。
+ * 它是**农田在原始 960 宽版面上的基准位置**。2026-11-24 院子西侧畜棚区改造时，
+ * 农田从 x5 整体向东让出 4 格（`YARD_WEST_BARN_SHIFT`），为三座棚和投喂走道腾出 x0..8。
+ * 农舍、门垫与村口路牌都保持原坐标，因此只动这一处，不让门与门垫错位。
  */
 export const GRID_W = FARM_COLS * TILE;
-export const ORIGIN_X = (VIEW_WIDTH - GRID_W) / 2;
+/** 农田向东让出的列数；让出的 x0..8 作为院子西侧畜棚区 */
+export const YARD_WEST_BARN_SHIFT = 4;
+export const YARD_WEST_BARN_COLS = 9;
+export const ORIGIN_X = (VIEW_WIDTH - GRID_W) / 2 + YARD_WEST_BARN_SHIFT * TILE;
 export const FARM_TILE_X = ORIGIN_X / TILE;
 export const FARM_TILE_Y = GRID_ORIGIN_Y / TILE;
 
@@ -143,24 +143,28 @@ const COLS = WORLD_TILES_COLS - 1;
 /** 院子：可走区**铺满整区**，横向铺满世界 */
 export const YARD_RECT: Rect = { x1: 0, y1: 0, x2: COLS, y2: 19 };
 /**
- * 屋内：四周留一圈墙（第 0/19 行、第 0/49 列）。
+ * 屋内：四周留一圈墙（第 0/19 行、第 0 列与东侧收口列）。
  *
- * 这是四个区域里唯一**不铺满**的一个，而且是有意的：室内本来就该有边界，
- * 四面墙就是「这个房间有多大」的答案。铺满反而会让玩家觉得在露天。
+ * 2026-11-25 收窄（方案①）：旧可走区横向铺满 100 列，2 倍放大下约 6.7 屏宽，
+ * 20 余件家具平均每屏 1.7 件，走到哪都是「一两件 + 大片地板」。现把可走区
+ * 横向收进 1..37 列（37 格 ≈1184px，约 2.5 屏），现有家具铺满 2–3 屏；
+ * 房间右侧超出列数在绘制层压成墙色背景（与矿洞小室同一模型），不可走。
+ * 纵向墙圈不变：可走区仍是 [row+1, row+18]。
  */
-export const ROOM_RECT: Rect = { x1: 1, y1: 21, x2: COLS - 1, y2: 38 };
+export const ROOM_RECT: Rect = { x1: 1, y1: 21, x2: 37, y2: 38 };
 /** 邻居村：铺满整区，被三座村屋占掉的格子另由 BLOCKED_RECTS 挖掉 */
 export const VILLAGE_RECT: Rect = { x1: 0, y1: 40, x2: COLS, y2: 59 };
 /** 河岸（含东侧码头）：铺满整区 */
 export const RIVERBANK_RECT: Rect = { x1: 0, y1: 60, x2: COLS, y2: 69 };
 /**
  * 三间邻居室内：与自家屋内同模型 —— 四周留一圈墙，可走区比本区小一圈。
+ * 2026-11-25 随自家屋一并收窄到 1..37 列（见 ROOM_RECT 注释）。
  * 分别对应 N01 陈伯 / N02 阿云 / N03 小满，门户见 DOORS。
  */
 export const NEIGHBOR_ROOM_RECTS: readonly Rect[] = [
-  { x1: 1, y1: 81, x2: COLS - 1, y2: 98 }, // n1 陈伯家
-  { x1: 1, y1: 101, x2: COLS - 1, y2: 118 }, // n2 阿云家
-  { x1: 1, y1: 121, x2: COLS - 1, y2: 138 }, // n3 小满家
+  { x1: 1, y1: 81, x2: 37, y2: 98 }, // n1 陈伯家
+  { x1: 1, y1: 101, x2: 37, y2: 118 }, // n2 阿云家
+  { x1: 1, y1: 121, x2: 37, y2: 138 }, // n3 小满家
 ];
 /** 屋门前走廊（门垫所在那行） */
 export const PORCH_RECT: Rect = { x1: 14, y1: 2, x2: 17, y2: 2 };
@@ -172,24 +176,47 @@ export const WATER_RECT: Rect = { x1: 0, y1: 70, x2: COLS, y2: 79 };
  * 它们不是独立的可走区，都落在上面几个矩形之内。区域语义见《游戏设定》第六、八章。
  */
 export const ORCHARD_RECT: Rect = { x1: 31, y1: 4, x2: 40, y2: 12 }; // 果园（院子东）
-export const COOP_RECT: Rect = { x1: 31, y1: 14, x2: 38, y2: 19 }; // 鸡舍外的空地（牲畜围栏圈）
 export const WORKSHOP_RECT: Rect = { x1: 41, y1: 14, x2: 47, y2: 19 }; // 晒场 / 作坊
 
 /**
- * 牲畜围栏的小门（2026-11-21）：开在围栏左沿正中，朝农田方向。
+ * 院子西侧畜棚区（2026-11-24 从村东迁回）。
  *
- * 围栏把 COOP_RECT 的**周边一圈格子**全部拦下（牲畜圈养、人不能翻栏），
- * 只有这一格放行 —— 玩家从这个小门进出围栏捡蛋、看牲畜。
- * 门格本身在围栏线上，跨过去就是圈内空地（32..37 列 / 15..18 行）。
+ * 农田整体向东让出 4 格后，院子西侧 x0..8 成为独立的畜棚场：
+ * 三座棚沿世界西缘上下排开（屋身 x1..4），东侧 x5..8 留投喂/收蛋走道；
+ * 鸡 / 猪 / 牛的立绘、蛋窝（封顶 10）和公共食槽都在这一片里。
+ * 这里只定义「区域语义」，可走判定仍沿用 YARD_RECT，棚体本身见 LIVESTOCK_BARN_RECTS。
  */
-export const COOP_GATE = { x: COOP_RECT.x1, y: 17 };
+export const LIVESTOCK_RECT: Rect = { x1: 0, y1: 1, x2: 8, y2: 19 };
 
-/** 是否落在牲畜围栏的栏线上（周边一圈），小门格除外 */
-function onCoopFence(x: number, y: number): boolean {
-  if (x === COOP_GATE.x && y === COOP_GATE.y) return false;
-  if (!inRect(COOP_RECT, x, y)) return false;
-  return x === COOP_RECT.x1 || x === COOP_RECT.x2 || y === COOP_RECT.y1 || y === COOP_RECT.y2;
-}
+/**
+ * 三座棚的屋身阻挡（x1..4，分别占第 4..6 / 8..11 / 12..15 行）。
+ *
+ * 128×112 的 AI 棚体图按 1:1 落地、底边对齐 `(baseRow+1)*TILE`；
+ * 这里取 4 格宽，与屋身外沿对齐，与村屋同一口径「宁可多挡一格，也不要穿模」。
+ * 西侧 x0 留一条贴世界边缘的窄道，东侧 x5..8 留主走道，玩家可以从棚前依次走到鸡窝、食槽和猪牛跟前。
+ * 村口不在这片场内（2026-11-29 挪到院子南口池塘西侧 (12,17)），畜棚场不再圈住去村里的门。
+ */
+export const LIVESTOCK_BARN_RECTS: readonly Rect[] = [
+  { x1: 1, y1: 4, x2: 4, y2: 6 },
+  { x1: 1, y1: 8, x2: 4, y2: 11 },
+  { x1: 1, y1: 12, x2: 4, y2: 15 },
+];
+
+/**
+ * 畜棚场围栏的小门（阶段 3）：东缘 x8 列是一道碰撞围栏，玩家只能从这格进出；
+ * 位置在公共食槽 (7,9) 南侧，进门即到槽边，方便投喂与收蛋。
+ */
+export const LIVESTOCK_PEN_GATE = { x: 8, y: 10 } as const;
+
+/**
+ * 东缘围栏上必须放行的格子：小门 + 两个压在 x8 列的鸡窝（(8,5)/(8,6)）。
+ * 窝位来自 facilities.coop 的 visual.spots，这里单列出来避免围栏把收蛋位拦死。
+ */
+const LIVESTOCK_PEN_OPEN_CELLS: readonly Readonly<{ x: number; y: number }>[] = [
+  LIVESTOCK_PEN_GATE,
+  { x: 8, y: 5 },
+  { x: 8, y: 6 },
+];
 /**
  * 树林（2026-10-04 合并）：村东唯一的一片林子。
  *
@@ -206,21 +233,11 @@ function onCoopFence(x: number, y: number): boolean {
  * 范围取两块的外包（30–49 列 / 41–57 行），中间那道分界的深色地面一并去掉。
  */
 export const WOODS_RECT: Rect = { x1: 30, y1: 41, x2: 49, y2: 57 };
-/** 村东预留空地（2026-11-22 改名）：原「集市风景块」，集市已独立成屏，这里只留泥地底色 */
+/** 村东预留空地：泥地底色块 */
 export const VILLAGE_STALL_RECT: Rect = { x1: 30, y1: 55, x2: 44, y2: 58 };
 export const DOCK_RECT: Rect = { x1: 30, y1: 63, x2: 40, y2: 69 }; // 渡口（河岸东）
-// 矿洞（2026-11-21）：村西碎石场。戏台（2026-11-22）迁入独立集市屏，不再占村中空地。
+// 矿洞（2026-11-21）：村西碎石场。
 export const MINE_RECT: Rect = { x1: 3, y1: 50, x2: 12, y2: 58 };
-
-/**
- * 集市屏（2026-11-22 追加第 10 区）：露天乡集，可走区铺满整屏（与院子/村/河同模型）。
- * 杂货摊位在屏西、戏台在屏东；北墙首行 180 的门洞格由 DOORS 特判放行。
- */
-export const MARKET_RECT: Rect = { x1: 0, y1: 180, x2: COLS, y2: 199 };
-/** 集市屏西侧的杂货摊位区块（E 开货郎面板买卖） */
-export const MARKET_STALL_RECT: Rect = { x1: 7, y1: 183, x2: 17, y2: 188 };
-/** 集市屏东侧的戏台区块（空格触发看戏，entertain 花钱 + 邻里好感） */
-export const STAGE_RECT: Rect = { x1: 28, y1: 183, x2: 35, y2: 188 };
 
 /**
  * 农田屏（2026-11-21）：独立一屏，只种玉米/小麦/高粱。
@@ -268,7 +285,6 @@ const WALKABLE_RECTS: readonly Rect[] = [
   ...NEIGHBOR_ROOM_RECTS,
   FIELD_RECT,
   CAVE_RECT,
-  MARKET_RECT,
 ];
 
 /** 自家农舍的占地：屋宽 112、高 100，底面在 y=118 → 格 13..16、0..3 */
@@ -301,6 +317,7 @@ const VILLAGE_HOUSE_ROWS = { y1: 40, y2: 43 };
 const BLOCKED_RECTS: readonly Rect[] = [
   HOME_BLOCK,
   ...NPC_HOUSE_COLUMNS.map((hx) => ({ x1: hx - 2, y1: VILLAGE_HOUSE_ROWS.y1, x2: hx + 2, y2: VILLAGE_HOUSE_ROWS.y2 })),
+  ...LIVESTOCK_BARN_RECTS,
 ];
 
 const inRect = (r: Rect, x: number, y: number): boolean =>
@@ -308,12 +325,21 @@ const inRect = (r: Rect, x: number, y: number): boolean =>
 
 /**
  * 某一格能不能站。
- * 判定顺序：门格单列放行 → 牲畜围栏拦下（小门除外）→ 屋舍挡住的不行 → 落在任一可走区内才行。
+ * 判定顺序：门格单列放行 → 屋舍/畜棚挡住的不行 → 落在任一可走区内才行。
  */
 export function isWalkableTile(x: number, y: number): boolean {
   if (DOORS.some((d) => d.at.x === x && d.at.y === y)) return true;
-  if (onCoopFence(x, y)) return false;
   if (BLOCKED_RECTS.some((r) => inRect(r, x, y))) return false;
+  // 畜棚场东缘围栏（阶段 3）：x8 列除小门与两个鸡窝格外一律拦下，玩家只从小门进出。
+  // 棚前走道 x5..7 仍在栏内，进门后可依次走到鸡窝、食槽与猪牛跟前。
+  if (
+    x === LIVESTOCK_RECT.x2 &&
+    y >= LIVESTOCK_RECT.y1 &&
+    y <= LIVESTOCK_RECT.y2 &&
+    !LIVESTOCK_PEN_OPEN_CELLS.some((c) => c.x === x && c.y === y)
+  ) {
+    return false;
+  }
   return WALKABLE_RECTS.some((r) => inRect(r, x, y));
 }
 
@@ -372,8 +398,10 @@ export const DOORS: readonly DoorSpec[] = [
   // 「回院子」在**两座村屋之间的空档**（10..13 列）而不是原先的 14 列：
   // 14 列正好被阿云家的屋身（14..18 列、40..43 行）堵住，玩家顶到第 44 行
   // 就撞墙，永远够不到区域边界 —— 改成「顶边界才出去」之后那里就再也出不去。
-  { at: { x: 4, y: 17 }, to: { x: 14, y: 46 }, face: 'down', msg: '走到村里了。邻居们都在各自门口' },
-  { at: { x: 11, y: 44 }, to: { x: 4, y: 18 }, face: 'down', msg: '回到自家院子' },
+  // 2026-11-29：村口从西侧 (4,17) 挪到池塘西侧草地 (12,17) —— 旧格落在
+  // 西侧畜棚场 x0..8 之内，玩家看起来像「去村里的门被圈在牲畜圈里」。
+  { at: { x: 12, y: 17 }, to: { x: 14, y: 46 }, face: 'down', msg: '走到村里了。邻居们都在各自门口' },
+  { at: { x: 11, y: 44 }, to: { x: 12, y: 18 }, face: 'down', msg: '回到自家院子' },
   // 村子 ↔ 河边
   { at: { x: 26, y: 56 }, to: { x: 14, y: 64 }, face: 'down', msg: '来到河边。带上鱼竿和鱼饵' },
   { at: { x: 4, y: 64 }, to: { x: 25, y: 56 }, face: 'left', msg: '回到村里' },
@@ -414,27 +442,22 @@ export const DOORS: readonly DoorSpec[] = [
     face: 'down',
     msg: '从矿洞出来，回到村西山坡',
   },
-  // 村东 ↔ 集市屏（2026-11-22 路线 A）：村东空地推门进乡集一屏；
-  // 集市侧门格开在北墙首行，落点 +2 行避开门槛格（落地即被二次判定的老坑）。
-  {
-    at: { x: 37, y: 58 },
-    to: { x: 37, y: REGIONS.market.row + 2 },
-    face: 'down',
-    msg: '来到集市。西侧货摊按 E 买卖，东侧戏台可以看戏',
-  },
-  {
-    at: { x: 37, y: REGIONS.market.row },
-    // 回村落点从门前格 (37,59) 西错一格到 (36,59)：村屏南缘第 59 行已是可走区最南行，
-    // 南面第 60 行属河边屏不能落；原先落点正压在村侧那扇门的门前格上，松手朝北一步
-    // 就再次开门回集市，是「两屏来回穿梭」观感的来源。横向错开一格即脱离门前判定。
-    to: { x: 36, y: 59 },
-    face: 'down',
-    msg: '回到村里',
-  },
 ];
 
 /** 村屋底面在世界像素里的 y。屋与 NPC 都按它定位 */
 export const VILLAGE_HOUSE_BASE_Y = 1396;
+
+/**
+ * 村道告示板：纵向土路西侧一格，进村后沿村道向南两步即到。
+ * 板子不阻挡走位；点击时要求玩家站在本格或相邻格。
+ */
+export const QUEST_BOARD = { x: 12, y: 47 } as const;
+
+/**
+ * 自家门口出货箱：农舍东墙外侧一格，出门右转即到。
+ * 只占装饰层、不阻挡走位；点击时要求玩家站在本格或相邻格。
+ */
+export const DELIVERY_BOX = { x: 17, y: 2 } as const;
 
 /** 村屋的半宽（像素）。三座屋同尺寸，只为摆放服务 */
 export const VILLAGE_HOUSE_HALF_W = 56;
@@ -473,12 +496,12 @@ export const NPC_SPOTS: ReadonlyArray<NpcSpot> = [
  * 格坐标用格子中心落点，与玩家走位同一套网格。
  */
 export const NPC_SCHEDULE_SPOTS: Readonly<Record<string, Readonly<Record<string, { x: number; y: number }>>>> = {
-  // 陈伯中午在村口晒太阳（自家门左侧两格）
-  N01: { village: { x: 11, y: 45 } },
-  // 阿云晴天的货摊摆在自家门右侧两格
-  N02: { village: { x: 18, y: 45 } },
-  // 小满傍晚跑到你家院门口
-  N03: { yard: { x: 17, y: 4 } },
+  // 陈伯中午在村口晒太阳（自家门左侧两格）；在家时落自家屋内南侧空地
+  N01: { village: { x: 11, y: 45 }, n1: { x: 11, y: 95 } },
+  // 阿云晴天的货摊摆在自家门右侧两格；雨天收摊回屋
+  N02: { village: { x: 18, y: 45 }, n2: { x: 13, y: 115 } },
+  // 小满傍晚跑到你家院门口；其余时间在自家屋内
+  N03: { yard: { x: 17, y: 4 }, n3: { x: 19, y: 135 } },
 };
 
 /**
@@ -523,6 +546,17 @@ export function gridOfPixel(p: number): number {
 /** 格中心的世界像素 */
 export function tileCenter(g: number): number {
   return (g + 0.5) * TILE;
+}
+
+/**
+ * 某格是否落在任一屋内（自家屋 / 邻居屋 / 矿洞）。
+ * 供脚步声材质与门进/出方向判定；纯几何，不依赖场景状态。
+ */
+export function isInteriorCell(x: number, y: number): boolean {
+  if (inRect(ROOM_RECT, x, y)) return true;
+  if (NEIGHBOR_ROOMS.some((n) => inRect(n.rect, x, y))) return true;
+  if (inRect(CAVE_RECT, x, y)) return true;
+  return false;
 }
 
 /** 供测试与绘制使用：农田网格占的世界像素范围 */

@@ -20,12 +20,12 @@ describe('B3 畜牧档案（确定性）', () => {
     expect(bySpecies('cow')[0].productItemId).toBe(LIVESTOCK_IDS.beef);
   });
 
-  it('新动物初始心情为 2，首日未喂过、配额为 0', () => {
+  it('新动物初始心情为 2，鸡先下一枚基础蛋、猪牛未喂过配额为 0', () => {
     const { world } = makeWorld();
     for (const a of world.animal.list()) {
       expect(a.mood).toBe(2);
       expect(a.fedToday).toBe(false);
-      expect(a.yield).toBe(0);
+      expect(a.yield).toBe(a.species === 'chicken' ? 1 : 0);
     }
   });
 });
@@ -79,17 +79,17 @@ describe('B3 跨日产出与心情', () => {
     expect(world.animal.byId('chicken-2')!.yield).toBe(2);
   });
 
-  it('漏喂次日歇一天、0 份，且心情 -1；连续漏喂保底 0', () => {
+  it('鸡漏喂也每天下一枚基础蛋，心情 -1；连续漏喂保底 0、蛋仍 1', () => {
     const { world, time } = makeWorld();
 
-    time.advanceDayManually(); // 第 2 天：chicken-3 漏喂，心情 2→1，0 份
+    time.advanceDayManually(); // 第 2 天：chicken-3 漏喂，心情 2→1，仍下 1 枚基础蛋
     const day2 = world.animal.byId('chicken-3')!;
-    expect(day2.yield).toBe(0);
+    expect(day2.yield).toBe(1);
     expect(day2.mood).toBe(1);
 
-    time.advanceDayManually(); // 第 3 天：再漏喂，心情 1→0，仍 0 份
+    time.advanceDayManually(); // 第 3 天：再漏喂，心情 1→0，基础蛋仍 1
     const day3 = world.animal.byId('chicken-3')!;
-    expect(day3.yield).toBe(0);
+    expect(day3.yield).toBe(1);
     expect(day3.mood).toBe(0);
   });
 
@@ -146,13 +146,30 @@ describe('B3 存档往返', () => {
     expect(a.fedToday).toBe(true);
   });
 
-  it('存档日期与当天不一致时按当天重算，昨日投喂不带进今天', () => {
+  it('同一天读档不把已收的蛋补回来；缺字段的旧档补一次基础蛋', () => {
+    const first = makeWorld();
+    first.world.animal.collect('chicken-1');
+    const snap = first.world.animal.toJSON();
+
+    const second = makeWorld();
+    second.world.animal.load(snap, 1);
+    expect(second.world.animal.byId('chicken-1')!.yield).toBe(0);
+
+    const old = makeWorld();
+    old.world.animal.load(
+      { day: 1, animals: { 'chicken-1': { species: 'chicken', mood: 2, fedDay: 0, yield: 0, yieldDay: 1 } } },
+      1,
+    );
+    expect(old.world.animal.byId('chicken-1')!.yield).toBe(1);
+  });
+
+  it('存档日期与当天不一致时按当天重算，昨日投喂不带进今天，鸡仍下基础蛋', () => {
     const second = makeWorld();
     second.world.animal.load({ day: 99, animals: { 'chicken-1': { species: 'chicken', mood: 5, fedDay: 99, yield: 2, yieldDay: 99 } } }, 1);
 
     const a = second.world.animal.byId('chicken-1')!;
     expect(a.fedToday).toBe(false);
-    expect(a.yield).toBe(0);
+    expect(a.yield).toBe(1);
   });
 
   it('非法物种 / 数值条目被过滤或钳制，不污染初始档案', () => {
@@ -174,14 +191,14 @@ describe('B3 存档往返', () => {
     expect(second.world.animal.byId('pig-1')!.mood).toBe(0);
   });
 
-  it('重开一局恢复初始心情与空配额', () => {
+  it('重开一局恢复初始心情，鸡重置为基础蛋、猪牛空配额', () => {
     const { world } = makeWorld();
     world.animal.feed('cow-1', MATERIAL_IDS.feed);
     world.animal.reset();
 
     for (const a of world.animal.list()) {
       expect(a.mood).toBe(2);
-      expect(a.yield).toBe(0);
+      expect(a.yield).toBe(a.species === 'chicken' ? 1 : 0);
     }
   });
 });
@@ -196,5 +213,100 @@ describe('B3 档案表一致性', () => {
       expect(def.bonusMood).toBeGreaterThan(0);
       expect(def.productItemId).toBeTruthy();
     }
+  });
+});
+
+describe('阶段 3 买动物与扩舍（系统层）', () => {
+  it('初始容量等于开局只数：鸡 5、猪 1、牛 1；在栏数与档案一致', () => {
+    const { world } = makeWorld();
+    expect(world.animal.capacityOf('chicken')).toBe(SPECIES.chicken.baseCapacity);
+    expect(world.animal.capacityOf('pig')).toBe(SPECIES.pig.baseCapacity);
+    expect(world.animal.capacityOf('cow')).toBe(SPECIES.cow.baseCapacity);
+    expect(world.animal.countOf('chicken')).toBe(SPECIES.chicken.count);
+    expect(world.animal.countOf('pig')).toBe(SPECIES.pig.count);
+    expect(world.animal.countOf('cow')).toBe(SPECIES.cow.count);
+  });
+
+  it('满员时添购被拒；先扩舍一档再添购入栏，新 id 序号顺延并广播 animal:bought', () => {
+    const { world, bus } = makeWorld();
+    const bought = collect(bus, 'animal:bought');
+
+    // 猪开局 1/1 已满，直接添购应被拒
+    const full = world.animal.buyAnimal('pig');
+    expect(full.ok).toBe(false);
+
+    const ex = world.animal.expandBarn('pig');
+    expect(ex.ok).toBe(true);
+    if (ex.ok) {
+      expect(ex.capacity).toBe(SPECIES.pig.baseCapacity + SPECIES.pig.expandStep);
+    }
+    expect(world.animal.capacityOf('pig')).toBe(2);
+
+    const b = world.animal.buyAnimal('pig');
+    expect(b.ok).toBe(true);
+    if (b.ok) {
+      expect(b.animalId).toBe('pig-2');
+      expect(b.count).toBe(2);
+      expect(b.capacity).toBe(2);
+    }
+    expect(world.animal.byId('pig-2')).toBeTruthy();
+    expect(bought).toHaveLength(1);
+    expect(bought[0]).toMatchObject({ animalId: 'pig-2', species: 'pig' });
+  });
+
+  it('售出一只后再添购，序号仍顺延，不与已售条目撞号', () => {
+    const { world } = makeWorld();
+    world.animal.sell('pig-1');
+    world.animal.expandBarn('pig');
+    const b = world.animal.buyAnimal('pig');
+    expect(b.ok).toBe(true);
+    if (b.ok) expect(b.animalId).toBe('pig-2');
+    // 已售条目仍留在 states 里，新条目不覆盖它
+    expect(world.animal.list().some((a) => a.id === 'pig-2')).toBe(true);
+  });
+
+  it('扩舍按 step 加到封顶；封顶后 canExpand 为 false，再扩被拒', () => {
+    const { world, bus } = makeWorld();
+    const expanded = collect(bus, 'animal:expanded');
+
+    // 猪 base1、max4、step1：可扩 3 次到 4
+    for (let i = 0; i < SPECIES.pig.maxCapacity - SPECIES.pig.baseCapacity; i += 1) {
+      expect(world.animal.canExpand('pig')).toBe(true);
+      expect(world.animal.expandBarn('pig').ok).toBe(true);
+    }
+    expect(world.animal.capacityOf('pig')).toBe(SPECIES.pig.maxCapacity);
+    expect(world.animal.canExpand('pig')).toBe(false);
+    expect(world.animal.expandBarn('pig').ok).toBe(false);
+    expect(expanded).toHaveLength(SPECIES.pig.maxCapacity - SPECIES.pig.baseCapacity);
+  });
+
+  it('存档往返保留容量与购买所得新动物；旧档缺容量回落到初始容量', () => {
+    const first = makeWorld();
+    first.world.animal.expandBarn('pig');
+    const bought = first.world.animal.buyAnimal('pig');
+    expect(bought.ok).toBe(true);
+    const snap = first.world.animal.toJSON();
+
+    const second = makeWorld();
+    second.world.animal.load(snap, 1);
+    expect(second.world.animal.capacityOf('pig')).toBe(2);
+    expect(second.world.animal.byId('pig-2')).toBeTruthy();
+
+    // 旧档没有 capacity 字段：回落到各物种初始容量，不沿用存档
+    const old = makeWorld();
+    old.world.animal.load({ day: 1, animals: {} }, 1);
+    expect(old.world.animal.capacityOf('chicken')).toBe(SPECIES.chicken.baseCapacity);
+    expect(old.world.animal.capacityOf('pig')).toBe(SPECIES.pig.baseCapacity);
+  });
+
+  it('重开一局容量复位到初始，购买条目清空', () => {
+    const { world } = makeWorld();
+    world.animal.expandBarn('pig');
+    world.animal.expandBarn('chicken');
+    world.animal.reset();
+
+    expect(world.animal.capacityOf('pig')).toBe(SPECIES.pig.baseCapacity);
+    expect(world.animal.capacityOf('chicken')).toBe(SPECIES.chicken.baseCapacity);
+    expect(world.animal.countOf('pig')).toBe(SPECIES.pig.count);
   });
 });

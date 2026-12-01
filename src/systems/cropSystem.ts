@@ -34,12 +34,14 @@ export const OFF_SEASON_GROWTH_FACTOR = 0.6;
  * @param plantedDay  播种时的游戏日
  * @param wateredDays 本茬次内已浇水的游戏日列表
  * @param today       当前游戏日
+ * @param wiltTolerance 耕种技能额外宽容的断水天数（基准阈值之上再加；不增产、不改品质）
  */
 export function getStage(
   crop: CropConfig,
   plantedDay: number,
   wateredDays: readonly number[],
   today: number,
+  wiltTolerance = 0,
 ): CropStage {
   // 尚未播种的当天视为种子
   if (today < plantedDay) return 'seed';
@@ -54,8 +56,8 @@ export function getStage(
   // 可能是 5.9999… 而不是 6，不加容差会导致本应成熟的作物永远差一丝。
   if (effectiveDays >= crop.growDays - 1e-9) return 'mature';
 
-  // 未成熟时，连续断水达到阈值即判枯萎
-  if (countTrailingDryDays(watered, plantedDay, today) >= WILT_AFTER_DRY_DAYS) {
+  // 未成熟时，连续断水达到阈值即判枯萎（耕种技能可放宽阈值）
+  if (countTrailingDryDays(watered, plantedDay, today) >= WILT_AFTER_DRY_DAYS + wiltTolerance) {
     return 'wilted';
   }
 
@@ -82,9 +84,19 @@ export function isSeasonFit(crop: CropConfig, season: SeasonId): boolean {
   return crop.sowSeason === season || (crop.lateSeasons?.includes(season) ?? false);
 }
 
-/** 收获产量。当前为简化模型，单茬恒 1 份；多产留待后续版本。 */
-export function getYield(): number {
-  return 1;
+/**
+ * 各品质单茬收获份数（2026-11-29 完备化①）：普通 1 / 优质 2 / 极品 3。
+ * 施肥、浇满整个生长周期已经体现在品质档位上，不在此重复加份；确定性无随机。
+ */
+export const YIELD_BY_QUALITY: Record<Quality, number> = {
+  normal: 1,
+  silver: 2,
+  gold: 3,
+};
+
+/** 收获产量：按品质给份数（普通 1 / 优质 2 / 极品 3）。 */
+export function getYield(quality: Quality): number {
+  return YIELD_BY_QUALITY[quality];
 }
 
 /** 浇水覆盖度达到该比例方可评优质（银） */

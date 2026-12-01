@@ -2,11 +2,16 @@ import { describe, expect, it } from 'vitest';
 
 import { EventBus } from '../src/bus';
 import {
+  FORAGING_HITS_SAVED_BY_LEVEL,
+  foragingHitsSaved,
   LEVEL_THRESHOLDS,
   levelForXp,
   MAX_SKILL_LEVEL,
+  passiveFactor,
   SKILL_IDS,
   SKILL_LABEL,
+  WILT_TOLERANCE_BY_LEVEL,
+  wiltToleranceDays,
   xpToNext,
 } from '../src/data/skills';
 import { SkillSystem } from '../src/systems/skillSystem';
@@ -84,7 +89,7 @@ describe('技能经验累计', () => {
 
   it('社交：送礼 +2、完成委托 +5', () => {
     const w = makeWorld();
-    w.bus.emit('npc:gifted', { npcId: 'n1', itemId: 'x', taste: 'liked', gain: 2, leveledUp: false });
+    w.bus.emit('npc:gifted', { npcId: 'n1', itemId: 'x', taste: 'liked', gain: 2, baseGain: 2, leveledUp: false });
     expect(w.skill.xpOf('social')).toBe(2);
     w.bus.emit('quest:fulfilled', { questId: 'q1', npcId: 'n1', itemId: 'x', qty: 1, rewardMoney: 10, rewardRelation: 3, leveledUp: false });
     expect(w.skill.xpOf('social')).toBe(7);
@@ -172,6 +177,59 @@ describe('技能进度快照', () => {
       expect(p.label).toBe(SKILL_LABEL[p.skill]);
       expect(p.level).toBe(0);
       expect(p.maxed).toBe(false);
+    }
+  });
+});
+
+describe('技能被动加成（完备化②）', () => {
+  it('0 级一律基准 1.0；fishing / social 随等级小幅上调，farming / foraging 倍率表保留 1.0（提效走独立宽容/减次表）', () => {
+    expect(passiveFactor('fishing', 0)).toBe(1);
+    expect(passiveFactor('foraging', 0)).toBe(1);
+    expect(passiveFactor('farming', 0)).toBe(1);
+    expect(passiveFactor('social', 0)).toBe(1);
+
+    expect([1, 1.05, 1.1, 1.15, 1.2].map((_, lv) => passiveFactor('fishing', lv))).toEqual([
+      1, 1.05, 1.1, 1.15, 1.2,
+    ]);
+    expect([1, 1, 1.1, 1.15, 1.2].map((_, lv) => passiveFactor('social', lv))).toEqual([
+      1, 1, 1.1, 1.15, 1.2,
+    ]);
+    for (const lv of [0, 1, 2, 3, 4]) {
+      expect(passiveFactor('farming', lv)).toBe(1);
+      expect(passiveFactor('foraging', lv)).toBe(1);
+    }
+  });
+
+  it('等级越界按 0 / 满级钳制，不抛错', () => {
+    expect(passiveFactor('social', -3)).toBe(passiveFactor('social', 0));
+    expect(passiveFactor('fishing', 99)).toBe(passiveFactor('fishing', MAX_SKILL_LEVEL));
+  });
+});
+
+describe('耕种枯萎宽容 / 觅食敲击容错（2026-11-30）', () => {
+  it('宽容天数与减次按档位表递增：0/1 级无加成，2/3 级 +1，满级 +2', () => {
+    expect(WILT_TOLERANCE_BY_LEVEL).toEqual([0, 0, 1, 1, 2]);
+    expect(FORAGING_HITS_SAVED_BY_LEVEL).toEqual([0, 0, 1, 1, 2]);
+
+    for (const lv of [0, 1, 2, 3, 4]) {
+      expect(wiltToleranceDays(lv)).toBe(WILT_TOLERANCE_BY_LEVEL[lv]);
+      expect(foragingHitsSaved(lv)).toBe(FORAGING_HITS_SAVED_BY_LEVEL[lv]);
+    }
+  });
+
+  it('等级越界钳制到 0 级 / 满级，不抛错', () => {
+    expect(wiltToleranceDays(-3)).toBe(wiltToleranceDays(0));
+    expect(wiltToleranceDays(99)).toBe(wiltToleranceDays(MAX_SKILL_LEVEL));
+    expect(foragingHitsSaved(-3)).toBe(foragingHitsSaved(0));
+    expect(foragingHitsSaved(99)).toBe(foragingHitsSaved(MAX_SKILL_LEVEL));
+  });
+
+  it('宽容天数 / 减次均为非负整数，且不改变产出份数（纯容错口径）', () => {
+    for (const lv of [0, 1, 2, 3, 4]) {
+      expect(Number.isInteger(wiltToleranceDays(lv))).toBe(true);
+      expect(Number.isInteger(foragingHitsSaved(lv))).toBe(true);
+      expect(wiltToleranceDays(lv)).toBeGreaterThanOrEqual(0);
+      expect(foragingHitsSaved(lv)).toBeGreaterThanOrEqual(0);
     }
   });
 });

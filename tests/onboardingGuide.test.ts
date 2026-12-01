@@ -55,10 +55,29 @@ describe('新手段：按农事流程逐项推进下一步', () => {
   });
 });
 
+describe('农具升级段：收获后、终局前提示可改造农具', () => {
+  const farmed: Milestone[] = ['leftHouse', 'tilled', 'planted', 'watered', 'harvested'];
+
+  it('已收获但没升级过农具 → 引导去制造面板升级', () => {
+    const g = currentGuide(new Set<Milestone>(farmed), festival([false, false, false]));
+    expect(g.phase).toBe('newbie');
+    expect(g.text).toContain('升级');
+  });
+
+  it('已打造过任一农具升级 → 转入终局目标段', () => {
+    const g = currentGuide(
+      new Set<Milestone>([...farmed, 'upgradedTool']),
+      festival([false, true, true]),
+    );
+    expect(g.phase).toBe('festival');
+    expect(g.text).toContain('条件1');
+  });
+});
+
 describe('终局段：收获后指向第一个未达成的丰收宴条件', () => {
   it('第一项未达成时，指向第一项并带上进度', () => {
     const g = currentGuide(
-      new Set<Milestone>(['leftHouse', 'tilled', 'planted', 'watered', 'harvested']),
+      new Set<Milestone>(['leftHouse', 'tilled', 'planted', 'watered', 'harvested', 'upgradedTool']),
       festival([false, true, true], ['8 / 30（白菜 0）']),
     );
     expect(g.phase).toBe('festival');
@@ -68,7 +87,7 @@ describe('终局段：收获后指向第一个未达成的丰收宴条件', () =
 
   it('第一项达成、第二项未达成时，指向第二项', () => {
     const g = currentGuide(
-      new Set<Milestone>(['leftHouse', 'tilled', 'planted', 'watered', 'harvested']),
+      new Set<Milestone>(['leftHouse', 'tilled', 'planted', 'watered', 'harvested', 'upgradedTool']),
       festival([true, false, true]),
     );
     expect(g.text).toContain('条件2');
@@ -76,7 +95,7 @@ describe('终局段：收获后指向第一个未达成的丰收宴条件', () =
 
   it('三项全部达成时，提示丰收宴就绪、等待秋分', () => {
     const g = currentGuide(
-      new Set<Milestone>(['leftHouse', 'tilled', 'planted', 'watered', 'harvested']),
+      new Set<Milestone>(['leftHouse', 'tilled', 'planted', 'watered', 'harvested', 'upgradedTool']),
       festival([true, true, true]),
     );
     expect(g.phase).toBe('festival');
@@ -86,7 +105,7 @@ describe('终局段：收获后指向第一个未达成的丰收宴条件', () =
 
 describe('首次动作正向反馈文案', () => {
   it('每个里程碑都有对应的一句肯定与下一步', () => {
-    for (const m of ['leftHouse', 'tilled', 'planted', 'watered', 'harvested'] as Milestone[]) {
+    for (const m of ['leftHouse', 'tilled', 'planted', 'watered', 'harvested', 'upgradedTool'] as Milestone[]) {
       expect(firstActionReward(m)).toBeTruthy();
     }
   });

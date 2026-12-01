@@ -5,6 +5,7 @@ import {
   FONT_FAMILY,
   GRID_ORIGIN_Y,
   HOTBAR_SLOT,
+  HOTBAR_Y,
   HUD_BAR_HEIGHT,
   MESSAGE_Y,
   TILE,
@@ -17,14 +18,15 @@ import { DOORS, NPC_SPOTS, ORIGIN_X, REGIONS, REGION_HEIGHT, INTERIOR_REGION_IDS
 import { HELP_SECTIONS } from '../data/help';
 import { playerPos } from '../session';
 import { domMetricsPanel } from '../dom/metricsPanel';
-import { animal, audio, collectAnimalProduct, collection, craft, createNewSlot, deleteSlotById, economy, enterSlot, fishJournal, flags, hotbar, inventory, relation, restartGame, save, sellAnimal, skill, time, upgrades } from '../context';
+import { domSlotDialog } from '../dom/slotDialog';
+import { animal, audio, buyAnimal, collectAnimalProduct, collection, craft, createNewSlot, createNewGamePlusSlot, delivery, deleteSlotById, economy, enterSlot, expandBarn, fishJournal, flags, hotbar, inventory, quest, relation, renameSlotById, restartGame, save, saveNow, sellAnimal, skill, time, upgrades } from '../context';
 import type { SlotInfo } from '../systems/saveSystem';
 import { RECIPES } from '../data/recipes';
 import { FISHES, RARITY_COLOR, fishConditionText } from '../data/fish';
 import { AUDIO_CHANNELS, CHANNEL_LABELS, formatVolume } from '../systems/audioSettings';
 import type { AudioChannel } from '../systems/audioSettings';
 import { ITEM_BY_ID, collectionTotalOf, type CollectionGroup, type ItemConfig } from '../data/items';
-import { moodTier, speciesDef } from '../data/animals';
+import { moodTier, speciesDef, type SpeciesId } from '../data/animals';
 import { NPCS } from '../data/npcs';
 import { SEASONS, TOTAL_DAYS } from '../data/seasons';
 import { TOOLS, type ToolId } from '../data/tools';
@@ -37,6 +39,7 @@ import { LEVEL_THRESHOLDS, SKILL_LABEL } from '../data/skills';
 import { makeToolTextures, TOOL_ICON, TOOL_ICON_SOURCE_SIZE } from './art';
 import { PRODUCE_ART, SEED_ART } from './art/cropArt';
 import { ITEM_ART } from './art/itemArt';
+import { qualityTextColor } from './art/quality';
 import {
   BUTTON_W,
   HOTBAR_WIDTH,
@@ -57,7 +60,8 @@ import {
   menuRowCenterY,
 } from './menuLayout';
 import { addText, applyRenderScale, refreshTextResolution } from './renderScale';
-import { UI, addPanelFrame, addPill, maskIn, panelIn } from './ui/theme';
+import { UI, MOTION, addPanelFrame, addPill, maskIn, panelIn } from './ui/theme';
+import { RouteStack, routeDef } from './navigation';
 
 /**
  * 界面场景：HUD、时间条、提示信息、底部工具栏与操作按钮。
@@ -77,6 +81,7 @@ import { UI, addPanelFrame, addPill, maskIn, panelIn } from './ui/theme';
 // 暖木 UI：颜色一律取自设计令牌（scenes/ui/theme.ts），不在场景里另写十六进制
 const BAR_BG = UI.colors.barBg;
 const SLOT_BG = UI.colors.slot;
+const SLOT_BG_IDLE = UI.colors.slotIdle;
 const SLOT_BG_EMPTY = UI.colors.slotEmpty;
 const SLOT_STROKE = UI.colors.stroke;
 const SLOT_STROKE_SELECTED = UI.colors.strokeGold;
@@ -138,9 +143,6 @@ const MINIMAP_CHIPS: ReadonlyArray<{ id: string; label: string; band: number; fr
   { id: 'n2', label: '云', band: 1, frac: 0.5 },
   { id: 'n3', label: '满', band: 1, frac: 0.75 },
   { id: 'cave', label: '矿', band: 1, frac: 0.92 },
-  // 集市虽从村东进门，但村侧标列已排陈/云/满/矿四枚，再加一枚纵向叠字；
-  // 故挂最末河边带旁独占一行，方位上同为村外远郊。
-  { id: 'market', label: '集', band: 2, frac: 0.5 },
 ];
 const MINIMAP_H = Math.round(MINIMAP_SCALE * REGION_HEIGHT * MINIMAP_OUTDOOR.length);
 const MINIMAP = {
@@ -189,6 +191,10 @@ export class UIScene extends Phaser.Scene {
   /** 顶栏下的常驻目标提示（已改为收进帮助面板，见 festivalTitleText） */
   private festivalTitleText: Phaser.GameObjects.Text | null = null;
 
+  // ---- 界面路由骨架（页面级路由，见 scenes/navigation.ts）----
+  /** 当前界面导航栈：记录从主界面进入的层级，支持逐层返回 */
+  private router = new RouteStack();
+
   // ---- 新手引导与常驻下一步目标（onboardingGuide）----
   /** 本会话已达成的新手里程碑（新开局 / 切时空清空，不进存档） */
   private guideMilestones = new Set<Milestone>();
@@ -207,10 +213,18 @@ export class UIScene extends Phaser.Scene {
   private craftPanel?: Phaser.GameObjects.Container;
   private craftRows: Array<{
     id: string;
-    cost: Phaser.GameObjects.Text[];
+    cost: Array<{ name: Phaser.GameObjects.Text; qty: Phaser.GameObjects.Text }>;
     button: Phaser.GameObjects.Rectangle;
     buttonLabel: Phaser.GameObjects.Text;
   }> = [];
+  /** 制造面板可滚动内容层：配方行（名称/描述/材料/按钮）挂在这个容器里随滚动平移 */
+  private craftContent!: Phaser.GameObjects.Container;
+  private craftContentH = 0;
+  private craftContentViewH = 0;
+  private craftScroll = 0;
+  private craftContentStartY = 0;
+  private craftScrollBar?: Phaser.GameObjects.Rectangle;
+  private craftScrollDragStart?: { y: number; scroll: number };
 
   // ---- 鱼图鉴面板（v2 N16）----
   private fishPanel?: Phaser.GameObjects.Container;
@@ -234,6 +248,30 @@ export class UIScene extends Phaser.Scene {
     note: Phaser.GameObjects.Text;
   }> = [];
 
+  // ---- 村道告示板（A5 界面接入）：只读，交差找发布邻居 ----
+  private questPanel?: Phaser.GameObjects.Container;
+  private questRows: Array<{
+    day: number;
+    status: string;
+    muted: boolean;
+    bg: Phaser.GameObjects.Rectangle;
+    title: Phaser.GameObjects.Text;
+    brief: Phaser.GameObjects.Text;
+    meta: Phaser.GameObjects.Text;
+    state: Phaser.GameObjects.Text;
+  }> = [];
+
+  // ---- 门口出货箱（A6 界面接入）：左列箱内待结算，右列背包可入箱 ----
+  private deliveryPanel?: Phaser.GameObjects.Container;
+  private deliveryPreview?: Phaser.GameObjects.Text;
+  private deliveryRows: Array<{
+    kind: 'box' | 'bag';
+    itemId: string;
+    qty: number;
+    objects: Phaser.GameObjects.GameObject[];
+    hit?: Phaser.GameObjects.Rectangle;
+  }> = [];
+
   // ---- 牲畜信息面板（B3 阶段 2）：右键牲口打开，可收产物 / 售卖 ----
   private animalPanel?: Phaser.GameObjects.Container;
   /** 当前查看的牲口 id；null = 面板未指向任何牲口 */
@@ -245,6 +283,17 @@ export class UIScene extends Phaser.Scene {
   private animalCollectBtn?: Phaser.GameObjects.Rectangle;
   private animalCollectLabel?: Phaser.GameObjects.Text;
   private animalSellLabel?: Phaser.GameObjects.Text;
+
+  // ---- 棚舍管理面板（阶段 3）：棚牌打开，添购牲口 / 扩舍 ----
+  private barnPanel?: Phaser.GameObjects.Container;
+  /** 当前面板指向的物种；null = 未打开 */
+  private barnSpecies: SpeciesId | null = null;
+  private barnTitle?: Phaser.GameObjects.Text;
+  private barnCountText?: Phaser.GameObjects.Text;
+  private barnBuyBtn?: Phaser.GameObjects.Rectangle;
+  private barnBuyLabel?: Phaser.GameObjects.Text;
+  private barnExpandBtn?: Phaser.GameObjects.Rectangle;
+  private barnExpandLabel?: Phaser.GameObjects.Text;
 
   // ---- 音量设置面板（需求 9）----
   private volumePanel?: Phaser.GameObjects.Container;
@@ -281,6 +330,19 @@ export class UIScene extends Phaser.Scene {
   /** 压暗全屏的遮罩，点它即关闭 */
   private helpMask!: Phaser.GameObjects.Rectangle;
   private helpPanel!: Phaser.GameObjects.Container;
+  /** 可滚动的内容层：节标题与行文字都挂在这个容器里，随滚动上下平移 */
+  private helpContent!: Phaser.GameObjects.Container;
+  /** 内容总高 / 内容可视高（设计像素） */
+  private helpContentH = 0;
+  private helpContentViewH = 0;
+  /** 当前滚动偏移（≤0，0 在顶部） */
+  private helpScroll = 0;
+  /** 内容层初始 y（面板局部坐标），滚动偏移叠加在它上面 */
+  private helpContentStartY = 0;
+  /** 滚条（内容不超高时为 undefined） */
+  private helpScrollBar?: Phaser.GameObjects.Rectangle;
+  /** 拖拽滚动起点记录 */
+  private helpScrollDragStart?: { y: number; scroll: number };
 
   // ---- 菜单面板（底部「菜单」按钮）----
   private menuMask!: Phaser.GameObjects.Rectangle;
@@ -300,19 +362,14 @@ export class UIScene extends Phaser.Scene {
   private slotPanel!: Phaser.GameObjects.Container;
   /** 列表行容器：每次打开按当前槽位重建 */
   private slotRowsHolder?: Phaser.GameObjects.Container;
-  /** 命名输入模式下显示当前输入的文字 */
-  private slotInputText?: Phaser.GameObjects.Text;
-  private slotHintText?: Phaser.GameObjects.Text;
-  /** 命名模式正在累积的字符草稿 */
-  private slotNameDraft = '';
-  /** 当前是否在命名模式（点了「创建新时空」之后） */
-  private slotNaming = false;
   /** 面板是否由启动流程自动弹出（true = 必须选一个才能关） */
   private slotMustChoose = false;
-  /** 命名输入的键盘监听引用（关闭面板时摘掉） */
-  private slotKeyHandler?: (e: KeyboardEvent) => void;
   /** 「删除时空」的二步确认：第一次点只亮警告，3 秒内再点才真的删 */
   private slotDeleteConfirm: { id: string; at: number } | null = null;
+  /** 「回到标题」的二步确认：第一次点只亮警告，3 秒内再点才真的回程 */
+  private titleReturnConfirm: { at: number } | null = null;
+  /** 回程转场进行中：穿黑淡出到切场景完成前，拦截重复触发 */
+  private returning = false;
   /** 导入存档用的隐藏文件选择框（懒创建，Phaser 无原生文件选择 API） */
   private saveFileInput?: HTMLInputElement;
   /** 登记所有关闭叉号：面板归属 + 坐标 + 命中区（供测试断言统一性） */
@@ -427,6 +484,24 @@ export class UIScene extends Phaser.Scene {
     return true;
   }
 
+  /** 测试专用：告示板每行的状态与置灰口径（不读屏幕像素） */
+  debugQuestPanelRows(): Array<{ day: number; status: string; muted: boolean }> {
+    return this.questRows.map((row) => ({ day: row.day, status: row.status, muted: row.muted }));
+  }
+
+  /** 测试专用：出货箱面板的行（index 用于走真实点击回调） */
+  debugDeliveryRows(): Array<{ index: number; kind: 'box' | 'bag'; itemId: string; qty: number }> {
+    return this.deliveryRows.map((row, index) => ({ index, kind: row.kind, itemId: row.itemId, qty: row.qty }));
+  }
+
+  /** 测试专用：点背包行放 1 份；左列箱内记录不可点，返回 false */
+  debugClickDeliveryRow(index: number): boolean {
+    const row = this.deliveryRows[index];
+    if (!row?.hit) return false;
+    row.hit.emit('pointerdown');
+    return true;
+  }
+
   /** 测试专用：底部底板在不在（世界漏到界面后面就是它被删了） */
   debugHudBase(): boolean {
     return this.hudBase.visible;
@@ -440,6 +515,8 @@ export class UIScene extends Phaser.Scene {
     if (id === 'fish') return this.fishPanel?.visible ?? false;
     if (id === 'collection') return this.collectionPanel?.visible ?? false;
     if (id === 'skill') return this.skillPanel?.visible ?? false;
+    if (id === 'quest') return this.questPanel?.visible ?? false;
+    if (id === 'delivery') return this.deliveryPanel?.visible ?? false;
     return this.menuPanel?.visible ?? false;
   }
 
@@ -495,7 +572,56 @@ export class UIScene extends Phaser.Scene {
     super('UIScene');
   }
 
+  /**
+   * 二次进入场景前清掉上一轮残留的界面对象引用与会话级 UI 状态。
+   *
+   * Phaser stop 场景只销毁显示对象、退订事件总线，并不重建场景实例 ——
+   * 类字段（数组 / Map / 标量）会沿用到下一次 create。这里把累积型集合重置为空，
+   * 避免渲染方法遍历到已销毁的旧 GameObject（对其 setColor 会因纹理源为 null 抛错）。
+   * 纯玩法状态存在 world 内存里，不在这里动。
+   */
+  private resetTransientUiState(): void {
+    this.slotRects = [];
+    this.slotSwatches = [];
+    this.slotLabels = [];
+    this.slotCounts = [];
+    this.slotIcons = [];
+    this.clickables = [];
+    this.craftRows = [];
+    this.fishRows = [];
+    this.collectionRows = [];
+    this.collectionTabs = [];
+    this.skillRows = [];
+    this.questRows = [];
+    this.deliveryRows = [];
+    this.toolRects = [];
+    this.toolBarObjects = [];
+    this.menuInfoTexts = [];
+    this.closeButtons = [];
+    this.anchors = [];
+    this.stretchy = [];
+    this.respace = [];
+    this.volumeTexts.clear();
+    this.guideMilestones.clear();
+
+    // 会话级 UI 标量复位（不涉及玩法存档）
+    this.regionLabel = '';
+    this.hudHidden = false;
+    this.craftScroll = 0;
+    this.helpScroll = 0;
+    this.slotMustChoose = false;
+    this.slotDeleteConfirm = null;
+    this.titleReturnConfirm = null;
+    this.returning = false;
+    this.animalPanelId = null;
+    this.barnSpecies = null;
+  }
+
   create(): void {
+    // 场景被 stop 后 Phaser 复用同一实例：类字段（数组 / Map / 标量）不会随 shutdown
+    // 重置，上一轮创建的界面对象虽已销毁，引用却留在集合里。二次 create 先清干净，
+    // 否则渲染方法会对着已销毁的 Text/Rectangle 调 setColor，内部纹理源为 null 抛错。
+    this.resetTransientUiState();
     applyRenderScale(this);
     this.fixFixedCamera();
     this.scene.bringToTop();
@@ -512,8 +638,13 @@ export class UIScene extends Phaser.Scene {
     this.createFishPanel();
     this.createCollectionPanel();
     this.createSkillPanel();
+    this.createQuestPanel();
+    this.createDeliveryPanel();
     this.createAnimalPanel();
+    this.createBarnPanel();
     this.createHelpPanel();
+    this.bindHelpWheel();
+    this.bindCraftWheel();
     this.createMenuPanel();
     this.createSlotPanel();
     this.createSpeedControl();
@@ -567,9 +698,11 @@ export class UIScene extends Phaser.Scene {
       bus.on('selection:changed', () => this.renderHotbar()),
       bus.on('audio:volumeChanged', () => this.renderVolumePanel()),
       bus.on('inventory:changed', () => this.renderCraftPanel()),
-      bus.on('craft:done', () => {
+      bus.on('craft:done', (p) => {
         this.renderCraftPanel();
         this.renderHotbar();
+        // 首次打造任一农具升级（水壶 / 宽刃锄头 / 宽刃镰刀 / 锋利斧头）置位引导里程碑
+        if (p.upgrade) this.markMilestone('upgradedTool');
       }),
       // 手持农具变化：本场景发出后自己也要刷新高亮（测试探针同样走这个事件）
       bus.on('tool:changed', (p) => {
@@ -601,6 +734,8 @@ export class UIScene extends Phaser.Scene {
       bus.on('game:restarted', () => this.resetGuide()),
       bus.on('slot:entered', () => this.closeAnimalPanel()),
       bus.on('game:restarted', () => this.closeAnimalPanel()),
+      bus.on('slot:entered', () => this.closeBarnPanel()),
+      bus.on('game:restarted', () => this.closeBarnPanel()),
       bus.on('game:restarted', () => this.renderGoal()),
       bus.on('shop:opened', () => this.setBottomInteractive(false)),
       bus.on('shop:closed', () => this.setBottomInteractive(true)),
@@ -611,11 +746,45 @@ export class UIScene extends Phaser.Scene {
       bus.on('animal:inspect', (p) => this.openAnimalPanel(p.animalId)),
       bus.on('animal:collected', () => this.refreshAnimalPanelIfOpen()),
       bus.on('animal:sold', () => this.closeAnimalPanel()),
+      // 棚牌点击 → 开棚舍管理面板；添购 / 扩舍后面板刷新
+      bus.on('barn:manage', (p) => this.openBarnPanel(p.species)),
+      bus.on('animal:bought', () => this.refreshBarnPanelIfOpen()),
+      bus.on('animal:expanded', () => this.refreshBarnPanelIfOpen()),
+      // 村道告示板：只读查看最近委托；交差在对应邻居的对话框里完成
+      bus.on('ui:questBoardRequested', () => this.toggleQuestPanel(true)),
+      bus.on('quest:posted', () => this.refreshQuestPanelIfOpen()),
+      bus.on('quest:fulfilled', () => this.refreshQuestPanelIfOpen()),
+      bus.on('inventory:changed', () => this.refreshQuestPanelIfOpen()),
+      bus.on('slot:entered', () => this.toggleQuestPanel(false)),
+      bus.on('game:restarted', () => this.toggleQuestPanel(false)),
+      // 出货箱：点箱开面板；入箱/隔夜结算/背包变化时同步刷新
+      bus.on('ui:deliveryBoxRequested', () => this.toggleDeliveryPanel(true)),
+      bus.on('delivery:deposited', () => this.refreshDeliveryPanelIfOpen()),
+      bus.on('delivery:settled', () => this.refreshDeliveryPanelIfOpen()),
+      bus.on('inventory:changed', () => this.refreshDeliveryPanelIfOpen()),
+      bus.on('slot:entered', () => this.toggleDeliveryPanel(false)),
+      bus.on('game:restarted', () => this.toggleDeliveryPanel(false)),
       // 秋分终局：开结算；结算里点「重开」则清档重开
       bus.on('festival:begin', () => this.openFestival()),
       bus.on('festival:restart', () => {
         this.scene.stop('FestivalScene');
         restartGame();
+      }),
+      // 看完结局选择留在当前世界继续经营：只关结算界面，存档与进度原样保留
+      bus.on('festival:continue', () => {
+        this.scene.stop('FestivalScene');
+      }),
+    );
+
+    // 时空命名/改名 DOM 弹窗占用期间，冻结本场景自身的 Phaser 输入派发；
+    // 否则 window 级指针监听会把画布之上那次点击送到下层全屏遮罩/槽行，
+    // 连带触发「点空白关闭」或误进入槽位，表现为一点输入框弹窗就消失。
+    this.unsubscribers.push(
+      bus.on('slot-dialog:opened', () => {
+        this.input.enabled = false;
+      }),
+      bus.on('slot-dialog:closed', () => {
+        this.input.enabled = true;
       }),
     );
 
@@ -629,11 +798,9 @@ export class UIScene extends Phaser.Scene {
     // 结算就永远错过了 —— 而第 40 天再点「下一天」只会被 isFinalDay 拦住。
     if (time.currentDay >= TOTAL_DAYS) this.openFestival();
 
-    // 多平行时空：有 ≥2 个时空时，进游戏先弹选择列表，让玩家选这次进哪个世界。
-    // 只有 0/1 个时空时不打扰（0 个已由 startupBoot 自动建好第一个）。
-    if (save.listSlots().length >= 2) {
-      this.openSlotPanel(true);
-    }
+    // 多平行时空的「选槽」职责已上移到启动级标题页（TitleScene）：玩家在进农场前
+    // 就选好了这次进哪个世界，这里不再强制弹时空列表。需要切换 / 新建 / 删除时空，
+    // 由玩家从菜单「时空管理」主动进入。
 
     this.events.once(Phaser.Scenes.Events.SHUTDOWN, () => {
       for (const off of this.unsubscribers) off();
@@ -795,7 +962,7 @@ export class UIScene extends Phaser.Scene {
     // 读到已有进度的存档（第 2 天起）：新手机早已完成，直接跳到终局指引，
     // 否则老存档一进来还在教“切到锄头、选种子”，挡视野又出戏。
     if (time.currentDay > 1) {
-      for (const m of ['leftHouse', 'tilled', 'planted', 'watered', 'harvested'] as Milestone[]) {
+      for (const m of ['leftHouse', 'tilled', 'planted', 'watered', 'harvested', 'upgradedTool'] as Milestone[]) {
         this.guideMilestones.add(m);
       }
     }
@@ -808,7 +975,7 @@ export class UIScene extends Phaser.Scene {
     // 读档时序兜底：resetGuide 跑在 setDay 之前时 currentDay 还是 1，
     // 等到日期加载进来（第 2 天起）再补置位新手段，避免老存档从头教学
     if (time.currentDay > 1 && this.guideMilestones.size === 0) {
-      for (const m of ['leftHouse', 'tilled', 'planted', 'watered', 'harvested'] as Milestone[]) {
+      for (const m of ['leftHouse', 'tilled', 'planted', 'watered', 'harvested', 'upgradedTool'] as Milestone[]) {
         this.guideMilestones.add(m);
       }
     }
@@ -885,7 +1052,7 @@ export class UIScene extends Phaser.Scene {
       // 位置一律由 slotCenterX(i) 现算 —— 它内部已按视口居中，
       // 因此这里只能登记为「重算」，不能再套平移锚点（会算两遍，见 respace 的注释）
       const rect = this.respace1(
-        this.add.rectangle(cx, SLOT_CENTER_Y(), HOTBAR_SLOT, HOTBAR_SLOT, SLOT_BG, 0.92),
+        this.add.rectangle(cx, SLOT_CENTER_Y(), HOTBAR_SLOT, HOTBAR_SLOT, SLOT_BG_IDLE, 0.92),
         () => slotCenterX(i),
       );
       rect.setStrokeStyle(1, SLOT_STROKE, 0.9);
@@ -987,7 +1154,7 @@ export class UIScene extends Phaser.Scene {
       const centerX = (): number => toolCenterX(i);
 
       const rect = this.respace1(
-        this.add.rectangle(centerX(), cy, TOOL_SLOT, TOOL_SLOT, SLOT_BG, 0.92),
+        this.add.rectangle(centerX(), cy, TOOL_SLOT, TOOL_SLOT, SLOT_BG_IDLE, 0.92),
         centerX,
       );
       rect.setStrokeStyle(1, SLOT_STROKE, 0.9);
@@ -1023,6 +1190,27 @@ export class UIScene extends Phaser.Scene {
         badge.setX(centerX() + TOOL_SLOT / 2 - 5);
         badge.setY(SLOT_CENTER_Y() - TOOL_SLOT / 2 + 5);
       });
+    });
+
+    // Q 循环换工具键标：与数字角标同一套字号/金色，放在工具组背板右侧、
+    // 与背包组的空隙靠工具一侧；语义属整组工具（循环到下一件），不挂在某一格上。
+    // 含义说明仍收在帮助面板（data/help.ts），角标只负责「这个键存在」可被发现。
+    const qBadgeX = (): number => toolCenterX(TOOLS.length - 1) + TOOL_SLOT / 2 + 13;
+    const qBadge = addText(
+      this,
+      qBadgeX(),
+      SLOT_CENTER_Y(),
+      'Q',
+      {
+        fontFamily: FONT_FAMILY,
+        fontSize: '10px',
+        color: UI.font.gold,
+      },
+    ).setOrigin(0.5, 0.5);
+    this.toolBarObjects.push(qBadge);
+    this.respace.push(() => {
+      qBadge.setX(qBadgeX());
+      qBadge.setY(SLOT_CENTER_Y());
     });
 
     this.renderToolSelection();
@@ -1389,6 +1577,317 @@ export class UIScene extends Phaser.Scene {
     bus.emit(next ? 'journal:opened' : 'journal:closed', {});
   }
 
+  // -------------------------------------------------------------------------
+  // 村道告示板（A5 界面接入）
+  // 只读展示最近 6 条委托；已交付 / 已过期整行置灰。
+  // 交差入口刻意不放在这里：玩家备齐物品后，要找发布委托的邻居交谈。
+  // -------------------------------------------------------------------------
+
+  private createQuestPanel(): void {
+    const pw = 520;
+    const ph = 482;
+    const px = (VIEW_WIDTH - pw) / 2;
+    const py = 56;
+    const headerH = 30;
+    const panel = this.add.container(0, 0).setVisible(false).setDepth(60);
+    this.questPanel = panel;
+    this.anchor(panel, 'center');
+    addPanelFrame(this, panel, px, py, pw, ph, { headerH });
+    panel.add(
+      addText(this, px + 14, py + 7, '村道告示板', {
+        fontFamily: FONT_FAMILY,
+        fontSize: '13px',
+        color: UI.font.goldInk,
+      }),
+    );
+    this.closeButtonOwner = 'quest';
+    this.addCloseX(panel, px + pw - 16, py + 15, () => this.toggleQuestPanel(false));
+    panel.add(
+      addText(this, px + 14, py + headerH + 9, '只读 · 备齐物品后，到发布委托的邻居跟前交谈交付', {
+        fontFamily: FONT_FAMILY,
+        fontSize: '10px',
+        color: UI.font.dim,
+      }),
+    );
+    panel.add(
+      addText(this, px + 14, py + ph - 25, '已完成与已过期保留最近记录，统一灰色置灰', {
+        fontFamily: FONT_FAMILY,
+        fontSize: '10px',
+        color: UI.font.dim,
+      }),
+    );
+  }
+
+  private refreshQuestPanelIfOpen(): void {
+    if (this.questPanel?.visible) this.renderQuestPanel();
+  }
+
+  private renderQuestPanel(): void {
+    const panel = this.questPanel;
+    if (!panel) return;
+    for (const row of this.questRows) {
+      panel.remove(row.title, true);
+      panel.remove(row.brief, true);
+      panel.remove(row.meta, true);
+      panel.remove(row.state, true);
+      panel.remove(row.bg, true);
+    }
+    this.questRows = [];
+
+    const pw = 520;
+    const rowH = 64;
+    const px = (VIEW_WIDTH - pw) / 2;
+    const py = 56;
+    const entries = quest.board().slice(0, 6);
+    entries.forEach((entry, i) => {
+      const npc = NPCS.find((n) => n.id === entry.template.npcId);
+      const item = ITEM_BY_ID.get(entry.template.itemId);
+      const status = entry.expired ? '已过期' : entry.done ? '已交付' : '待交付';
+      const muted = status !== '待交付';
+      const color = muted ? UI.font.disabled : UI.font.text;
+      const y = py + 74 + i * rowH;
+      const bg = this.add
+        .rectangle(px + 12, y, pw - 24, rowH - 6, muted ? UI.colors.panelMuted : UI.colors.panelSoft, muted ? 0.58 : 0.92)
+        .setOrigin(0, 0);
+      bg.setStrokeStyle(1, muted ? UI.colors.panelMuted : UI.colors.paperLine, 0.8);
+      const title = addText(this, px + 22, y + 7, `第 ${entry.day} 日 · ${npc?.name ?? '邻居'}`, {
+        fontFamily: FONT_FAMILY,
+        fontSize: '11px',
+        fontStyle: 'bold',
+        color,
+      });
+      const brief = addText(this, px + 22, y + 25, entry.template.brief, {
+        fontFamily: FONT_FAMILY,
+        fontSize: '10px',
+        color,
+        wordWrap: { width: pw - 142, useAdvancedWrap: true },
+        lineSpacing: 1,
+      });
+      const have = inventory.countOf(entry.template.itemId);
+      const progress = status === '待交付' ? ` · 持有 ${have}/${entry.template.qty}` : '';
+      const meta = addText(
+        this,
+        px + 22,
+        y + 43,
+        `${item?.name ?? entry.template.itemId} ×${entry.template.qty}${progress} · 报酬 ${entry.template.rewardMoney} 文`,
+        { fontFamily: FONT_FAMILY, fontSize: '10px', color: muted ? UI.font.disabled : UI.font.dim },
+      );
+      const state = addText(this, px + pw - 28, y + 20, status, {
+        fontFamily: FONT_FAMILY,
+        fontSize: '11px',
+        fontStyle: 'bold',
+        color,
+      }).setOrigin(1, 0);
+      panel.add([bg, title, brief, meta, state]);
+      this.questRows.push({ day: entry.day, status, muted, bg, title, brief, meta, state });
+    });
+  }
+
+  private toggleQuestPanel(open?: boolean): void {
+    const panel = this.questPanel;
+    if (!panel) return;
+    const next = open ?? !panel.visible;
+    if (next === panel.visible) return;
+    if (next) {
+      this.renderQuestPanel();
+      panelIn(this, panel);
+      bus.emit('journal:opened', {});
+    } else {
+      panel.setVisible(false);
+      bus.emit('journal:closed', {});
+    }
+  }
+
+  // -------------------------------------------------------------------------
+  // 门口出货箱（A6 界面接入）
+  // 左列箱内待结算、右列背包可入箱（两列排布，覆盖木箱扩容后的 16 格）。
+  // 入箱只是暂存，换日由 DeliverySystem 统一按牌价结算，不在面板里当场给钱。
+  // -------------------------------------------------------------------------
+
+  private createDeliveryPanel(): void {
+    const pw = 620;
+    const ph = 470;
+    const px = (VIEW_WIDTH - pw) / 2;
+    const py = 56;
+    const headerH = 30;
+    const panel = this.add.container(0, 0).setVisible(false).setDepth(60);
+    this.deliveryPanel = panel;
+    this.anchor(panel, 'center');
+    addPanelFrame(this, panel, px, py, pw, ph, { headerH });
+    panel.add(
+      addText(this, px + 14, py + 7, '门口出货箱', {
+        fontFamily: FONT_FAMILY,
+        fontSize: '13px',
+        color: UI.font.goldInk,
+      }),
+    );
+    this.closeButtonOwner = 'delivery';
+    this.addCloseX(panel, px + pw - 16, py + 15, () => this.toggleDeliveryPanel(false));
+
+    panel.add(
+      addText(this, px + 18, py + 68, '箱内待结算', {
+        fontFamily: FONT_FAMILY,
+        fontSize: '12px',
+        fontStyle: 'bold',
+        color: UI.font.text,
+      }),
+    );
+    panel.add(
+      addText(this, px + 320, py + 68, '背包可放入（点一行放 1 份）', {
+        fontFamily: FONT_FAMILY,
+        fontSize: '12px',
+        fontStyle: 'bold',
+        color: UI.font.text,
+      }),
+    );
+    panel.add(
+      this.add
+        .rectangle(px + 306, py + 70, 1, ph - 136, UI.colors.paperLine, 0.9)
+        .setOrigin(0, 0),
+    );
+    this.deliveryPreview = addText(this, px + 18, py + ph - 52, '', {
+      fontFamily: FONT_FAMILY,
+      fontSize: '12px',
+      fontStyle: 'bold',
+      color: UI.font.goldInk,
+    });
+    panel.add(this.deliveryPreview);
+    panel.add(
+      addText(this, px + 320, py + ph - 52, '入箱后不当场入账 · 换日按牌价自动结算', {
+        fontFamily: FONT_FAMILY,
+        fontSize: '10px',
+        color: UI.font.dim,
+      }),
+    );
+  }
+
+  private refreshDeliveryPanelIfOpen(): void {
+    if (this.deliveryPanel?.visible) this.renderDeliveryPanel();
+  }
+
+  private renderDeliveryPanel(): void {
+    const panel = this.deliveryPanel;
+    if (!panel) return;
+    for (const row of this.deliveryRows) {
+      for (const obj of row.objects) panel.remove(obj, true);
+    }
+    this.deliveryRows = [];
+
+    const pw = 620;
+    const px = (VIEW_WIDTH - pw) / 2;
+    const py = 56;
+    const rowH = 30;
+    const listY = py + 92;
+    const colW = 134;
+    const boxXs = [px + 18, px + 158];
+    const bagXs = [px + 320, px + 460];
+
+    const drawRow = (
+      kind: 'box' | 'bag',
+      itemId: string,
+      qty: number,
+      index: number,
+      x: number,
+      y: number,
+    ): void => {
+      const item = ITEM_BY_ID.get(itemId);
+      const name = item?.name ?? itemId;
+      const objects: Phaser.GameObjects.GameObject[] = [];
+      const bg = this.add
+        .rectangle(x, y, colW, rowH - 4, kind === 'bag' ? UI.colors.panelSoft : UI.colors.panelMuted, kind === 'bag' ? 0.92 : 0.7)
+        .setOrigin(0, 0);
+      bg.setStrokeStyle(1, kind === 'bag' ? UI.colors.paperLine : UI.colors.panelMuted, 0.85);
+      objects.push(bg);
+
+      const nameColor =
+        kind === 'bag' ? (qualityTextColor(itemId) ?? UI.font.text) : UI.font.dim;
+      const left = addText(this, x + 8, y + 7, `${name} ×${qty}`, {
+        fontFamily: FONT_FAMILY,
+        fontSize: '10px',
+        color: nameColor,
+      });
+      objects.push(left);
+      if (kind === 'box') {
+        const total = (item?.price ?? 0) * qty;
+        const right = addText(this, x + colW - 7, y + 7, `${total} 文`, {
+          fontFamily: FONT_FAMILY,
+          fontSize: '10px',
+          color: UI.font.goldInk,
+        }).setOrigin(1, 0);
+        objects.push(right);
+      }
+
+      let hit: Phaser.GameObjects.Rectangle | undefined;
+      if (kind === 'bag') {
+        hit = bg;
+        hit.setInteractive({ useHandCursor: true });
+        hit.on('pointerover', () => bg.setFillStyle(UI.colors.panel, 1));
+        hit.on('pointerout', () => bg.setFillStyle(UI.colors.panelSoft, 0.92));
+        hit.on('pointerdown', () => {
+          const r = delivery.deposit(itemId, 1);
+          if (!r.ok) {
+            bus.emit('ui:message', { text: r.reason ?? '放不进出货箱', kind: 'warn' });
+            return;
+          }
+          bus.emit('ui:message', { text: `放进出货箱：${name} ×1（换日结算）`, kind: 'success' });
+          this.renderDeliveryPanel();
+        });
+      }
+
+      panel.add(objects);
+      this.deliveryRows.push({ kind, itemId, qty, objects, hit });
+      void index;
+    };
+
+    const boxEntries = delivery.entries().slice(0, 16);
+    boxEntries.forEach((entry, i) => {
+      drawRow('box', entry.itemId, entry.qty, i, boxXs[Math.floor(i / 8)], listY + (i % 8) * rowH);
+    });
+    if (boxEntries.length === 0) {
+      const empty = addText(this, boxXs[0] + 8, listY + 8, '箱子空着 —— 从右边背包放点收成进来', {
+        fontFamily: FONT_FAMILY,
+        fontSize: '10px',
+        color: UI.font.dim,
+      });
+      panel.add(empty);
+      this.deliveryRows.push({ kind: 'box', itemId: '', qty: 0, objects: [empty] });
+    }
+
+    const bagEntries = inventory.entries().filter((e) => {
+      const kind = ITEM_BY_ID.get(e.itemId)?.kind;
+      return kind === 'produce' || kind === 'material';
+    });
+    bagEntries.slice(0, 16).forEach((entry, i) => {
+      drawRow('bag', entry.itemId, entry.count, i, bagXs[Math.floor(i / 8)], listY + (i % 8) * rowH);
+    });
+    if (bagEntries.length === 0) {
+      const empty = addText(this, bagXs[0] + 8, listY + 8, '背包里没有可入箱的收成或物资', {
+        fontFamily: FONT_FAMILY,
+        fontSize: '10px',
+        color: UI.font.dim,
+      });
+      panel.add(empty);
+      this.deliveryRows.push({ kind: 'bag', itemId: '', qty: 0, objects: [empty] });
+    }
+
+    this.deliveryPreview?.setText(`隔夜预计入账：+${delivery.pendingTotal()} 文（${delivery.pendingCount()} 份）`);
+  }
+
+  private toggleDeliveryPanel(open?: boolean): void {
+    const panel = this.deliveryPanel;
+    if (!panel) return;
+    const next = open ?? !panel.visible;
+    if (next === panel.visible) return;
+    if (next) {
+      this.renderDeliveryPanel();
+      panelIn(this, panel);
+      bus.emit('journal:opened', {});
+    } else {
+      panel.setVisible(false);
+      bus.emit('journal:closed', {});
+    }
+  }
+
   // ---- 牲畜信息面板（B3 阶段 2）----
 
   /**
@@ -1573,6 +2072,158 @@ export class UIScene extends Phaser.Scene {
     }
   }
 
+  // ---- 棚舍管理面板（阶段 3）：棚牌打开，添购牲口 / 扩舍 ----
+
+  /**
+   * 棚舍管理面板：按物种展示现有只数 / 棚容量，两个按钮分别添购一只、扩舍一档。
+   * 与牲口信息面板同属模态浮层；购买 / 扩舍的校验与扣款在编排层完成。
+   */
+  private createBarnPanel(): void {
+    const panel = this.anchor(this.add.container(0, 0).setVisible(false), 'center');
+    const pw = 300;
+    const px = (VIEW_WIDTH - pw) / 2;
+    const py = 110;
+    const ph = 176;
+
+    addPanelFrame(this, panel, px, py, pw, ph, { headerH: 28 });
+    panel.add(
+      addText(this, px + 14, py + 7, '棚舍管理', {
+        fontFamily: FONT_FAMILY,
+        fontSize: '13px',
+        color: UI.font.text,
+      }),
+    );
+    this.addCloseX(panel, px + pw - 16, py + 15, () => this.toggleBarnPanel(false));
+
+    this.barnTitle = addText(this, px + 14, py + 36, '', {
+      fontFamily: FONT_FAMILY,
+      fontSize: '13px',
+      color: UI.font.goldInk,
+    });
+    panel.add(this.barnTitle);
+
+    this.barnCountText = addText(this, px + 14, py + 60, '', {
+      fontFamily: FONT_FAMILY,
+      fontSize: '11px',
+      color: UI.font.dim,
+    });
+    panel.add(this.barnCountText);
+
+    const bw = 120;
+    const bh = 26;
+    const buyY = py + 96;
+    const expandY = py + 132;
+
+    const buyBtn = this.add.rectangle(px + 14 + bw / 2, buyY, bw, bh, SLOT_BG_EMPTY, 0.95);
+    buyBtn.setStrokeStyle(1, SLOT_STROKE, 0.9);
+    buyBtn.setInteractive({ useHandCursor: true });
+    buyBtn.on('pointerdown', () => this.doBuyBarn());
+    panel.add(buyBtn);
+    this.barnBuyLabel = addText(this, px + 14 + bw / 2, buyY, '', {
+      fontFamily: FONT_FAMILY,
+      fontSize: '12px',
+      color: UI.font.onDarkDim,
+    }).setOrigin(0.5, 0.5);
+    panel.add(this.barnBuyLabel);
+    this.barnBuyBtn = buyBtn;
+
+    const expandBtn = this.add.rectangle(px + pw - 14 - bw / 2, expandY, bw, bh, SLOT_BG_EMPTY, 0.95);
+    expandBtn.setStrokeStyle(1, SLOT_STROKE, 0.9);
+    expandBtn.setInteractive({ useHandCursor: true });
+    expandBtn.on('pointerdown', () => this.doExpandBarn());
+    panel.add(expandBtn);
+    this.barnExpandLabel = addText(this, px + pw - 14 - bw / 2, expandY, '', {
+      fontFamily: FONT_FAMILY,
+      fontSize: '12px',
+      color: UI.font.onDarkDim,
+    }).setOrigin(0.5, 0.5);
+    panel.add(this.barnExpandLabel);
+    this.barnExpandBtn = expandBtn;
+
+    this.barnPanel = panel;
+  }
+
+  /** 棚牌热区 → 打开对应物种的管理面板 */
+  private openBarnPanel(species: SpeciesId): void {
+    this.barnSpecies = species;
+    if (!this.barnPanel) return;
+    this.renderBarnPanel();
+    panelIn(this, this.barnPanel);
+    this.barnPanel.setDepth(PANEL_DEPTH);
+  }
+
+  toggleBarnPanel(open?: boolean): void {
+    if (!this.barnPanel) return;
+    const next = open ?? !this.barnPanel.visible;
+    if (next === this.barnPanel.visible) return;
+    if (next) {
+      this.renderBarnPanel();
+      panelIn(this, this.barnPanel);
+    } else {
+      this.barnPanel.setVisible(false);
+      this.barnSpecies = null;
+    }
+  }
+
+  private closeBarnPanel(): void {
+    if (!this.barnPanel || !this.barnPanel.visible) return;
+    this.barnPanel.setVisible(false);
+    this.barnSpecies = null;
+  }
+
+  /** 面板正开着时按最新数据刷新；没开则不动 */
+  private refreshBarnPanelIfOpen(): void {
+    if (this.barnPanel?.visible) this.renderBarnPanel();
+  }
+
+  /** 按当前物种刷新标题、容量与两个按钮可用态 */
+  private renderBarnPanel(): void {
+    if (!this.barnPanel || !this.barnSpecies) return;
+    const def = speciesDef(this.barnSpecies);
+    const count = animal.countOf(this.barnSpecies);
+    const capacity = animal.capacityOf(this.barnSpecies);
+    const canBuy = count < capacity;
+    const canExpand = animal.canExpand(this.barnSpecies);
+
+    this.barnTitle?.setText(`${def.label}棚`);
+    this.barnCountText?.setText(`在栏 ${count} / ${capacity} 只（封顶 ${def.maxCapacity}）`);
+
+    this.barnBuyLabel?.setText(canBuy ? `添购 · ${def.buyPrice} 文` : '棚已满');
+    this.barnBuyBtn?.setFillStyle(canBuy ? UI.colors.good : SLOT_BG_EMPTY, canBuy ? 1 : 0.6);
+    this.barnBuyBtn?.setStrokeStyle(1, canBuy ? UI.colors.strokeGold : SLOT_STROKE, canBuy ? 1 : 0.6);
+    this.barnBuyLabel?.setColor(canBuy ? UI.font.onDark : UI.font.onDarkDim);
+
+    this.barnExpandLabel?.setText(canExpand ? `扩舍 · ${def.expandCost} 文` : '已到封顶');
+    this.barnExpandBtn?.setFillStyle(canExpand ? UI.colors.terracotta : SLOT_BG_EMPTY, canExpand ? 1 : 0.6);
+    this.barnExpandBtn?.setStrokeStyle(1, canExpand ? UI.colors.strokeGold : SLOT_STROKE, canExpand ? 1 : 0.6);
+    this.barnExpandLabel?.setColor(canExpand ? UI.font.onDark : UI.font.onDarkDim);
+  }
+
+  /** 添购一只当前物种；成功后刷新面板与热栏，立绘由场景层 animal:bought 补画 */
+  private doBuyBarn(): void {
+    if (!this.barnSpecies) return;
+    const r = buyAnimal(this.barnSpecies);
+    if (r.ok) {
+      this.showMessage(`添了一只${r.label}，花了 ${r.buyPrice} 文`, 'success');
+      this.renderHotbar();
+    } else {
+      this.showMessage(r.reason, 'warn');
+    }
+    this.renderBarnPanel();
+  }
+
+  /** 扩舍一档；成功后刷新面板 */
+  private doExpandBarn(): void {
+    if (!this.barnSpecies) return;
+    const r = expandBarn(this.barnSpecies);
+    if (r.ok) {
+      this.showMessage(`${r.label}棚扩到 ${r.capacity} 只容量，花了 ${r.expandCost} 文`, 'success');
+    } else {
+      this.showMessage(r.reason, 'warn');
+    }
+    this.renderBarnPanel();
+  }
+
   /**
    * 制造面板（需求 13）：顶栏「制造」按钮（或按 C）打开。
    *
@@ -1583,18 +2234,91 @@ export class UIScene extends Phaser.Scene {
     // 顶栏不再放「制造」按钮（顶栏精简：只留季节与钱）。
     // 入口移到菜单里的「制造 C」一行；C 键仍然直接开合。
 
-    // 面板整体登记为「贴右边」：它的按钮原本在顶栏右侧，面板跟着按钮走。
-    // 容器自身的 x 从 0 起算、子对象用绝对坐标，所以位移量直接加在容器上即可
-    const panel = this.anchor(this.add.container(0, 0).setVisible(false), 'right');
-    const px = 400;
-    const py = 40;
+    // 面板横向居中（原早期贴右锚点残留，顶栏精简后入口已挪进菜单，不再跟右侧按钮走）
+    const panel = this.anchor(this.add.container(0, 0).setVisible(false), 'center');
     const pw = 330;
-    // 12 条配方若沿用 54px 行高，面板底边会落到 721、超出 640 视口约 80px，
-    // 末尾两行被切在屏外；收敛到 46px 后底边约 622，全部行可见且不相压。
-    const rowH = 46;
+    const px = (VIEW_WIDTH - pw) / 2;
+
+    // 13 条配方；行高回到可读的 40，内容超高时收进内容层做内部滚动（同说明面板机制，
+    // 见 craftContent / setCraftScroll），面板本体钳进一屏、不压顶栏与工具栏。
+    const headH = 24;
+    const bottomPad = 12;
+    const panelTop = HUD_BAR_HEIGHT + 8;
+    const panelBottomLimit = HOTBAR_Y - 8;
+    const maxPanelH = panelBottomLimit - panelTop;
+    const contentViewH = Math.max(140, maxPanelH - headH - bottomPad);
+    const rowH = 40;
     const COST_COL_W = 118;
 
-    addPanelFrame(this, panel, px, py, pw, 24 + rowH * RECIPES.length, { headerH: 24 });
+    // 内容层先挂上来，条目按局部坐标排布；内容总高 = 行高 × 配方数。
+    const content = this.add.container(0, 0);
+    panel.add(content);
+
+    RECIPES.forEach((recipe, i) => {
+      const ry = i * rowH;
+      content.add(addText(this, 12, ry, recipe.name, {
+        fontFamily: FONT_FAMILY,
+        fontSize: '13px',
+        color: UI.font.goldInk,
+      }));
+      content.add(addText(this, 12, ry + 14, recipe.desc, {
+        fontFamily: FONT_FAMILY,
+        fontSize: '10px',
+        color: UI.font.dim,
+      }));
+
+      // 材料按固定列宽摆放：每列内材料名左对齐、拥有/需求右对齐，两列数量上下对齐
+      const costCells = recipe.cost.map((_c, ci) => {
+        const colX = 12 + ci * COST_COL_W;
+        const name = addText(this, colX, ry + 27, '', {
+          fontFamily: FONT_FAMILY,
+          fontSize: '11px',
+          color: UI.font.dim,
+        });
+        const qty = addText(this, colX + COST_COL_W - 4, ry + 27, '', {
+          fontFamily: FONT_FAMILY,
+          fontSize: '11px',
+          color: UI.font.dim,
+        }).setOrigin(1, 0);
+        content.add(name);
+        content.add(qty);
+        return { name, qty };
+      });
+
+      const bw = 62;
+      const bx = pw - bw / 2 - 10;
+      const by = ry + 9;
+      const button = this.add.rectangle(bx, by, bw, 22, SLOT_BG_EMPTY, 0.95);
+      button.setStrokeStyle(1, SLOT_STROKE, 0.9);
+      button.setInteractive({ useHandCursor: true });
+      button.on('pointerdown', () => this.doCraft(recipe.id));
+      content.add(button);
+
+      const buttonLabel = addText(this, bx, by, '制造', {
+        fontFamily: FONT_FAMILY,
+        fontSize: '12px',
+        color: UI.font.onDarkDim,
+      }).setOrigin(0.5, 0.5);
+      content.add(buttonLabel);
+
+      this.craftRows.push({ id: recipe.id, cost: costCells, button, buttonLabel });
+    });
+
+    const contentH = rowH * RECIPES.length;
+    const panelH = Math.min(headH + contentH + bottomPad, maxPanelH);
+    // 纵向居中后再夹进安全区：上不压顶栏、下不压工具栏（居中算偏下时上收）
+    const py = Math.min(panelBottomLimit - panelH, Math.max(panelTop, (viewportHeight() - panelH) / 2));
+    const scrollable = contentH > contentViewH;
+    const contentX = px + 12;
+    const contentY = py + headH;
+    content.setPosition(contentX, contentY);
+
+    // 层级：底板要画在内容层之下。先把内容层摘离，画完底板再追加回来，
+    // 否则不透明底板会把整层条目盖住（Phaser 按加入顺序叠放）。
+    panel.remove(content, false);
+    addPanelFrame(this, panel, px, py, pw, panelH, { headerH: headH });
+    panel.add(content);
+
     panel.add(addText(this, px + 12, py + 6, '制造 · 杂物材料与农产品加工', {
       fontFamily: FONT_FAMILY,
       fontSize: '11px',
@@ -1603,50 +2327,50 @@ export class UIScene extends Phaser.Scene {
     this.closeButtonOwner = 'craft';
     this.addCloseX(panel, px + pw - 14, py + 12, () => this.toggleCraftPanel(false));
 
-    RECIPES.forEach((recipe, i) => {
-      const ry = py + 26 + i * rowH;
-      panel.add(addText(this, px + 12, ry, recipe.name, {
-        fontFamily: FONT_FAMILY,
-        fontSize: '13px',
-        color: UI.font.goldInk,
-      }));
-      panel.add(addText(this, px + 12, ry + 15, recipe.desc, {
-        fontFamily: FONT_FAMILY,
-        fontSize: '10px',
-        color: UI.font.dim,
-      }));
-
-      // 材料按列摆放：名称与数量在同一列内，两项材料各占固定列宽，数量上下对齐
-      const costTexts = recipe.cost.map((_c, ci) => {
-        const cost = addText(this, px + 12 + ci * COST_COL_W, ry + 29, '', {
-          fontFamily: FONT_FAMILY,
-          fontSize: '11px',
-          color: UI.font.dim,
-        });
-        panel.add(cost);
-        return cost;
-      });
-
-      const bw = 62;
-      const bx = px + pw - bw / 2 - 10;
-      const by = ry + 12;
-      const button = this.add.rectangle(bx, by, bw, 22, SLOT_BG_EMPTY, 0.95);
-      button.setStrokeStyle(1, SLOT_STROKE, 0.9);
-      button.setInteractive({ useHandCursor: true });
-      button.on('pointerdown', () => this.doCraft(recipe.id));
-      panel.add(button);
-
-      const buttonLabel = addText(this, bx, by, '制造', {
-        fontFamily: FONT_FAMILY,
-        fontSize: '12px',
-        color: UI.font.onDarkDim,
-      }).setOrigin(0.5, 0.5);
-      panel.add(buttonLabel);
-
-      this.craftRows.push({ id: recipe.id, cost: costTexts, button, buttonLabel });
-    });
+    // 裁剪同说明面板：不用几何遮罩（挂在平移容器内裁剪坐标不稳），改为滚动时按
+    // 可视区逐对象显隐，见 applyCraftVisibility。
+    const maskH = Math.min(contentViewH, contentH);
 
     this.craftPanel = panel;
+    this.craftContent = content;
+    this.craftContentH = contentH;
+    this.craftContentViewH = contentViewH;
+    this.craftContentStartY = contentY;
+    this.craftScroll = 0;
+
+    // 滚条：仅内容超高时出现
+    if (scrollable) {
+      const barW = 6;
+      const barH = Math.max(26, Math.round(contentViewH * (contentViewH / contentH)));
+      const bar = this.add
+        .rectangle(px + pw - 12, py + headH, barW, barH, UI.colors.stroke, 0.6)
+        .setOrigin(0, 0);
+      panel.add(bar);
+      this.craftScrollBar = bar;
+    } else {
+      this.craftScrollBar = undefined;
+    }
+
+    // 透明拖拽热区，覆盖内容可视区；按住上下拖动即可翻页
+    const hit = this.add
+      .rectangle(contentX, contentY, pw - 16, maskH, 0xffffff, 0.001)
+      .setOrigin(0, 0);
+    panel.add(hit);
+    // 热区必须压在 content（配方行 + 制造按钮）之下：它是 panel 最后加入的子级，
+    // 留在最上层会被 Phaser 顶层优先命中，把按钮的 pointerdown 一并截走，表现为
+    // 面板能打开、配方按钮却点不动（2026-11-29 真机复现：真实点击鱼饵 0→0，
+    // 绕过层级 emit 则 0→3，回调链路本身正常）。
+    panel.moveBelow<Phaser.GameObjects.GameObject>(hit, content);
+    hit.setInteractive({ useHandCursor: true, draggable: true });
+    this.input.setDraggable(hit);
+    hit.on('dragstart', () => {
+      this.craftScrollDragStart = { y: this.input.activePointer.y, scroll: this.craftScroll };
+    });
+    hit.on('drag', (_pointer: Phaser.Input.Pointer, _dx: number, dragY: number) => {
+      if (!this.craftScrollDragStart) return;
+      this.setCraftScroll(this.craftScrollDragStart.scroll + dragY);
+    });
+
     this.renderCraftPanel();
   }
 
@@ -1656,6 +2380,7 @@ export class UIScene extends Phaser.Scene {
     const next = open ?? !this.craftPanel.visible;
     if (next === this.craftPanel.visible) return;
     if (next) {
+      this.setCraftScroll(0);
       panelIn(this, this.craftPanel);
       this.renderCraftPanel();
     } else {
@@ -1692,19 +2417,75 @@ export class UIScene extends Phaser.Scene {
     const pw = 620;
     const lineH = 19;
     const headH = 30;
+    const bottomPad = 12;
+    // 右列说明文字的可用宽：内容层左缩进 16 + 键值列 134 + 右内边距 16
+    const whatWrapW = pw - 16 - 134 - 16;
 
-    // 高度按内容算，而不是写死 —— 增删条目时不必回来同步数字
-    let inner = 0;
-    for (const s of HELP_SECTIONS) inner += 22 + s.rows.length * lineH + 6;
-    const ph = headH + inner + 16;
+    // 面板高度钳进一屏：上不压顶栏、下不压工具栏。内容超高时不把面板撑出
+    // 屏外，而是收进内容层做内部滚动（见 helpContent / setHelpScroll）。
+    const panelTop = HUD_BAR_HEIGHT + 8;
+    const panelBottomLimit = HOTBAR_Y - 8;
+    const maxPanelH = panelBottomLimit - panelTop;
+    const contentViewH = Math.max(140, maxPanelH - headH - bottomPad);
 
     const px = VIEW_WIDTH / 2 - pw / 2;
-    const py = Math.max(HUD_BAR_HEIGHT + 8, (viewportHeight() - ph) / 2);
 
     const panel = this.anchor(this.add.container(0, 0).setVisible(false), 'center');
     panel.setDepth(PANEL_DEPTH);
 
-    addPanelFrame(this, panel, px, py, pw, ph, { headerH: headH });
+    // 内容层先挂上来，排布时按换行后的实际高度累加；内容总高要等排完才知道。
+    const content = this.add.container(0, 0);
+    panel.add(content);
+
+    // 排布说明条目。右列长句按 whatWrapW 自动折行，行高随换行行数撑开，
+    // 避免长句溢出面板右缘被遮罩裁掉；左列按键名短，始终顶对齐该行。
+    let y = 0;
+    for (const sec of HELP_SECTIONS) {
+      // 「秋分丰收宴」这一节的标题带实时进度 —— 面板成了进度信息的
+      // 菜单式入口（界面精简诉求：不再常驻在画面上）
+      const isFestival = sec.title.includes('秋分丰收宴');
+      const titleText = addText(this, 0, y, isFestival ? this.festivalProgressLabel() : sec.title, {
+        fontFamily: FONT_FAMILY,
+        fontSize: '13px',
+        color: UI.font.greenInk,
+      });
+      content.add(titleText);
+      if (isFestival) this.festivalTitleText = titleText;
+      y += 20;
+
+      for (const row of sec.rows) {
+        const keysTxt = addText(this, 6, y, row.keys, {
+          fontFamily: FONT_FAMILY,
+          fontSize: '12px',
+          color: UI.font.goldInk,
+        });
+        const whatTxt = addText(this, 134, y, row.what, {
+          fontFamily: FONT_FAMILY,
+          fontSize: '12px',
+          color: UI.font.dim,
+          wordWrap: { width: whatWrapW, useAdvancedWrap: true },
+        });
+        content.add(keysTxt);
+        content.add(whatTxt);
+        const lineCount = Math.max(1, Math.ceil(whatTxt.height / lineH));
+        y += Math.max(lineH, lineCount * lineH);
+      }
+      y += 6;
+    }
+    const contentH = y;
+
+    const panelH = Math.min(headH + contentH + bottomPad, maxPanelH);
+    const py = Math.max(panelTop, (viewportHeight() - panelH) / 2);
+    const scrollable = contentH > contentViewH;
+    const contentX = px + 16;
+    const contentY = py + headH;
+    content.setPosition(contentX, contentY);
+
+    // 层级：底板要画在内容层之下。先把内容层摘离，画完底板再追加回来，
+    // 否则不透明底板会把整层文字盖住（Phaser 按加入顺序叠放）。
+    panel.remove(content, false);
+    addPanelFrame(this, panel, px, py, pw, panelH, { headerH: headH });
+    panel.add(content);
 
     panel.add(
       addText(this, px + 16, py + 8, '操作说明', {
@@ -1716,41 +2497,153 @@ export class UIScene extends Phaser.Scene {
     this.closeButtonOwner = 'help';
     this.addCloseX(panel, px + pw - 16, py + 16, () => this.toggleHelpPanel(false));
 
-    let y = py + headH;
-    for (const sec of HELP_SECTIONS) {
-      // 「秋分丰收宴」这一节的标题带实时进度 —— 面板成了进度信息的
-      // 菜单式入口（界面精简诉求：不再常驻在画面上）
-      const isFestival = sec.title.includes('秋分丰收宴');
-      const titleText = addText(this, px + 16, y, isFestival ? this.festivalProgressLabel() : sec.title, {
-        fontFamily: FONT_FAMILY,
-        fontSize: '13px',
-        color: UI.font.greenInk,
-      });
-      panel.add(titleText);
-      if (isFestival) this.festivalTitleText = titleText;
-      y += 20;
-
-      for (const row of sec.rows) {
-        panel.add(
-          addText(this, px + 22, y, row.keys, {
-            fontFamily: FONT_FAMILY,
-            fontSize: '12px',
-            color: UI.font.goldInk,
-          }),
-        );
-        panel.add(
-          addText(this, px + 150, y, row.what, {
-            fontFamily: FONT_FAMILY,
-            fontSize: '12px',
-            color: UI.font.dim,
-          }),
-        );
-        y += lineH;
-      }
-      y += 6;
-    }
+    // 裁剪：不用几何遮罩（Phaser 对挂在平移容器内的遮罩矩形裁剪坐标不稳，
+    // 实测会把整层裁空），改为滚动时按可视区动态显隐条目，见 setHelpScroll。
+    const maskH = Math.min(contentViewH, contentH);
 
     this.helpPanel = panel;
+    this.helpContent = content;
+    this.helpContentH = contentH;
+    this.helpContentViewH = contentViewH;
+    this.helpContentStartY = contentY;
+    this.helpScroll = 0;
+
+    // 滚条：仅内容超高时出现
+    if (scrollable) {
+      const barW = 6;
+      const barH = Math.max(26, Math.round(contentViewH * (contentViewH / contentH)));
+      const bar = this.add
+        .rectangle(px + pw - 12, py + headH, barW, barH, UI.colors.stroke, 0.6)
+        .setOrigin(0, 0);
+      panel.add(bar);
+      this.helpScrollBar = bar;
+    } else {
+      this.helpScrollBar = undefined;
+    }
+
+    // 透明拖拽热区，覆盖内容可视区；按住上下拖动即可翻页
+    const hit = this.add
+      .rectangle(contentX, contentY, pw - 16, maskH, 0xffffff, 0.001)
+      .setOrigin(0, 0);
+    panel.add(hit);
+    hit.setInteractive({ useHandCursor: true, draggable: true });
+    this.input.setDraggable(hit);
+    hit.on('dragstart', () => {
+      this.helpScrollDragStart = { y: this.input.activePointer.y, scroll: this.helpScroll };
+    });
+    hit.on('drag', (_pointer: Phaser.Input.Pointer, _dx: number, dragY: number) => {
+      if (!this.helpScrollDragStart) return;
+      this.setHelpScroll(this.helpScrollDragStart.scroll + dragY);
+    });
+  }
+
+  /**
+   * 滚动说明内容层。v 为目标偏移（≤0，0 在顶部），自动夹在
+   * [可视高 − 内容高, 0]；滚条位置随偏移同步。
+   */
+  private setHelpScroll(v: number): void {
+    if (!this.helpContent) return;
+    const maxScroll = this.helpContentViewH - this.helpContentH;
+    this.helpScroll = Math.min(0, Math.max(maxScroll, v));
+    this.helpContent.y = this.helpContentStartY + this.helpScroll;
+    this.applyHelpVisibility();
+    if (this.helpScrollBar) {
+      const span = this.helpContentH - this.helpContentViewH;
+      const ratio = span <= 0 ? 0 : -this.helpScroll / span;
+      const travel = this.helpContentViewH - this.helpScrollBar.height;
+      this.helpScrollBar.y = this.helpContentStartY + ratio * travel;
+    }
+  }
+
+  /**
+   * 按当前滚动偏移，只留在可视区内的条目可见，区外的隐藏。
+   * 替代几何遮罩：Phaser 对挂在平移面板容器内的遮罩矩形，裁剪坐标不稳，
+   * 实测会把整层裁空；逐对象按位置显隐不依赖遮罩，行为可预测。
+   */
+  private applyHelpVisibility(): void {
+    if (!this.helpContent) return;
+    const viewH = this.helpContentViewH;
+    for (const obj of this.helpContent.list) {
+      const t = obj as Phaser.GameObjects.Text;
+      const top = t.y + this.helpScroll;
+      const h = t.height || 19;
+      t.setVisible(top + h > 0 && top < viewH);
+    }
+  }
+
+  /** 说明面板滚轮翻页：面板打开时拦截滚轮，平移内容层而不是缩放世界 */
+  private bindHelpWheel(): void {
+    const canvas = this.game.canvas;
+    const onWheel = (e: WheelEvent): void => {
+      if (!this.helpPanel?.visible) return;
+      e.preventDefault();
+      // 上滚（deltaY<0）回顶部方向，下滚看下方；步长略大于一行
+      const step = e.deltaY < 0 ? 38 : -38;
+      this.setHelpScroll(this.helpScroll + step);
+    };
+    canvas.addEventListener('wheel', onWheel, { passive: false });
+    this.events.once(Phaser.Scenes.Events.SHUTDOWN, () => {
+      canvas.removeEventListener('wheel', onWheel);
+    });
+  }
+
+  /**
+   * 滚动制造内容层。v 为目标偏移（≤0，0 在顶部），自动夹在
+   * [可视高 − 内容高, 0]；滚条位置随偏移同步。机制同说明面板 setHelpScroll。
+   */
+  private setCraftScroll(v: number): void {
+    if (!this.craftContent) return;
+    const maxScroll = this.craftContentViewH - this.craftContentH;
+    this.craftScroll = Math.min(0, Math.max(maxScroll, v));
+    this.craftContent.y = this.craftContentStartY + this.craftScroll;
+    this.applyCraftVisibility();
+    if (this.craftScrollBar) {
+      const span = this.craftContentH - this.craftContentViewH;
+      const ratio = span <= 0 ? 0 : -this.craftScroll / span;
+      const travel = this.craftContentViewH - this.craftScrollBar.height;
+      this.craftScrollBar.y = this.craftContentStartY + ratio * travel;
+    }
+  }
+
+  /**
+   * 按当前滚动偏移，只留在可视区内的条目可见，区外的隐藏。
+   * 同说明面板：不用几何遮罩（平移容器内裁剪坐标不稳），逐对象按位置显隐。
+   * 配方按钮是可交互矩形，隐藏时一并禁用热区，避免看不到的按钮仍被点中。
+   */
+  private applyCraftVisibility(): void {
+    if (!this.craftContent) return;
+    const viewH = this.craftContentViewH;
+    for (const obj of this.craftContent.list) {
+      const t = obj as Phaser.GameObjects.Text;
+      const top = t.y + this.craftScroll;
+      const h = t.height || 19;
+      const vis = top + h > 0 && top < viewH;
+      t.setVisible(vis);
+      if (obj.type === 'Rectangle') {
+        const r = obj as Phaser.GameObjects.Rectangle;
+        if (vis) {
+          if (!r.input) r.setInteractive({ useHandCursor: true });
+        } else {
+          r.disableInteractive();
+        }
+      }
+    }
+  }
+
+  /** 制造面板滚轮翻页：面板打开时拦截滚轮，平移内容层而不是缩放世界 */
+  private bindCraftWheel(): void {
+    const canvas = this.game.canvas;
+    const onWheel = (e: WheelEvent): void => {
+      if (!this.craftPanel?.visible) return;
+      e.preventDefault();
+      // 上滚（deltaY<0）回顶部方向，下滚看下方；步长略大于一行
+      const step = e.deltaY < 0 ? 40 : -40;
+      this.setCraftScroll(this.craftScroll + step);
+    };
+    canvas.addEventListener('wheel', onWheel, { passive: false });
+    this.events.once(Phaser.Scenes.Events.SHUTDOWN, () => {
+      canvas.removeEventListener('wheel', onWheel);
+    });
   }
 
   /**
@@ -1845,6 +2738,8 @@ export class UIScene extends Phaser.Scene {
       },
       { label: '导出存档', onClick: () => this.exportSave() },
       { label: '导入存档', onClick: () => this.importSave() },
+      // keepOpen：二步确认期间菜单不能关，否则第一次点完菜单收起、第二次点不到同一行
+      { label: '回到标题', keepOpen: true, onClick: () => this.requestReturnToTitle() },
     ];
 
     rows.forEach((row, i) => {
@@ -1852,6 +2747,8 @@ export class UIScene extends Phaser.Scene {
       const cx = MENU_ROW_CENTER_X;
       const w = MENU_PANEL_W - 32;
 
+      // 行高 34（行距 35，仅留 1px 缝）：原来 30 高在行与行之间留出 5px 空隙，
+      // 点在缝里会落到全屏遮罩上把菜单关掉，表现为「按钮点不灵敏、点穿了」。
       const rect = this.add.rectangle(cx, cy, w, 34, UI.colors.panelSoft, 0.96);
       rect.setStrokeStyle(1, UI.colors.paperLine, 0.9);
       rect.setInteractive({ useHandCursor: true });
@@ -2008,35 +2905,21 @@ export class UIScene extends Phaser.Scene {
     this.slotRowsHolder = this.add.container(px + 12, py + 46);
     this.slotPanel.add(this.slotRowsHolder);
 
-    // 创建新时空按钮（左上角坐标：默认 origin(0.5,0.5) 会让它向左戳出面板边界）
-    const createBtn = this.add.rectangle(px + 12, py + h - 46, w - 24, 32, SLOT_BG, 0.95).setOrigin(0, 0);
+    // 底部通栏「创建新时空」按钮：点开 DOM 模态弹窗（名字输入 + 二周目继承可选项）
+    const btnW = w - 24;
+    const btnY = py + h - 46;
+    const createBtn = this.add.rectangle(px + 12, btnY, btnW, 32, SLOT_BG, 0.95).setOrigin(0, 0);
     createBtn.setStrokeStyle(1, SLOT_STROKE, 0.9);
     createBtn.setInteractive({ useHandCursor: true });
-    createBtn.on('pointerdown', () => this.beginSlotNaming());
+    createBtn.on('pointerdown', () => this.openCreateDialog());
     this.slotPanel.add(createBtn);
     this.slotPanel.add(
-      addText(this, px + w / 2, py + h - 30, '＋ 创建新时空', {
+      addText(this, px + 12 + btnW / 2, btnY + 16, '＋ 创建新时空', {
         fontFamily: FONT_FAMILY,
         fontSize: '12px',
         color: UI.font.onDark,
       }).setOrigin(0.5, 0.5),
     );
-
-    // 命名输入行（点了「创建新时空」后才显示）
-    this.slotInputText = addText(this, px + 16, py + h - 82, '', {
-      fontFamily: FONT_FAMILY,
-      fontSize: '12px',
-      color: UI.font.goldInk,
-    }).setVisible(false);
-    this.slotHintText = addText(this, px + 16, py + h - 64, '', {
-      fontFamily: FONT_FAMILY,
-      fontSize: '10px',
-      color: UI.font.dim,
-    }).setVisible(false);
-    this.slotPanel.add(this.slotInputText);
-    this.slotPanel.add(this.slotHintText);
-
-    this.bindSlotKeyboard();
   }
 
   /** 重建时空列表（打开面板、增删槽后调用） */
@@ -2071,6 +2954,19 @@ export class UIScene extends Phaser.Scene {
           color: UI.font.dim,
         }),
       );
+
+      // 改名小按钮（✎）：独立热区，阻止冒泡，避免同时触发整行进入
+      const rename = addText(this, 232, y, '✎', {
+        fontFamily: FONT_FAMILY,
+        fontSize: '12px',
+        color: UI.font.goldInk,
+      }).setOrigin(0.5, 0.5);
+      rename.setInteractive({ useHandCursor: true });
+      rename.on('pointerdown', (p: Phaser.Input.Pointer) => {
+        p.event.stopPropagation();
+        this.openRenameDialog(slot);
+      });
+      this.slotRowsHolder!.add(rename);
 
       // 删除小按钮（✕）
       const del = addText(this, 256, y, '✕', {
@@ -2131,6 +3027,79 @@ export class UIScene extends Phaser.Scene {
     input.click();
   }
 
+  /**
+   * 菜单「回到标题」入口：先做二步确认，确认后再走 {@link returnToTitle}。
+   * 比照删时空口径——第一次点只亮警告并记下 3 秒窗口；窗口内再点同一行才真回程，
+   * 超时未再点则窗口作废，留在农场。
+   */
+  private requestReturnToTitle(): void {
+    if (this.returning) return;
+    const now = this.time.now;
+    const pending = this.titleReturnConfirm;
+    if (!pending || now - pending.at > 3000) {
+      this.titleReturnConfirm = { at: now };
+      this.showMessage('再点一次「回到标题」确认返回标题页', 'warn', 3000);
+      return;
+    }
+    this.titleReturnConfirm = null;
+    this.returnToTitle();
+  }
+
+  /**
+   * 退回标题 / 存档选择页（2026-12-01）。
+   *
+   * 此前进农场后是单向链路：标题页 → 农场，没有回程入口，想换时空只能刷新页面。
+   * 这里把整条链路反向收一遍：
+   *   1. 先落盘当前槽，本次进度不丢；
+   *   2. 停掉并行的浮层场景（商店 / 对话 / 丰收宴）；
+   *   3. 广播 title:returned，DOM 外壳隐藏并清掉模态遮罩；
+   *   4. Farm 与本 UI 两个并行相机一起淡出穿黑，完成后停音效 / 农场 / 本 UI，再 start 标题页。
+   * 下次在标题页选槽进农场时，FarmScene/UIScene/SfxScene 会重新 create，
+   * enterSlot 用持久存档覆盖内存 world，不会串档。
+   */
+  private returnToTitle(): void {
+    if (this.returning) return;
+    this.returning = true;
+
+    // 先落盘：此时 world 内存仍是当前槽，停场景前把进度写回持久存档
+    saveNow();
+
+    // 并行浮层场景先收掉，避免农场停了它们还挂在标题页底下
+    for (const name of ['ShopScene', 'DialogueScene', 'FestivalScene']) {
+      if (this.scene.isActive(name)) this.scene.stop(name);
+    }
+
+    // 反向隐藏 HUD 外壳（清模态遮罩），见 gameShell.ts 的 title:returned 订阅
+    bus.emit('title:returned', {});
+
+    // 穿黑转场：并行场景各有独立相机，只淡出 Farm 相机时叠加的菜单 / HUD（UI 相机）
+    // 还会亮着，故两个相机一起淡出。等两路淡出都完成再切场景；带超时兜底，
+    // 万一 fade 完成事件不触发也强制切走，避免卡在黑场（参照区域切换的 deadline 口径）。
+    const farm = this.scene.get('FarmScene');
+    const farmCam = farm ? farm.cameras.main : null;
+    const uiCam = this.cameras.main;
+    const faded: Promise<void>[] = [];
+    if (farmCam) {
+      faded.push(new Promise<void>((resolve) => farmCam.once('camerafadeoutcomplete', () => resolve())));
+    }
+    if (uiCam) {
+      faded.push(new Promise<void>((resolve) => uiCam.once('camerafadeoutcomplete', () => resolve())));
+    }
+    farmCam?.fadeOut(MOTION.splashOutMs, 0x000000, 1);
+    uiCam?.fadeOut(MOTION.splashOutMs, 0x000000, 1);
+
+    const finish = Promise.race([
+      Promise.all(faded),
+      new Promise<void>((resolve) => this.time.delayedCall(MOTION.splashOutMs + 600, () => resolve())),
+    ]);
+    finish.then(() => {
+      this.scene.stop('SfxScene');
+      this.scene.stop('FarmScene');
+      this.scene.stop('UIScene');
+      this.scene.start('TitleScene');
+    });
+  }
+
   /** 懒创建一次隐藏的 <input type="file">，Phaser 没有原生文件选择 API */
   private ensureSaveFileInput(): HTMLInputElement {
     if (this.saveFileInput) return this.saveFileInput;
@@ -2179,48 +3148,34 @@ export class UIScene extends Phaser.Scene {
     }
   }
 
-  /** 进入命名模式：开始累积键盘输入 */
-  private beginSlotNaming(): void {
-    this.slotNaming = true;
-    this.slotNameDraft = '';
-    this.slotInputText?.setVisible(true).setText('名字：');
-    this.slotHintText?.setVisible(true).setText('输入名字 · 回车确认 · Esc 取消');
+  /** 打开「创建新时空」DOM 弹窗：名字输入 + 二周目继承可选项 */
+  private openCreateDialog(): void {
+    const canPlus = save.listSlots().length > 0;
+    domSlotDialog.openCreate({
+      canPlus,
+      plusDisabledHint: '还没有存档作为母局，二周目暂不可用。',
+      onConfirm: (name, plus) => {
+        const r = plus ? createNewGamePlusSlot(name) : createNewSlot(name);
+        if (!r.ok) return { ok: false, reason: r.reason };
+        this.showMessage(plus ? `已开启二周目「${name}」` : `已创建「${name}」`, 'success');
+        this.closeSlotPanel();
+        return { ok: true };
+      },
+    });
   }
 
-  /** 命名键盘：回车创建、Esc 取消、Backspace 删字、可打印字符累积 */
-  private bindSlotKeyboard(): void {
-    if (!this.input.keyboard) return;
-    this.slotKeyHandler = (e: KeyboardEvent) => {
-      if (!this.slotNaming) return;
-      if (e.key === 'Enter') {
-        const name = this.slotNameDraft.trim();
-        if (!name) {
-          this.showMessage('给这个时空起个名字吧', 'warn');
-          return;
-        }
-        const r = createNewSlot(name);
-        if (!r.ok) {
-          this.showMessage(r.reason, 'warn');
-          return;
-        }
-        this.showMessage(`已创建「${name}」`, 'success');
-        this.closeSlotPanel();
-        return;
-      }
-      if (e.key === 'Escape') {
-        this.slotNaming = false;
-        this.slotInputText?.setVisible(false);
-        this.slotHintText?.setVisible(false);
-        return;
-      }
-      if (e.key === 'Backspace') {
-        this.slotNameDraft = this.slotNameDraft.slice(0, -1);
-      } else if (e.key.length === 1 && this.slotNameDraft.length < 12) {
-        this.slotNameDraft += e.key;
-      }
-      this.slotInputText?.setText(`名字：${this.slotNameDraft}`);
-    };
-    this.input.keyboard.on('keydown', this.slotKeyHandler);
+  /** 打开「重命名时空」DOM 弹窗，改名不影响进度 */
+  private openRenameDialog(slot: SlotInfo): void {
+    domSlotDialog.openRename({
+      currentName: slot.name,
+      onConfirm: (name) => {
+        const ok = renameSlotById(slot.id, name);
+        if (!ok) return { ok: false, reason: '名字为空或超过 12 个字' };
+        this.showMessage(`已改名为「${name}」`, 'success');
+        this.refreshSlotRows();
+        return { ok: true };
+      },
+    });
   }
 
   openSlotPanel(mustChoose: boolean): void {
@@ -2230,16 +3185,16 @@ export class UIScene extends Phaser.Scene {
     maskIn(this, this.slotMask, 0.68);
     panelIn(this, this.slotPanel);
     this.slotPanel.setDepth(PANEL_DEPTH + 10);
+    this.enterRoute('slot');
     bus.emit('slot:opened', {});
   }
 
   private closeSlotPanel(): void {
-    this.slotNaming = false;
     this.slotDeleteConfirm = null;
-    this.slotInputText?.setVisible(false);
-    this.slotHintText?.setVisible(false);
+    domSlotDialog.close();
     this.slotPanel.setVisible(false);
     this.slotMask.setVisible(false);
+    this.leaveRoute();
     bus.emit('slot:closed', {});
   }
 
@@ -2260,9 +3215,11 @@ export class UIScene extends Phaser.Scene {
   debugSlotRowPoint(i: number): { x: number; y: number } | null {
     const holder = this.slotRowsHolder;
     if (!holder || !this.slotPanel.visible) return null;
-    // holder.list 每行放 4 个对象（底板 + 两行字 + 删除叉），按 4 索引出底板
-    const row = holder.list[i * 4] as Phaser.GameObjects.Rectangle | undefined;
-    if (!row || row.type !== 'Rectangle') return null;
+    // 每行对象个数随行内按钮（改名 ✎ / 删除 ✕）增减，不能按固定步长索引；
+    // 底板是每行第一个 Rectangle，按类型收集后取第 i 个最稳。
+    const rects = holder.list.filter((o) => o.type === 'Rectangle');
+    const row = rects[i] as Phaser.GameObjects.Rectangle | undefined;
+    if (!row) return null;
     const p = row.getWorldPoint(new Phaser.Math.Vector2(0, 0));
     return { x: Math.round(p.x), y: Math.round(p.y) };
   }
@@ -2276,12 +3233,39 @@ export class UIScene extends Phaser.Scene {
     if (this.slotPanel.visible) this.closeSlotPanel();
   }
 
+  /**
+   * 进入某路由：压导航栈并广播 route:changed。
+   * 面板真正的开合仍由各 toggle 方法执行，路由层只登记层级与回溯。
+   */
+  private enterRoute(id: string): void {
+    const from = this.router.current();
+    this.router.navigate(id);
+    bus.emit('route:changed', { from, to: id, domain: routeDef(id).domain });
+  }
+
+  /** 离开当前路由：弹栈并广播退回到的新路由。 */
+  private leaveRoute(): void {
+    const from = this.router.current();
+    const to = this.router.back();
+    bus.emit('route:changed', { from, to, domain: routeDef(to).domain });
+  }
+
+  /** 当前所在路由 id（供探针 / 闸门 / 后续返回层级读取）。 */
+  currentRoute(): string {
+    return this.router.current();
+  }
+
   /** 开合菜单。传值则为显式设置，不传则取反 */
   toggleMenuPanel(open?: boolean): void {
     const next = open ?? !this.menuPanel.visible;
     if (next === this.menuPanel.visible) return;
 
-    if (!next) this.closeSpeedDropdown(); // 菜单一收，下拉必须跟着走
+    if (!next) {
+      this.closeSpeedDropdown(); // 菜单一收，下拉必须跟着走
+      // 菜单收起时作废回程二次确认：否则第一次点过「回到标题」后关掉菜单，
+      // 确认态还留在实例上，重开菜单再点会跳过警告直接回程。
+      this.titleReturnConfirm = null;
+    }
     if (next) {
       maskIn(this, this.menuMask, 0.62);
       panelIn(this, this.menuPanel);
@@ -2292,6 +3276,7 @@ export class UIScene extends Phaser.Scene {
       this.menuPanel.setVisible(false);
       this.menuMask.setVisible(false);
     }
+    if (next) this.enterRoute('menu'); else this.leaveRoute();
     bus.emit(next ? 'menu:opened' : 'menu:closed', {});
   }
 
@@ -2303,6 +3288,26 @@ export class UIScene extends Phaser.Scene {
   /** 测试专用：说明面板此刻是否开着 */
   debugHelpOpen(): boolean {
     return this.helpPanel?.visible ?? false;
+  }
+
+  /** 测试专用：说明面板滚动状态（偏移 ≤0；内容高 / 可视高 / 子对象数） */
+  debugHelpScroll(): { scroll: number; contentH: number; viewH: number; children: number } {
+    return {
+      scroll: this.helpScroll,
+      contentH: this.helpContentH,
+      viewH: this.helpContentViewH,
+      children: this.helpContent?.list.length ?? 0,
+    };
+  }
+
+  /** 测试专用：制造面板滚动状态（偏移 ≤0；内容高 / 可视高 / 子对象数） */
+  debugCraftScroll(): { scroll: number; contentH: number; viewH: number; children: number } {
+    return {
+      scroll: this.craftScroll,
+      contentH: this.craftContentH,
+      viewH: this.craftContentViewH,
+      children: this.craftContent?.list.length ?? 0,
+    };
   }
 
   /**
@@ -2351,6 +3356,7 @@ export class UIScene extends Phaser.Scene {
     if (next === this.helpPanel.visible) return;
 
     if (next) {
+      this.setHelpScroll(0);
       maskIn(this, this.helpMask, 0.62);
       panelIn(this, this.helpPanel);
       // 遮罩跟着面板走：后开的那个要压在上面，否则关掉再开时会被别的面板盖住
@@ -2360,6 +3366,7 @@ export class UIScene extends Phaser.Scene {
       this.helpMask.setVisible(false);
     }
 
+    if (next) this.enterRoute('help'); else this.leaveRoute();
     bus.emit(next ? 'help:opened' : 'help:closed', {});
   }
 
@@ -2377,13 +3384,18 @@ export class UIScene extends Phaser.Scene {
       recipe.cost.forEach((c, ci) => {
         const have = inventory.countOf(c.itemId);
         const name = ITEM_BY_ID.get(c.itemId)?.name ?? '材料';
-        const costText = row.cost[ci];
-        if (!costText) return;
-        costText.setText(`${name} ${have}/${c.qty}`);
-        costText.setColor(costColor);
+        const cell = row.cost[ci];
+        if (!cell) return;
+        cell.name.setText(name);
+        cell.qty.setText(`${have}/${c.qty}`);
+        cell.name.setColor(costColor);
+        cell.qty.setColor(costColor);
       });
       // 成本项少于列数时，多余的材料格清空，避免上一条配方的文字残留
-      for (let ci = recipe.cost.length; ci < row.cost.length; ci += 1) row.cost[ci].setText('');
+      for (let ci = recipe.cost.length; ci < row.cost.length; ci += 1) {
+        row.cost[ci].name.setText('');
+        row.cost[ci].qty.setText('');
+      }
 
       const usable = check.ok && !done;
       row.button.setFillStyle(usable ? UI.colors.good : SLOT_BG_EMPTY, usable ? 1 : 0.6);
@@ -2415,8 +3427,8 @@ export class UIScene extends Phaser.Scene {
     // 顶栏不再放「音量」按钮（顶栏精简：只留季节与钱）。
     // 入口移到菜单里的「音量」一行。
 
-    const panel = this.anchor(this.add.container(0, 0).setVisible(false), 'right');
-    const px = 470;
+    const panel = this.anchor(this.add.container(0, 0).setVisible(false), 'center');
+    const px = (VIEW_WIDTH - 300) / 2;
     const py = 44;
     const pw = 300;
     const rowH = 30;
@@ -2494,6 +3506,7 @@ export class UIScene extends Phaser.Scene {
     } else {
       this.volumePanel.setVisible(false);
     }
+    if (next) this.enterRoute('volume'); else this.leaveRoute();
     bus.emit(next ? 'volume:opened' : 'volume:closed', {});
   }
 
@@ -2537,7 +3550,6 @@ export class UIScene extends Phaser.Scene {
       n3: 0x5f4c34,
       field: 0x8f7b3f,
       cave: 0x5a6058,
-      market: 0x9a7b3f,
     };
     MINIMAP_OUTDOOR.forEach((id, i) => {
       g.fillStyle(bandColor[id] ?? 0x5b7a4a, 0.95);
@@ -2665,7 +3677,7 @@ export class UIScene extends Phaser.Scene {
       const rect = this.toolRects[i];
       const selected = tool.id === this.selectedTool;
       // 选中态不能只靠 1px 描边：像素风小格子里「亮底 + 粗金边」才一眼可读
-      rect.setFillStyle(selected ? UI.colors.slotSelected : SLOT_BG, selected ? 1 : 0.92);
+      rect.setFillStyle(selected ? UI.colors.slotSelected : SLOT_BG_IDLE, selected ? 1 : 0.92);
       rect.setStrokeStyle(
         selected ? 3 : 1,
         selected ? SLOT_STROKE_SELECTED : SLOT_STROKE,
@@ -2871,6 +3883,7 @@ export class UIScene extends Phaser.Scene {
         swatch.setVisible(false);
         icon.setVisible(false);
         label.setText('');
+        label.setColor(UI.font.onDark);
         count.setText('');
         continue;
       }
@@ -2881,7 +3894,7 @@ export class UIScene extends Phaser.Scene {
         (selectedSeed !== null && slot.itemId === selectedSeed) ||
         (selectedFert !== null && slot.itemId === selectedFert);
 
-      rect.setFillStyle(isSelected ? UI.colors.slotSelected : SLOT_BG, 0.95);
+      rect.setFillStyle(isSelected ? UI.colors.slotSelected : SLOT_BG_IDLE, 0.95);
       rect.setStrokeStyle(
         isSelected ? 2 : 1,
         isSelected ? SLOT_STROKE_SELECTED : SLOT_STROKE,
@@ -2903,6 +3916,8 @@ export class UIScene extends Phaser.Scene {
       }
 
       label.setText(item?.name ?? slot.itemId);
+      // 优质 / 极品收成名称着银 / 金色，普通档沿用热栏默认亮色
+      label.setColor(qualityTextColor(slot.itemId) ?? UI.font.onDark);
       count.setText(String(slot.count));
     }
 

@@ -34,11 +34,16 @@ export const NPC_SCHEDULE: Readonly<Record<string, readonly ScheduleSlot[]>> = {
   // 陈伯：上午在家收拾旧农具，中午在村口晒太阳，傍晚回屋
   N01: [
     { locationId: 'village', period: 'noon' },
+    { locationId: 'n1', period: 'morning' },
+    { locationId: 'n1', period: 'evening' },
     { locationId: 'n1' },
   ],
-  // 阿云：晴天在村口摆摊，雨天收摊回家
+  // 阿云：晴天中午在村口摆摊，上午备货、傍晚收摊；雨天一律在家
   N02: [
     { locationId: 'n2', weather: 'rain' },
+    { locationId: 'village', period: 'noon' },
+    { locationId: 'n2', period: 'morning' },
+    { locationId: 'n2', period: 'evening' },
     { locationId: 'village' },
   ],
   // 小满：傍晚跑到你家院子门口玩，其余时间在家

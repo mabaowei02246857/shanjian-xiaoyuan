@@ -7,7 +7,7 @@ import type { ToolId } from './tools';
  *
  * ## 为什么要有这张表
  *
- * 世界从 30 格加宽到 50 格、画了果园/鸡舍/林间/集市/晒场/渡口之后，
+ * 世界从 30 格加宽到 50 格、画了果园/鸡舍/林间/晒场/渡口/矿洞之后，
  * 如果它们只是一片画着树的草地，那这次加宽就只是「走得更久」而不是「有更多事可做」。
  * 这张表把每一处设施**能做什么、一天能做几次、给什么、要拿什么工具**写成数据，
  * 结算逻辑在 `systems/facilitySystem.ts`（纯逻辑、可单测）。
@@ -43,10 +43,10 @@ import type { ToolId } from './tools';
  * 本模块不依赖 Phaser，可被系统层、界面层与测试共用。
  */
 
-export type FacilityKind = 'orchard' | 'coop' | 'workshop' | 'woods' | 'grove' | 'dock' | 'mine' | 'stage';
+export type FacilityKind = 'orchard' | 'coop' | 'workshop' | 'woods' | 'grove' | 'dock' | 'mine';
 
 /** 交互的种类，决定结算走哪条分支 */
-export type FacilityAction = 'gather' | 'craft' | 'brew' | 'entertain';
+export type FacilityAction = 'gather' | 'craft' | 'brew';
 
 /** 产出物的样子（对应 art.ts 里 makePickupTextures 生成的那套图标） */
 export type PickupIcon = 'berry' | 'mushroom' | 'egg' | 'preserve' | 'fish' | 'ore';
@@ -87,7 +87,7 @@ export interface Facility {
   requires?: { itemId: string; name: string };
   /**
    * 交互需要手持的工具。缺了同样只提示不结算。
-   * 不写 = 空手就能做（集市出货、晒场腌制都是「把东西交给地方」，不需要农具）。
+   * 不写 = 空手就能做（晒场腌制都是「把东西交给地方」，不需要农具）。
    */
   tool?: ToolId;
   /**
@@ -200,12 +200,6 @@ export interface Facility {
    * 但额度判定会被本字段豁免，不再按 dailyUses 拦次数。
    */
   unlimited?: boolean;
-  /**
-   * 娱乐消费（2026-11-21 戏台）：交互一次花多少文。
-   * 只有 action='entertain' 的设施用它；钱不够只提示不结算。
-   * 这是「花钱」的又一个出口：看戏不产出物品，换的是邻里关系。
-   */
-  costCoins?: number;
 }
 
 export const FACILITIES: readonly Facility[] = [
@@ -238,20 +232,31 @@ export const FACILITIES: readonly Facility[] = [
     id: 'coop',
     kind: 'coop',
     name: '鸡舍',
-    x: 34,
-    y: 17,
+    // 2026-11-24 院子西侧畜棚区：鸡群与蛋窝回到自家院子（农田让出西侧 4 格）；2026-11-29 窝位动态化到封顶 10。
+    // 牌子站在鸡棚东侧走道，蛋窝在棚前一排；村东旧圈已经清空，只剩草地与搬迁指示牌。
+    x: 6,
+    y: 6,
     radius: 3,
-    dailyUses: 5,
+    // 窝位数（= visual.spots 长度，封顶 10 只鸡各占一窝）。真正「今天有没有蛋」由畜牧系统按投喂与心情决定。
+    dailyUses: 10,
     action: 'gather',
     verb: '收蛋',
     yields: [{ itemId: WILD_IDS.egg, qty: 1 }],
     tool: 'basket',
-    // 蛋次日就有：鸡天天下蛋是常识
+    // 蛋次日就有：鸡天天下蛋是常识。这里的 1 天只用于点位再生显示；
+    // 真正「今天有没有蛋」由畜牧系统按每只鸡的投喂与心情决定（见 session.coopNestYield）。
     regrowDays: 1,
-    // 五个鸡窝各下一个蛋（2026-10-09 从 3 个加到 5 个，用户反馈蛋太少）。
-    // 2026-11-21：围栏四面封合后，窝位全部移进栏内空地（32..37 列 / 15..18 行），
-    // 不再压在栏线上或露在栏外 —— 蛋要下在圈里，玩家从小门进来捡
-    visual: { icon: 'egg', spots: [at(32, 17), at(33, 18), at(34, 16), at(36, 17), at(37, 18)] },
+    // 窝位按稳定序号与 chicken-1..10 一一对应（见 session.COOP_NEST_CHICKEN_IDS）。
+    // 鸡棚屋身占 x1..4：东侧走道 x5..8，十窝按「四 + 四 + 二」摆在棚前，互不叠压；
+    // x8 列是围栏，压在该列的窝位在 worldMap 单列放行。
+    visual: {
+      icon: 'egg',
+      spots: [
+        at(5, 5), at(6, 5), at(7, 5), at(8, 5),
+        at(5, 6), at(6, 6), at(7, 6), at(8, 6),
+        at(5, 7), at(6, 7),
+      ],
+    },
   },
   {
     id: 'workshop',
@@ -347,8 +352,6 @@ export const FACILITIES: readonly Facility[] = [
       icon: 'mushroom',
       // 0..35 树、36..45 草（镰刀拾取）、46..50 枯桩（斧头砍）、51..53 菌丛。
       spots: [
-        // 2026-11-21：原 (16,49)/(19,47) 两棵正压在新增戏台台面上（树干穿台），
-        // 平移到林子东侧空位；下标不变，woodSpots/再生/测试口径都不受影响。
         at(50, 55), at(21, 52), at(53, 44), at(25, 50), at(23, 55),
         at(31, 43), at(36, 45), at(33, 48), at(39, 44), at(42, 49),
         at(37, 52), at(44, 46), at(47, 43), at(45, 53), at(41, 56),
@@ -428,27 +431,6 @@ export const FACILITIES: readonly Facility[] = [
         at(5, 173), at(9, 174), at(12, 175), at(7, 176),
       ],
     },
-  },
-  {
-    /**
-     * 戏台（2026-11-21 主人要求「娱乐场所」；2026-11-22 迁入独立集市屏东侧）：
-     * 纯消费出口：花 15 文看一场戏（每日 1 次），不产出物品，
-     * 换的是三位邻里各 +3 关系（session 监听 facility:used kind=stage 结算）。
-     * 空手即可：看戏要的是钱和闲心，不是农具。
-     */
-    id: 'stage',
-    kind: 'stage',
-    name: '戏台',
-    x: 31,
-    y: 185,
-    radius: 3,
-    dailyUses: 1,
-    action: 'entertain',
-    verb: '看戏',
-    costCoins: 15,
-    // 戏台没有「被拿走在长」的点位，但再生守卫要求每处非 brew/tide 设施显式写周期；
-    // 写 1 表示「次日又开戏」，与每日限次一起构成「每天一场」的节奏。
-    regrowDays: 1,
   },
 ];
 

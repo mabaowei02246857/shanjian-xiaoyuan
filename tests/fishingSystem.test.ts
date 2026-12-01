@@ -90,6 +90,19 @@ describe('钓鱼：收线张力小游戏（2026-11-20 放宽后数值护栏）',
     expect(tensionZoneWidth(0, assist)).toBeCloseTo(Math.min(1, assist.baseZone * 1.35), 5);
   });
 
+  it('技能被动系数放大绿区宽度，不改变时长与摆动周期', () => {
+    const base = tensionConfigFor('common');
+    const boosted = tensionConfigFor('common', false, 1.2);
+    expect(boosted.durationMs).toBe(base.durationMs);
+    expect(boosted.periodMs).toBe(base.periodMs);
+    expect(tensionZoneWidth(0, boosted)).toBeCloseTo(Math.min(1, base.baseZone * 1.2), 5);
+    // 默认系数 1.0 与无加成一致
+    expect(tensionZoneWidth(0, base)).toBeCloseTo(
+      tensionZoneWidth(0, tensionConfigFor('common', false, 1)),
+      5,
+    );
+  });
+
   it('绿区中心正弦摆动：起点居中，振幅 0.26，1/4 周期到峰值、3/4 周期到谷值', () => {
     const cfg = tensionConfigFor('common');
     expect(tensionZoneCenter(0, cfg)).toBeCloseTo(0.5, 5);

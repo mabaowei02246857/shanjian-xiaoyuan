@@ -46,10 +46,11 @@ describe('菜单布局', () => {
       L.slotsButtonY,
       L.exportButtonY,
       L.importButtonY,
+      L.titleButtonY,
     ];
     for (let i = 1; i < ys.length; i++) {
       expect(ys[i], `第 ${i} 行 y 未递增`).toBeGreaterThan(ys[i - 1]);
     }
-    expect(L.importButtonY).toBeLessThanOrEqual(MENU_PANEL_Y + MENU_PANEL_H);
+    expect(L.titleButtonY).toBeLessThanOrEqual(MENU_PANEL_Y + MENU_PANEL_H);
   });
 });

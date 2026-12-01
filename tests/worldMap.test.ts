@@ -4,9 +4,11 @@ import { PLAYER_SPAWN } from '../src/session';
 import { FARM_COLS, FARM_ROWS } from '../src/systems/farmSystem';
 import { GRID_ORIGIN_Y, REGION_ROWS, TILE, VIEW_HEIGHT, VIEW_WIDTH, WORLD_HEIGHT, WORLD_WIDTH } from '../src/config';
 import { FACILITIES } from '../src/data/facilities';
+import { SPECIES } from '../src/data/animals';
 import {
-  COOP_RECT,
-  COOP_GATE,
+  LIVESTOCK_RECT,
+  LIVESTOCK_BARN_RECTS,
+  LIVESTOCK_PEN_GATE,
   CAVE_RECT,
   DOCK_RECT,
   DOORS,
@@ -18,10 +20,9 @@ import {
   FIELD_GATE,
   FIELD_PIXEL_RECT,
   YARD_FIELD_GATE,
-  MARKET_RECT,
-  MARKET_STALL_RECT,
   VILLAGE_STALL_RECT,
   NEIGHBOR_ROOM_RECTS,
+  NPC_SCHEDULE_SPOTS,
   NPC_SPOTS,
   ORCHARD_RECT,
   ORIGIN_X,
@@ -31,7 +32,6 @@ import {
   REGIONS,
   RIVERBANK_RECT,
   ROOM_RECT,
-  STAGE_RECT,
   VILLAGE_RECT,
   WATER_RECT,
   WOODS_RECT,
@@ -39,6 +39,7 @@ import {
   WORLD_TILES,
   YARD_RECT,
   gridOfPixel,
+  isInteriorCell,
   isWalkableTile,
   regionAtPlayer,
   regionOfRow,
@@ -199,7 +200,6 @@ describe('世界骨架 —— 范围与自洽', () => {
     // 而且分不清那是 bug 还是设计 —— 这类困惑最消耗信任。
     const east = {
       果园: ORCHARD_RECT,
-      鸡舍外空地: COOP_RECT,
       晒场: WORKSHOP_RECT,
       林间: WOODS_RECT,
       村东空地: VILLAGE_STALL_RECT,
@@ -329,23 +329,41 @@ describe('一屏一区 —— 每个区域都要走得到屏幕的四条边', ()
     }
   });
 
-  it('屋内的可走区只比本区小一圈墙（房间本来就该有边界）', () => {
-    // 本区占 row .. row+19，四面墙各占最外一圈，可走区因此是 [row+1, row+18]
+  it('屋内的可走区纵向留一圈墙、横向收窄为一间小屋（2026-11-25 方案①）', () => {
+    // 本区占 row .. row+19，上下墙各占最外一圈，可走区因此是 [row+1, row+18]
     expect(ROOM_RECT.y1).toBe(REGIONS.room.row + 1);
     expect(ROOM_RECT.y2).toBe(REGIONS.room.row + REGION_ROWS - 2);
     expect(ROOM_RECT.x1).toBe(1);
-    expect(ROOM_RECT.x2).toBe(WORLD_TILES.cols - 2);
+    // 横向不再铺满世界：收进 1..37 列（37 格 ≈1184px，约 2.5 屏），家具铺满小室
+    expect(ROOM_RECT.x2).toBe(37);
   });
 
-  it('三间邻居室内与自家屋内同模型：只比本区小一圈墙', () => {
+  it('三间邻居室内与自家屋内同模型：纵向一圈墙、横向同宽收窄', () => {
     const neighborRegions = ['n1', 'n2', 'n3'] as const;
     NEIGHBOR_ROOM_RECTS.forEach((r, i) => {
       const row = REGIONS[neighborRegions[i]].row;
       expect(r.y1, `${REGIONS[neighborRegions[i]].name} 上墙不对`).toBe(row + 1);
       expect(r.y2, `${REGIONS[neighborRegions[i]].name} 下墙不对`).toBe(row + REGION_ROWS - 2);
       expect(r.x1).toBe(1);
-      expect(r.x2).toBe(WORLD_TILES.cols - 2);
+      expect(r.x2).toBe(ROOM_RECT.x2);
     });
+  });
+
+  it('在家时段的室内站位格落在对应邻居屋内、且可走', () => {
+    const roomByNpc: Record<string, { rect: (typeof NEIGHBOR_ROOM_RECTS)[number]; loc: string }> = {
+      N01: { rect: NEIGHBOR_ROOM_RECTS[0], loc: 'n1' },
+      N02: { rect: NEIGHBOR_ROOM_RECTS[1], loc: 'n2' },
+      N03: { rect: NEIGHBOR_ROOM_RECTS[2], loc: 'n3' },
+    };
+    for (const [npc, { rect, loc }] of Object.entries(roomByNpc)) {
+      const spot = NPC_SCHEDULE_SPOTS[npc]?.[loc];
+      expect(spot, `${npc} 缺室内站位格`).toBeDefined();
+      expect(spot!.x).toBeGreaterThanOrEqual(rect.x1);
+      expect(spot!.x).toBeLessThanOrEqual(rect.x2);
+      expect(spot!.y).toBeGreaterThanOrEqual(rect.y1);
+      expect(spot!.y).toBeLessThanOrEqual(rect.y2);
+      expect(isWalkableTile(spot!.x, spot!.y), `${npc} 室内站位不可走`).toBe(true);
+    }
   });
 
   it('由角色纵坐标能推出所在区域', () => {
@@ -360,12 +378,11 @@ describe('一屏一区 —— 每个区域都要走得到屏幕的四条边', ()
     // 否则就是「牌子立在这儿，可这块地根本不是它的」，玩家会以为采集点没生效
     const home: Record<string, { x1: number; x2: number; y1: number; y2: number }> = {
       orchard: ORCHARD_RECT,
-      coop: COOP_RECT,
+      coop: LIVESTOCK_RECT,
       workshop: WORKSHOP_RECT,
       woods: WOODS_RECT,
       dock: DOCK_RECT,
       mine: CAVE_RECT,
-      stage: STAGE_RECT,
     };
     for (const f of FACILITIES) {
       const r = home[f.id];
@@ -378,42 +395,78 @@ describe('一屏一区 —— 每个区域都要走得到屏幕的四条边', ()
   });
 });
 
-describe('牲畜围栏：四面封合 + 小门出入（2026-11-21）', () => {
-  it('围栏周边一圈格子全部拦下，只有小门格放行', () => {
-    for (let x = COOP_RECT.x1; x <= COOP_RECT.x2; x += 1) {
-      for (let y = COOP_RECT.y1; y <= COOP_RECT.y2; y += 1) {
-        const onEdge =
-          x === COOP_RECT.x1 || x === COOP_RECT.x2 || y === COOP_RECT.y1 || y === COOP_RECT.y2;
-        if (!onEdge) continue;
-        const isGate = x === COOP_GATE.x && y === COOP_GATE.y;
-        expect(isWalkableTile(x, y), `栏线格 (${x},${y}) ${isGate ? '应放行' : '应拦下'}`).toBe(isGate);
+describe('院子西侧畜棚区：三棚落位与屋身阻挡（2026-11-24 迁回院西）', () => {
+  it('三座棚的屋身格全部拦下，东侧 x4..8 走道可走', () => {
+    for (const r of LIVESTOCK_BARN_RECTS) {
+      for (let x = r.x1; x <= r.x2; x += 1) {
+        for (let y = r.y1; y <= r.y2; y += 1) {
+          expect(isWalkableTile(x, y), `棚身 (${x},${y}) 应拦下`).toBe(false);
+        }
       }
     }
-  });
-
-  it('小门在左沿，门外一格与门内一格都可走（人进得去也出得来）', () => {
-    expect(COOP_GATE.x).toBe(COOP_RECT.x1);
-    expect(isWalkableTile(COOP_GATE.x - 1, COOP_GATE.y), '门外（农田侧）应可走').toBe(true);
-    expect(isWalkableTile(COOP_GATE.x, COOP_GATE.y), '小门格应可走').toBe(true);
-    expect(isWalkableTile(COOP_GATE.x + 1, COOP_GATE.y), '门内第一格应可走').toBe(true);
-  });
-
-  it('栏内空地整片可走，鸡窝点位全部落在栏内（蛋下在圈里）', () => {
-    for (let x = COOP_RECT.x1 + 1; x <= COOP_RECT.x2 - 1; x += 1) {
-      for (let y = COOP_RECT.y1 + 1; y <= COOP_RECT.y2 - 1; y += 1) {
-        expect(isWalkableTile(x, y), `栏内 (${x},${y}) 应可走`).toBe(true);
-      }
+    for (let y = LIVESTOCK_RECT.y1; y <= LIVESTOCK_RECT.y2; y += 1) {
+      expect(isWalkableTile(6, y), `走道 (6,${y}) 应可走`).toBe(true);
     }
+    // 村口门格 (12,17)：2026-11-29 从西侧畜棚场 (4,17) 挪出，必须可走且不在畜棚场内
+    expect(isWalkableTile(12, 17)).toBe(true);
+    expect(12).toBeGreaterThan(LIVESTOCK_RECT.x2);
+  });
+
+  it('鸡舍牌子与五个蛋窝都落在畜棚区，蛋窝不压棚身', () => {
     const coop = FACILITIES.find((f) => f.id === 'coop');
-    expect(coop?.visual?.spots.length).toBe(5);
+    expect(coop).toBeDefined();
+    expect(coop!.x).toBeGreaterThanOrEqual(LIVESTOCK_RECT.x1);
+    expect(coop!.x).toBeLessThanOrEqual(LIVESTOCK_RECT.x2);
+    expect(coop!.y).toBeGreaterThanOrEqual(LIVESTOCK_RECT.y1);
+    expect(coop!.y).toBeLessThanOrEqual(LIVESTOCK_RECT.y2);
+    expect(coop!.visual?.spots.length).toBe(SPECIES.chicken.maxCapacity);
+
+    const onBarn = (x: number, y: number): boolean =>
+      LIVESTOCK_BARN_RECTS.some((r) => x >= r.x1 && x <= r.x2 && y >= r.y1 && y <= r.y2);
     for (const s of coop!.visual!.spots) {
       const col = Math.floor(s.x / TILE);
       const row = Math.floor(s.y / TILE);
-      expect(
-        col > COOP_RECT.x1 && col < COOP_RECT.x2 && row > COOP_RECT.y1 && row < COOP_RECT.y2,
-        `鸡窝 (${col},${row}) 应严格落在栏内，不压栏线`,
-      ).toBe(true);
+      // 十窝在鸡棚东侧走道摆成「四 + 四 + 二」：横跨 x5..8，纵落在第 5..7 行。
+      expect(col).toBeGreaterThanOrEqual(LIVESTOCK_RECT.x1);
+      expect(col).toBeLessThanOrEqual(LIVESTOCK_RECT.x2);
+      expect(row).toBeGreaterThanOrEqual(5);
+      expect(row).toBeLessThanOrEqual(7);
+      expect(onBarn(col, row), `蛋窝 (${col},${row}) 不能压在棚身上`).toBe(false);
     }
+  });
+
+  it('畜棚区不越出院子西界，也不压到农田', () => {
+    expect(LIVESTOCK_RECT.x1).toBeGreaterThanOrEqual(0);
+    expect(LIVESTOCK_RECT.x2).toBeLessThan(FARM_TILE_X);
+    expect(LIVESTOCK_RECT.y2).toBeLessThan(20);
+  });
+
+  it('阶段 3 围栏：东缘 x8 除小门与压列蛋窝外一律拦下，小门两侧连通栏内与院子', () => {
+    const coop = FACILITIES.find((f) => f.id === 'coop')!;
+    // 压在东缘 x8 列的蛋窝必须放行，否则收蛋位被围栏拦死
+    const openRows = new Set<number>([LIVESTOCK_PEN_GATE.y]);
+    for (const s of coop.visual!.spots) {
+      const col = Math.floor(s.x / TILE);
+      const row = Math.floor(s.y / TILE);
+      if (col === LIVESTOCK_RECT.x2) openRows.add(row);
+    }
+
+    // 小门格可走
+    expect(isWalkableTile(LIVESTOCK_PEN_GATE.x, LIVESTOCK_PEN_GATE.y)).toBe(true);
+    // 放行窝位可走
+    for (const row of openRows) {
+      expect(isWalkableTile(LIVESTOCK_RECT.x2, row), `东缘放行格 (${LIVESTOCK_RECT.x2},${row}) 应可走`).toBe(true);
+    }
+
+    // 东缘其余行全部拦下
+    for (let y = LIVESTOCK_RECT.y1; y <= LIVESTOCK_RECT.y2; y += 1) {
+      if (openRows.has(y)) continue;
+      expect(isWalkableTile(LIVESTOCK_RECT.x2, y), `东缘围栏格 (${LIVESTOCK_RECT.x2},${y}) 应被拦下`).toBe(false);
+    }
+
+    // 小门西侧栏内走道、东侧院子都可走，进出路径不被封死
+    expect(isWalkableTile(LIVESTOCK_RECT.x2 - 1, LIVESTOCK_PEN_GATE.y)).toBe(true);
+    expect(isWalkableTile(LIVESTOCK_RECT.x2 + 1, LIVESTOCK_PEN_GATE.y)).toBe(true);
   });
 });
 
@@ -444,7 +497,7 @@ describe('矿洞屏（2026-11-21 追加第 9 区）', () => {
   it('第 160 行起属于「矿洞」，起点落在第 8 屏', () => {
     expect(regionOfRow(160)).toBe('cave');
     expect(REGIONS.cave.top).toBe(REGION_HEIGHT * 8);
-    expect(WORLD_HEIGHT).toBe(REGION_HEIGHT * 10);
+    expect(WORLD_HEIGHT).toBe(REGION_HEIGHT * 9);
   });
 
   it('洞内可走区是一间收窄的封闭小室（2026-11-22）', () => {
@@ -469,34 +522,28 @@ describe('矿洞屏（2026-11-21 追加第 9 区）', () => {
   });
 });
 
-describe('集市屏（2026-11-22 追加第 10 区，路线 A）', () => {
-  it('第 180 行起属于「集市」，起点落在第 9 屏', () => {
-    expect(regionOfRow(180)).toBe('market');
-    expect(REGIONS.market.top).toBe(REGION_HEIGHT * 9);
-    expect(WORLD_HEIGHT).toBe(REGION_HEIGHT * 10);
+describe('室内格判定 isInteriorCell（脚步声材质 / 门进出方向）', () => {
+  const center = (r: { x1: number; y1: number; x2: number; y2: number }) => ({
+    x: Math.floor((r.x1 + r.x2) / 2),
+    y: Math.floor((r.y1 + r.y2) / 2),
   });
 
-  it('集市是露天一屏，可走区铺满整屏 20 行与整宽', () => {
-    const row = REGIONS.market.row;
-    expect(MARKET_RECT.y1).toBe(row);
-    expect(MARKET_RECT.y2).toBe(row + REGION_ROWS - 1);
-    expect(MARKET_RECT.x1).toBe(0);
-    expect(MARKET_RECT.x2).toBe(WORLD_TILES.cols - 1);
-    // 摊位与戏台区块中央都走得到
-    const stallCx = Math.floor((MARKET_STALL_RECT.x1 + MARKET_STALL_RECT.x2) / 2);
-    const stageCx = Math.floor((STAGE_RECT.x1 + STAGE_RECT.x2) / 2);
-    expect(isWalkableTile(stallCx, 186)).toBe(true);
-    expect(isWalkableTile(stageCx, 186)).toBe(true);
+  it('自家屋 / 各邻居屋 / 矿洞中心都判为室内', () => {
+    const home = center(ROOM_RECT);
+    expect(isInteriorCell(home.x, home.y)).toBe(true);
+
+    for (const r of NEIGHBOR_ROOM_RECTS) {
+      const c = center(r);
+      expect(isInteriorCell(c.x, c.y), `邻居屋 (${c.x},${c.y}) 应判为室内`).toBe(true);
+    }
+
+    const cave = center(CAVE_RECT);
+    expect(isInteriorCell(cave.x, cave.y)).toBe(true);
   });
 
-  it('村东 ↔ 集市的两扇门：触发格与落点都可走，落点不压门槛', () => {
-    const into = DOORS.find((d) => d.at.x === 37 && d.at.y === 58)!;
-    const back = DOORS.find((d) => d.at.x === 37 && d.at.y === REGIONS.market.row)!;
-    expect(isWalkableTile(into.at.x, into.at.y)).toBe(true);
-    expect(isWalkableTile(into.to.x, into.to.y)).toBe(true);
-    expect(isWalkableTile(back.at.x, back.at.y)).toBe(true);
-    expect(isWalkableTile(back.to.x, back.to.y)).toBe(true);
-    expect(into.to).not.toEqual(into.at);
-    expect(back.to).not.toEqual(back.at);
+  it('院子空地与河岸判为室外', () => {
+    expect(isInteriorCell(5, 5)).toBe(false);
+    const bank = center(RIVERBANK_RECT);
+    expect(isInteriorCell(bank.x, bank.y)).toBe(false);
   });
 });

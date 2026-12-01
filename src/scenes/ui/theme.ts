@@ -31,6 +31,8 @@ export const UI = {
     /** 槽位 / 木槽 */
     slot: 0x354a3b,
     slotEmpty: 0x293a30,
+    /** 未选中但已有工具/物品的槽位底：比 slot 略提亮一档，仍明显暗于 slotSelected */
+    slotIdle: 0x405643,
     /** 槽位选中底 */
     slotSelected: 0x5b724c,
     /** 常规描边（浅木） */
@@ -53,6 +55,8 @@ export const UI = {
   font: {
     text: '#2b3127',
     dim: '#5f5843',
+    /** 已完成 / 已过期 / 不可执行：统一灰色，不再与可操作项争视线 */
+    disabled: '#77776f',
     onDark: '#f5ead0',
     onDarkDim: '#a9b6a1',
     gold: '#e1b852',

@@ -107,11 +107,29 @@ export class FestivalScene extends Phaser.Scene {
       lineSpacing: 8,
     }).setOrigin(0.5, 0);
 
-    // 按钮：再来一局
-    const btnW = 180;
+    // 按钮：左「留在院子继续经营」（次，只关结算、不清档），右「重开」（主，清档再来一局）
+    const btnW = 150;
     const btnH = 40;
+    const gap = 16;
     const btnY = cy + PANEL.h / 2 - 40;
-    const btn = this.add.rectangle(cx, btnY, btnW, btnH, UI.colors.terracotta, 0.98);
+    const leftX = cx - (btnW + gap) / 2;
+    const rightX = cx + (btnW + gap) / 2;
+
+    const continueBtn = this.add.rectangle(leftX, btnY, btnW, btnH, UI.colors.panelSoft, 0.98);
+    continueBtn.setStrokeStyle(1, UI.colors.stroke, 0.9);
+    continueBtn.setInteractive({ useHandCursor: true });
+    continueBtn.on('pointerdown', () => {
+      bus.emit('festival:continue', {});
+    });
+    continueBtn.on('pointerover', () => continueBtn.setFillStyle(0xffffff, 1));
+    continueBtn.on('pointerout', () => continueBtn.setFillStyle(UI.colors.panelSoft, 0.98));
+    addText(this, leftX, btnY, '留在院子继续经营', {
+      fontFamily: FONT_FAMILY,
+      fontSize: '14px',
+      color: UI.font.text,
+    }).setOrigin(0.5);
+
+    const btn = this.add.rectangle(rightX, btnY, btnW, btnH, UI.colors.terracotta, 0.98);
     btn.setStrokeStyle(1, UI.colors.strokeGold, 0.9);
     btn.setInteractive({ useHandCursor: true });
     btn.on('pointerdown', () => {
@@ -120,7 +138,7 @@ export class FestivalScene extends Phaser.Scene {
     btn.on('pointerover', () => btn.setFillStyle(0xc8734d, 1));
     btn.on('pointerout', () => btn.setFillStyle(UI.colors.terracotta, 0.98));
 
-    addText(this, cx, btnY, result.won ? '再办一场（重开）' : '明年再来（重开）', {
+    addText(this, rightX, btnY, result.won ? '再办一场（重开）' : '明年再来（重开）', {
       fontFamily: FONT_FAMILY,
       fontSize: '15px',
       color: UI.font.onDark,

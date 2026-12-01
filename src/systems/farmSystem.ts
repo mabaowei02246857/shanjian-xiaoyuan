@@ -2,6 +2,7 @@ import type { EventBus } from '../bus';
 import { CROP_BY_ID } from '../data/crops';
 import { FERTILIZER_ID, ITEM_BY_ID, qualityProduceId } from '../data/items';
 import { debrisRegrowDays, daysUntilRegrown, hasRegrown, isDebrisRenewable } from '../data/regrow';
+import { wiltToleranceDays, type SkillId } from '../data/skills';
 import { TOOLS_BY_ID, toolForAction, type ToolId } from '../data/tools';
 import { isRainy } from '../data/weather';
 import { createEmptyPlot } from '../types/game';
@@ -44,6 +45,9 @@ export const FIELD_COLS = 16;
 export const FIELD_ROWS = 8;
 
 export type MessageKind = 'info' | 'success' | 'warn';
+
+/** 技能系统的只读视图：只取等级，避免农田系统反向持有整套技能状态 */
+export type SkillReadonly = { levelOf: (skill: SkillId) => number };
 
 /**
  * 杂物类型：点击清除后产出制造物资，是「低门槛即时反馈」的来源。
@@ -145,6 +149,11 @@ export class FarmSystem {
      * 这里再去 import data/portals 就会成环（初始化期 DOORS 变 undefined）。
      */
     private readonly debrisSkip: ReadonlyArray<{ x: number; y: number }> = [],
+    /**
+     * 只读技能视图（可选）：用于耕种等级给出的断水宽容天数。不注入时按 0 级
+     * （基准阈值）处理，既有用例与裸构造不受影响。
+     */
+    private readonly skill?: SkillReadonly,
   ) {
     this.reset();
     // 时间推进后：先让水车自动浇水（若已修），再做枯萎检测 ——
@@ -184,7 +193,7 @@ export class FarmSystem {
   }
 
   fieldLifecycleAt(col: number, row: number): PlotLifecycle {
-    return plotLifecycle(this.fieldPlotAt(col, row), this.time.currentDay);
+    return plotLifecycle(this.fieldPlotAt(col, row), this.time.currentDay, this.wiltTolerance());
   }
 
   isInsideField(col: number, row: number): boolean {
@@ -196,7 +205,12 @@ export class FarmSystem {
   }
 
   lifecycleAt(col: number, row: number): PlotLifecycle {
-    return plotLifecycle(this.plotAt(col, row), this.time.currentDay);
+    return plotLifecycle(this.plotAt(col, row), this.time.currentDay, this.wiltTolerance());
+  }
+
+  /** 耕种等级给出的额外断水宽容天数；无技能引用时按基准 0 */
+  private wiltTolerance(): number {
+    return wiltToleranceDays(this.skill?.levelOf('farming') ?? 0);
   }
 
   isInside(col: number, row: number): boolean {
@@ -294,7 +308,7 @@ export class FarmSystem {
     }
 
     const plot = grid[row][col];
-    const from = plotLifecycle(plot, day);
+    const from = plotLifecycle(plot, day, this.wiltTolerance());
 
     // 选中肥料时点地 → 施肥分支优先。施肥不改变地块生命周期（仍是生长中），
     // 因此不走浇水的工具门槛与状态机迁移；合法性在 applyFertilize 内校验。
@@ -404,7 +418,7 @@ export class FarmSystem {
           const crop = CROP_BY_ID.get(plot.cropId);
           if (!crop) continue;
 
-          const state = plotLifecycle(plot, day);
+          const state = plotLifecycle(plot, day, this.wiltTolerance());
           const key = isField ? `field:${col},${row}` : this.key(col, row);
           if (state === 'wilted' && !this.witherReported.has(key)) {
             this.witherReported.add(key);
@@ -873,7 +887,7 @@ export class FarmSystem {
     this.bus.emit('crop:watered', { x: col, y: row, day, field: isField || undefined });
 
     // 浇水可能刚好把作物浇到成熟，因此迁移目标要用浇水后的阶段重算
-    const stageAfter = getStage(crop, plot.plantedDay, plot.wateredDays, day);
+    const stageAfter = getStage(crop, plot.plantedDay, plot.wateredDays, day, this.wiltTolerance());
     const to: PlotLifecycle = stageAfter === 'mature' ? 'harvestable' : 'growing';
     this.afterTransition(col, row, from, to, 'water', day, isField);
     this.time.countAction();
@@ -962,9 +976,10 @@ export class FarmSystem {
       return { ok: false, action: 'harvest', from, to: from, reason };
     }
 
-    const amount = getYield();
     // 收获时按浇水覆盖度与适播情况确定性判定品质（A1）；施过肥的这一茬提一档
     const quality = gradeCrop(crop, plot.plantedDay ?? day, plot.wateredDays, day, plot.fertilized);
+    // 份数随品质走：普通 1 / 优质 2 / 极品 3（2026-11-29 完备化①）
+    const amount = getYield(quality);
     const itemId = qualityProduceId(crop.id, quality);
     // 先入背包：背包满时拒绝收获，地块保持可收获状态，作物不会白白消失
     const added = this.inventory.add(itemId, amount);

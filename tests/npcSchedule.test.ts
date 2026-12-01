@@ -48,6 +48,17 @@ describe('NPC 日程：地点随条件变化', () => {
     expect(sys.locationOf('N03', ctx({ progress: 0.5 }))).toBe('n3');
   });
 
+  it('阿云上午备货、傍晚收摊都在家，只有中午在外摆摊', () => {
+    expect(sys.locationOf('N02', ctx({ progress: 0.1 }))).toBe('n2');
+    expect(sys.locationOf('N02', ctx({ progress: 0.9 }))).toBe('n2');
+    expect(sys.locationOf('N02', ctx({ progress: 0.5 }))).toBe('village');
+  });
+
+  it('小满上午与中午都在家，仅傍晚外出', () => {
+    expect(sys.locationOf('N03', ctx({ progress: 0.1 }))).toBe('n3');
+    expect(sys.locationOf('N03', ctx({ progress: 0.5 }))).toBe('n3');
+  });
+
   it('未登记的 NPC 返回 null', () => {
     expect(sys.locationOf('N99', ctx())).toBeNull();
   });

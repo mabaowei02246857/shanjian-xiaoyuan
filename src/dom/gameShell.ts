@@ -27,9 +27,18 @@ const WEATHER_NOTES: Record<WeatherType, string> = {
   rain: '檐声',
 };
 
+/** 天气图标符号（晴 / 阴 / 雨），与顶栏文字播报配套 */
+const WEATHER_ICON: Record<WeatherType, string> = {
+  sunny: '☀',
+  cloudy: '☁',
+  rain: '☂',
+};
+
 const logEntries: ShellLogEntry[] = [];
 const activeModals = new Set<string>();
 let shell: HTMLElement | null = null;
+/** 当前所处区域名（由场景层 `region:changed` 广播，顶栏常驻显示；不另存区域坐标状态） */
+let currentRegionName = '院子';
 
 function escapeHtml(value: string): string {
   return value
@@ -105,7 +114,7 @@ function savePanelState(): void {
 
 const PANEL_TITLES: Record<PanelSide, { open: string; closed: string; expand: string; collapse: string }> = {
   left: { open: '‹', closed: '›', expand: '展开左侧小院状态', collapse: '收起左侧小院状态' },
-  right: { open: '›', closed: '‹', expand: '展开右侧集市与农事', collapse: '收起右侧集市与农事' },
+  right: { open: '›', closed: '‹', expand: '展开右侧商店与农事', collapse: '收起右侧商店与农事' },
 };
 
 /**
@@ -175,6 +184,7 @@ function renderTopbar(): void {
   const currentWeather = weather.currentWeather;
   const day = shell.querySelector<HTMLElement>('[data-shell="day"]');
   const weatherText = shell.querySelector<HTMLElement>('[data-shell="weather"]');
+  const weatherIcon = shell.querySelector<HTMLElement>('[data-shell="weather-icon"]');
   const seasonSeal = shell.querySelector<HTMLElement>('[data-shell="season-seal"]');
   const money = shell.querySelector<HTMLElement>('[data-shell="money"]');
   const basket = shell.querySelector<HTMLElement>('[data-shell="basket"]');
@@ -185,6 +195,7 @@ function renderTopbar(): void {
   if (weatherText) {
     weatherText.textContent = `${WEATHER_LABEL[currentWeather]} · ${WEATHER_NOTES[currentWeather]}`;
   }
+  if (weatherIcon) weatherIcon.textContent = WEATHER_ICON[currentWeather];
   if (seasonSeal) seasonSeal.textContent = season.name.slice(0, 1);
   if (money) money.textContent = `${economy.money}`;
   if (basket) basket.textContent = `${inventory.usedSlots}/${inventory.capacity}`;
@@ -193,6 +204,8 @@ function renderTopbar(): void {
     const minutes = Math.max(1, Math.ceil(time.msUntilNextDay / 60_000));
     timeLeft.textContent = `${season.name} · ${season.palette} · 约剩 ${minutes} 分`;
   }
+  const regionChip = shell.querySelector<HTMLElement>('[data-shell="region"]');
+  if (regionChip) regionChip.textContent = currentRegionName;
   shell.dataset.weather = currentWeather;
 }
 
@@ -400,6 +413,10 @@ function bindEvents(): void {
     renderAll();
   });
   bus.on('weather:changed', () => renderAll());
+  bus.on('region:changed', (p) => {
+    currentRegionName = p.name;
+    renderTopbar();
+  });
   bus.on('money:changed', () => renderTopbar());
   bus.on('inventory:changed', () => {
     renderTopbar();
@@ -436,6 +453,22 @@ function bindEvents(): void {
   bus.on('day:end', (payload) => {
     addLog(`第 ${payload.day} 日收了尾，屋里的灯还亮着。`, payload.day);
   });
+
+  // 整套 HUD 外壳默认隐藏（见 gameShell.css），直到真正进入农场：
+  // 首局 / 读档进槽会广播 session:start 或 slot:entered，此时再显示。
+  // 标题页 / 开屏阶段不挂这条钩子，外壳保持隐藏，不会压在选档界面上。
+  const showShell = () => shell?.classList.add('is-active');
+  bus.on('session:start', showShell);
+  bus.on('slot:entered', showShell);
+
+  // 退回标题 / 选档页：隐藏整套 HUD，并把遗留的模态遮罩一并清掉 ——
+  // 否则下次进槽前若有面板没正常关，is-modal-open 会留在外壳上压住标题页。
+  const hideShell = () => {
+    activeModals.clear();
+    shell?.classList.remove('is-modal-open');
+    shell?.classList.remove('is-active');
+  };
+  bus.on('title:returned', hideShell);
 
   bus.on('menu:opened', () => setModal('menu', true));
   bus.on('menu:closed', () => setModal('menu', false));
@@ -493,8 +526,9 @@ export function mountGameShell(): void {
         <span class="hs-season-seal" data-shell="season-seal">芒</span>
         <div>
           <strong data-shell="day">第 1 日</strong>
-          <span data-shell="weather">晴 · 微风</span>
+          <span class="hs-weather-line"><i class="hs-weather-icon" data-shell="weather-icon" aria-hidden="true">☀</i><span data-shell="weather">晴 · 微风</span></span>
         </div>
+        <span class="hs-region-chip" data-shell="region">院子</span>
       </div>
       <div class="hs-top-actions">
         <div class="hs-resource">
@@ -507,7 +541,7 @@ export function mountGameShell(): void {
           <strong data-shell="basket">0/8</strong>
           <small>竹篮</small>
         </div>
-        <button type="button" class="hs-text-action" data-shell-action="market">赶集</button>
+        <button type="button" class="hs-text-action" data-shell-action="market">商店</button>
         <button type="button" class="hs-text-action" data-shell-action="skill">技能</button>
         <button type="button" class="hs-text-action hs-text-action--solid" data-shell-action="collection">图鉴</button>
       </div>
@@ -576,20 +610,20 @@ export function mountGameShell(): void {
       <span class="hs-map-corner hs-map-corner--br"></span>
     </div>
 
-    <aside class="hs-panel hs-right-panel" id="hs-right-panel" aria-label="集市与农事记录">
-      <section class="hs-market-teaser">
+    <aside class="hs-panel hs-right-panel" id="hs-right-panel" aria-label="商店与农事记录">
+      <section class="hs-shop-teaser">
         <div class="hs-village-scene">
           <span class="hs-village-moon"></span>
           <span class="hs-village-hill hs-village-hill--back"></span>
           <span class="hs-village-hill hs-village-hill--front"></span>
           <span class="hs-village-house"><i></i><b></b></span>
-          <span class="hs-scene-label">山下 · 旧集镇</span>
+          <span class="hs-scene-label">山下 · 街边货郎</span>
         </div>
-        <div class="hs-market-copy">
+        <div class="hs-shop-copy">
           <span class="hs-kicker">远方来客</span>
-          <h2>旧集镇开市了</h2>
+          <h2>货郎来院里摆摊了</h2>
           <p>货郎收走当季的菜，也带来新的种子。</p>
-          <button type="button" class="hs-market-button" data-shell-action="market">去集市看看</button>
+          <button type="button" class="hs-shop-button" data-shell-action="market">去看看货郎</button>
         </div>
       </section>
 
@@ -599,7 +633,7 @@ export function mountGameShell(): void {
             <span class="hs-kicker">今日行价</span>
             <h2>小院行情</h2>
           </div>
-          <span class="hs-market-change">逢集</span>
+          <span class="hs-shop-change">在售</span>
         </div>
         <div class="hs-price-list" data-shell="prices"></div>
       </section>
@@ -617,7 +651,7 @@ export function mountGameShell(): void {
     </aside>
 
     <button type="button" class="hs-panel-handle hs-panel-handle--left" data-shell-action="toggle-left-panel" aria-controls="hs-left-panel" aria-expanded="true" title="收起左侧小院状态">‹</button>
-    <button type="button" class="hs-panel-handle hs-panel-handle--right" data-shell-action="toggle-right-panel" aria-controls="hs-right-panel" aria-expanded="true" title="收起右侧集市与农事">›</button>
+    <button type="button" class="hs-panel-handle hs-panel-handle--right" data-shell-action="toggle-right-panel" aria-controls="hs-right-panel" aria-expanded="true" title="收起右侧商店与农事">›</button>
 
     <button type="button" class="hs-next-day" data-shell-action="next-day">
       <span>结束今日</span>

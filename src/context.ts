@@ -5,7 +5,7 @@ import { EconomySystem } from './systems/economySystem';
 import { FacilitySystem } from './systems/facilitySystem';
 import { FarmSystem, FARM_COLS, FARM_ROWS } from './systems/farmSystem';
 import { DOOR_PORTALS } from './data/portals';
-import { NPCS } from './data/npcs';
+import { STORY_ACTS, actForSeason } from './data/story';
 import { HotbarSystem } from './systems/hotbarSystem';
 import { InventorySystem } from './systems/inventorySystem';
 import { RelationSystem } from './systems/relationSystem';
@@ -22,15 +22,18 @@ import { createDefaultStore } from './systems/storage';
 import { TimeSystem } from './systems/timeSystem';
 import {
   advanceOneDay as sessionAdvanceOneDay,
+  buyAnimal as sessionBuyAnimal,
   buyBait as sessionBuyBait,
   buybackFromNpc as sessionBuyback,
   buybackQty as sessionBuybackQty,
   buyFertilizer as sessionBuyFertilizer,
   buyMaterialPack as sessionBuyMaterialPack,
   collectAnimalProduct as sessionCollectAnimal,
+  createNewGamePlusSlot as sessionCreateNewPlusSlot,
   createNewSlot as sessionCreateNewSlot,
   deleteSlotById as sessionDeleteSlot,
   enterSlot as sessionEnterSlot,
+  expandBarn as sessionExpandBarn,
   feedAnimalsFromTrough as sessionFeedFromTrough,
   fulfillQuest as sessionFulfillQuest,
   giftToNpc as sessionGift,
@@ -52,6 +55,8 @@ import { DeliverySystem } from './systems/deliverySystem';
 import { FeederSystem } from './systems/feederSystem';
 import { flags, upgrades } from './session';
 import type { GameWorld, GiftResult, QuestResult } from './session';
+import type { SpeciesId } from './data/animals';
+import type { MaterialPackKind } from './data/services';
 
 /**
  * 装配层：在模块加载时创建全局唯一的系统实例。
@@ -81,7 +86,10 @@ const hotbar = new HotbarSystem(bus);
 /** 门洞那一格 + 门正下方那一格：门扇画在这两格上，杂物不能长上去（不然一丛草糊在门中间，看不出门开没开） */
 const DOOR_FRONT_CELLS = DOOR_PORTALS.filter((p) => p.kind === 'door').flatMap((p) => [p.cell, p.front]);
 
-const farm = new FarmSystem(bus, time, inventory, FARM_COLS, FARM_ROWS, DOOR_FRONT_CELLS);
+/** 技能（B5）：监听既有玩法事件累计耕种/觅食/钓鱼/社交经验，跨档广播升级。先于 farm/facility 创建，便于把只读视图注入二者做被动提效 */
+const skill = new SkillSystem(bus);
+
+const farm = new FarmSystem(bus, time, inventory, FARM_COLS, FARM_ROWS, DOOR_FRONT_CELLS, skill);
 const save = new SaveSystem(bus, store);
 
 /**
@@ -110,7 +118,7 @@ const craft = new CraftSystem({ bus, inventory, upgrades });
  * 设施系统（2026-10-01）：东侧六处新地块的结算。
  * 与其他系统一样在装配层创建，场景层只从这里取用。
  */
-const facility = new FacilitySystem(bus, time, inventory, upgrades, economy);
+const facility = new FacilitySystem(bus, time, inventory, upgrades, skill);
 
 /** 图鉴与成就（A7）：只订阅背包/金钱事件，收集集合与累计收入随存档往返 */
 const collection = new CollectionSystem(bus);
@@ -123,9 +131,6 @@ const quest = new QuestSystem(bus, time);
 
 /** 天气（B1）：日期纯派生晴/阴/雨，广播 weather:changed；雨天自动浇水由农田系统判 */
 const weather = new WeatherSystem(bus, time);
-
-/** 技能（B5）：监听既有玩法事件累计耕种/觅食/钓鱼/社交经验，跨档广播升级 */
-const skill = new SkillSystem(bus);
 
 /** 剧情篇章 / 节点 / 一次性事件（v2 StoryState） */
 const story = new StorySystem(bus);
@@ -144,13 +149,13 @@ const feeder = new FeederSystem(bus);
 
 const world: GameWorld = { bus, time, inventory, economy, relation, hotbar, farm, save, analytics, facility, collection, delivery, quest, weather, skill, story, npcSchedule, npcMemory, fishJournal, festivalState, animal, feeder };
 
-// 戏台看戏（2026-11-21）：facilitySystem 只负责扣钱与限次（entertain 分支），
-// 「看戏拉近邻里关系」这层增益放在装配层 —— 与送礼/委托交差同一套路：
-// 系统层广播 facility:used，这里按 kind 分流给关系系统并立即存档。
-bus.on('facility:used', (p) => {
-  if (p.kind !== 'stage') return;
-  for (const npc of NPCS) relation.gain(npc.id, 3);
-  sessionSaveNow(world);
+// 篇章按节气自动推进（完备化⑤）：跨日进入新节气落到对应篇章；只向前不回退，
+// 同篇重复 setAct 由 StorySystem 幂等忽略。过渡台词由场景监听 story:actChanged 播出。
+bus.on('time:changed', (p) => {
+  const nextAct = actForSeason(p.season);
+  const curIdx = STORY_ACTS.findIndex((a) => a.id === story.currentAct());
+  const nextIdx = STORY_ACTS.findIndex((a) => a.id === nextAct);
+  if (nextIdx > curIdx) story.setAct(nextAct);
 });
 
 export { analytics, audio, bus, collection, craft, delivery, economy, facility, farm, flags, feeder, hotbar, inventory, quest, relation, save, store, time, upgrades, weather, skill, world, story, npcSchedule, npcMemory, fishJournal, festivalState, animal };
@@ -179,6 +184,9 @@ export const enterSlot = (slotId: string): 'loaded' | 'new' => sessionEnterSlot(
 /** 创建新时空并进入；失败返回原因 */
 export const createNewSlot = (name: string) => sessionCreateNewSlot(world, name);
 
+/** 二周目继承开局：带一半金钱、全部种子与已造工具升级开一个新时空；失败返回原因 */
+export const createNewGamePlusSlot = (name: string) => sessionCreateNewPlusSlot(world, name);
+
 /** 删除指定时空；删的是当前时空会自动切走 */
 export const deleteSlotById = (slotId: string): void => sessionDeleteSlot(world, slotId);
 
@@ -200,8 +208,13 @@ export const buyBait = (qty = 1) => sessionBuyBait(world, qty);
 /** 摊位服务：买肥料（提质消耗品） */
 export const buyFertilizer = (qty = 1) => sessionBuyFertilizer(world, qty);
 
-/** 摊位服务：买木料 / 石料补给包 */
-export const buyMaterialPack = (kind: 'wood' | 'stone') => sessionBuyMaterialPack(world, kind);
+/** 摊位服务：买木料 / 石料补给包 / 草料 */
+export const buyMaterialPack = (kind: MaterialPackKind) => sessionBuyMaterialPack(world, kind);
+
+/** 畜牧（阶段 3）：添购一只牲口 */
+export const buyAnimal = (species: SpeciesId) => sessionBuyAnimal(world, species);
+/** 畜牧（阶段 3）：扩某一物种棚舍容量 */
+export const expandBarn = (species: SpeciesId) => sessionExpandBarn(world, species);
 
 /** 邻居服务：向某位 NPC 送一份收成（A4） */
 export const giftToNpc = (npcId: string, itemId: string): GiftResult => sessionGift(world, npcId, itemId);
@@ -215,8 +228,8 @@ export const collectAnimalProduct = (animalId: string) => sessionCollectAnimal(w
 /** 畜牧：卖掉一只在栏牲口并入账 */
 export const sellAnimal = (animalId: string) => sessionSellAnimal(world, animalId);
 
-/** 告示板：交差当日待办委托（A5） */
-export const fulfillQuest = (): QuestResult => sessionFulfillQuest(world);
+/** 告示板：走到发布委托的邻居跟前交差（A5） */
+export const fulfillQuest = (npcId: string): QuestResult => sessionFulfillQuest(world, npcId);
 
 /** 当前状态的可存档快照（供调试面板与导出使用） */
 export const snapshot = () => takeSnapshot(world);

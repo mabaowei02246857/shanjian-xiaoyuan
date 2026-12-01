@@ -173,6 +173,24 @@ export class SfxScene extends Phaser.Scene {
     this.events.once(Phaser.Scenes.Events.SHUTDOWN, () => {
       for (const off of this.unsubscribers) off();
       this.unsubscribers = [];
+      // 退回标题 / 停场景时停掉循环环境声与 BGM 调度 —— 否则场景虽停，
+      // 正在循环的环境声和已排进音频时钟的 BGM 会继续响在标题页底下。
+      if (this.ambient) {
+        this.ambient.stop();
+        this.ambient = null;
+      }
+      this.bgm?.stop();
+      // 场景实例会被 Phaser 复用，音源 / 合成器 / 总线引用一并置空，下次 create 走
+      // startAudio 重建；否则 startBgm / startSfxSynth 的幂等判断命中旧引用，新场景接不上声音。
+      this.bgm = null;
+      this.synth = null;
+      this.musicBus?.disconnect();
+      this.sfxBus?.disconnect();
+      this.musicBus = null;
+      this.sfxBus = null;
+      this.unlocked = false;
+      this.ambientSeason = -1;
+      this.variantCursor.clear();
     });
   }
 

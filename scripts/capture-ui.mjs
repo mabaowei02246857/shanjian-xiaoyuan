@@ -13,7 +13,7 @@
  *   2. 以调试端口启动浏览器：
  *      msedge --headless=new --disable-gpu --remote-debugging-port=9222 \
  *             --user-data-dir=<临时目录> http://localhost:5173/
- *   3. 运行：                    npm run capture
+ *   3. 运行：                    npm run capture:ui（旧名 npm run capture 仍兼容）
  *      可选参数：页面地址 / 调试端口 / 输出目录
  *      node scripts/capture-ui.mjs [url] [port] [outDir]
  *

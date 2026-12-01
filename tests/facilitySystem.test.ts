@@ -5,6 +5,7 @@ import { TILE } from '../src/config';
 import { RIVERBANK_RECT } from '../src/data/worldMap';
 import { AGED_IDS, BAIT_ID, BIG_FISH_ID, FISH_ID, MATERIAL_IDS, ORE_ID, PROCESSED_IDS, WILD_IDS, produceId } from '../src/data/items';
 import { SaveSystem } from '../src/systems/saveSystem';
+import { FacilitySystem } from '../src/systems/facilitySystem';
 import { TOOLS_BY_ID, toolHotkey, type ToolId } from '../src/data/tools';
 import { upgrades } from '../src/session';
 import { makeWorld } from './helpers';
@@ -36,11 +37,13 @@ const use = (w: ReturnType<typeof makeWorld>, id: string, tool?: ToolId) =>
   w.facility.use(f(id), tool ?? f(id).tool);
 
 describe('设施表本身', () => {
-  it('七处设施齐备（2026-11-21 新增矿洞与戏台），且 id 不重复', () => {
-    expect(FACILITIES).toHaveLength(7);
-    expect(new Set(FACILITIES.map((x) => x.id)).size).toBe(7);
+  it('六处设施齐备（果园/鸡舍/晒场/林间/渡口/矿洞），且 id 不重复', () => {
+    expect(FACILITIES).toHaveLength(6);
+    expect(new Set(FACILITIES.map((x) => x.id)).size).toBe(6);
     // 集市不应存在 —— 它的「一键清仓卖」与货郎「全卖」重复，已并入货郎
     expect(FACILITIES.some((x) => x.id === 'market')).toBe(false);
+    // 戏台不应存在 —— 娱乐消费出口已随集市屏一并移除
+    expect(FACILITIES.some((x) => x.id === 'stage')).toBe(false);
     // 树林必须在：木料是终局硬需求（修水车 20 份），来源要明确
     expect(FACILITIES.some((x) => x.id === 'woods')).toBe(true);
     // 林间与树林已合并（2026-10-04）：两处操作方式一样、玩家分不清，
@@ -611,6 +614,29 @@ describe('树林（2026-10-04 合并林间与树林）：拿什么工具决定�
     }
   });
 
+  it('觅食技能按等级减免树木敲击；与斧头取较优不叠加，菌丛不参与减次', () => {
+    const w = makeWorld();
+    const fac = (level: number, axe: boolean) =>
+      new FacilitySystem(
+        w.bus,
+        w.time,
+        w.inventory,
+        { watering: false, hoe: false, sickle: false, axe },
+        { levelOf: () => level },
+      );
+
+    // 无斧：0 级 5 下，2 级 -1 → 4 下，满级 -2 → 3 下
+    expect(fac(0, false).hitsNeeded(woods(), TREE)).toBe(5);
+    expect(fac(2, false).hitsNeeded(woods(), TREE)).toBe(4);
+    expect(fac(4, false).hitsNeeded(woods(), TREE)).toBe(3);
+    // 菌丛恒 1 下，不吃技能减次
+    expect(fac(4, false).hitsNeeded(woods(), MUSH)).toBe(1);
+
+    // 斧头 3 下优先：技能减次不再叠加压到 2 下
+    expect(fac(2, true).hitsNeeded(woods(), TREE)).toBe(3);
+    expect(fac(4, true).hitsNeeded(woods(), TREE)).toBe(3);
+  });
+
   it('木料是修水车（20 份）的主来源：一天的额度攒起来够得着终局目标', () => {
     const w = makeWorld();
     const before = w.inventory.countOf(MATERIAL_IDS.wood);
@@ -1037,42 +1063,3 @@ describe('矿洞（2026-11-21）：锄头敲矿，石料与铜矿石按点位固
   });
 });
 
-describe('戏台（2026-11-21）：花钱看戏，是货币的消费出口', () => {
-  const stage = () => f('stage');
-
-  it('有钱就能看一场：扣 15 文、耗掉当日唯一一次、广播 facility:used', () => {
-    const w = makeWorld();
-    w.economy.gain(100);
-    const before = w.economy.money;
-    const seen: string[] = [];
-    w.bus.on('facility:used', (p) => seen.push(p.kind));
-    const r = w.facility.use(stage());
-    expect(r.ok).toBe(true);
-    expect(w.economy.money).toBe(before - 15);
-    expect(w.facility.remaining(stage())).toBe(0);
-    expect(seen).toContain('stage');
-  });
-
-  it('钱不够看不了：不扣钱、不耗次数', () => {
-    const w = makeWorld();
-    // 开局启动资金若 ≥15 先花到不足：直接用一个余额极小的世界
-    w.economy.load({ money: 5 });
-    const before = w.economy.money;
-    const r = w.facility.use(stage());
-    expect(r.ok).toBe(false);
-    expect(r.reason).toBe('no-money');
-    expect(w.economy.money).toBe(before);
-    expect(w.facility.remaining(stage())).toBe(stage().dailyUses);
-  });
-
-  it('一天只能看一场，第二天又开戏', () => {
-    const w = makeWorld();
-    w.economy.gain(100);
-    expect(w.facility.use(stage()).ok).toBe(true);
-    const again = w.facility.use(stage());
-    expect(again.ok).toBe(false);
-    expect(again.reason).toBe('daily-limit');
-    w.time.advanceDay();
-    expect(w.facility.remaining(stage())).toBe(stage().dailyUses);
-  });
-});

@@ -65,6 +65,19 @@ describe('A4 送礼编排（giftToNpc）', () => {
     expect(neutral.ok && neutral.taste === 'neutral' && neutral.gain === GIFT_GAIN.neutral).toBe(true);
   });
 
+  it('社交等级 2 级起送礼好感按系数小幅放大，基础好感原样记录', () => {
+    const { world, inventory } = makeWorld();
+    world.skill.load({ social: 30 }); // 2 级：阈值 25，系数 1.1
+    expect(world.skill.levelOf('social')).toBe(2);
+    inventory.add(produceId('C04'), 1);
+
+    const r = giftToNpc(world, 'N01', produceId('C04'));
+    expect(r.ok).toBe(true);
+    if (!r.ok) return;
+    expect(r.baseGain).toBe(GIFT_GAIN.loved);
+    expect(r.gain).toBe(Math.max(1, Math.round(GIFT_GAIN.loved * 1.1)));
+  });
+
   it('拒绝赠送种子 / 物资 / 鱼饵，背包不扣', () => {
     const { world, inventory } = makeWorld();
     inventory.add(seedId('C04'), 1);

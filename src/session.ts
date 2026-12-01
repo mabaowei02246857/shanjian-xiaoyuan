@@ -2,8 +2,10 @@ import type { EventBus } from './bus';
 import { CROPS } from './data/crops';
 import { BAIT_ID, FERTILIZER_ID, MATERIAL_IDS, requireItem, seedId } from './data/items';
 import { GIFT_GAIN, giftTaste } from './data/gifts';
+import { passiveFactor } from './data/skills';
 import type { GiftTaste } from './data/gifts';
 import { requireNpc } from './data/npcs';
+import { speciesDef, SPECIES, type SpeciesId } from './data/animals';
 import { BAIT_PRICE, BUYBACK_LIMIT, BUYBACK_MULTIPLIER, buybackItemId, todayBuybackCrop, MATERIAL_PACKS, WATERWHEEL_COST, WATERWHEEL_WOOD } from './data/services';
 import type { MaterialPackKind } from './data/services';
 import type { ToolUpgrades } from './systems/craftSystem';
@@ -55,7 +57,7 @@ export interface GameWorld {
   farm: FarmSystem;
   save: SaveSystem;
   analytics: AnalyticsSystem;
-  /** 东侧六处设施（果园/鸡舍/晒场/林间/集市/渡口）的每日次数 */
+  /** 东侧六处设施（果园/鸡舍/晒场/林间/渡口/矿洞）的每日次数 */
   facility: FacilitySystem;
   /** 图鉴收集集合与成就里程碑（A7） */
   collection: CollectionSystem;
@@ -85,6 +87,12 @@ export interface GameWorld {
 
 /** 开局赠送的种子包数。太少会让玩家一上来就被迫跑商店，太多则经济压力消失 */
 export const STARTER_SEED_COUNT = 6;
+
+/**
+ * 二周目（NG+）开局：母局金钱按此比例结转到新局（向下取整）。
+ * 种子与已造工具升级全额保留，其余进度不继承。比例集中在此处便于调整。
+ */
+export const MONEY_LEGACY_RATIO = 0.5;
 
 /**
  * 角色出生点：自己屋里（大地图下方的房间区域，世界格坐标）。
@@ -255,7 +263,7 @@ export function buyMaterialPack(world: GameWorld, kind: MaterialPackKind): { ok:
   const pack = MATERIAL_PACKS[kind];
   const item = requireItem(pack.itemId);
   if (world.economy.money < pack.price) {
-    return { ok: false, reason: `钱不够（一份${item.name}包要 ${pack.price} 文）` };
+    return { ok: false, reason: `钱不够（${item.name}要 ${pack.price} 文）` };
   }
   const added = world.inventory.add(pack.itemId, pack.qty);
   if (!added.ok) return { ok: false, reason: added.reason };
@@ -266,7 +274,7 @@ export function buyMaterialPack(world: GameWorld, kind: MaterialPackKind): { ok:
 }
 
 export type GiftResult =
-  | { ok: true; taste: Exclude<GiftTaste, 'rejected'>; gain: number; leveledUp: boolean; stageName: string }
+  | { ok: true; taste: Exclude<GiftTaste, 'rejected'>; gain: number; baseGain: number; leveledUp: boolean; stageName: string }
   | { ok: false; reason: string };
 
 /**
@@ -286,11 +294,14 @@ export function giftToNpc(world: GameWorld, npcId: string, itemId: string): Gift
   const removed = world.inventory.remove(itemId, 1);
   if (!removed.ok) return { ok: false, reason: removed.reason };
 
-  const gain = GIFT_GAIN[taste];
+  // 社交等级被动加成（完备化②）：好感按等级系数小幅放大，四舍五入、保底 1 点；不碰定价与物品消耗
+  const baseGain = GIFT_GAIN[taste];
+  const factor = passiveFactor('social', world.skill.levelOf('social'));
+  const gain = Math.max(1, Math.round(baseGain * factor));
   const rel = world.relation.gain(npcId, gain);
-  world.bus.emit('npc:gifted', { npcId, itemId, taste, gain, leveledUp: rel.leveledUp });
+  world.bus.emit('npc:gifted', { npcId, itemId, taste, gain, baseGain, leveledUp: rel.leveledUp });
   saveNow(world);
-  return { ok: true, taste, gain, leveledUp: rel.leveledUp, stageName: rel.stageName };
+  return { ok: true, taste, gain, baseGain, leveledUp: rel.leveledUp, stageName: rel.stageName };
 }
 
 /**
@@ -371,6 +382,49 @@ export function collectAnimalProduct(world: GameWorld, animalId: string): Collec
 }
 
 /**
+ * 院子西侧鸡棚的蛋窝与鸡群一一对应（B3 阶段 2 / 迁回院西；2026-11-29 完备化）。
+ *
+ * 蛋窝不再由 FacilitySystem 单独「每天生 N 个蛋」——那会和畜牧产出重复计一次。
+ * 现在窝里的蛋就是对应那只鸡今天挂账的产物：鸡每天先下 1 枚基础蛋；
+ * 昨日喂过且心情 ≥4，次日 2 枚。收窝即收走这只鸡今天的全部鸡蛋，走与右侧畜牧面板同一个 collect 入口。
+ *
+ * 窝位按**稳定序号**映射：窝位 i ↔ 鸡 `chicken-${i+1}`（0 起），长度取鸡封顶容量。
+ * 卖掉某只鸡后对应窝位空出，其余窝位不重排；添购的新鸡顺延到下一个窝位，同样能在窝边收蛋。
+ */
+export const COOP_NEST_CHICKEN_IDS: readonly string[] = Array.from(
+  { length: SPECIES.chicken.maxCapacity },
+  (_, i) => `chicken-${i + 1}`,
+);
+
+export function coopNestChickenId(spotIndex: number): string | undefined {
+  return COOP_NEST_CHICKEN_IDS[spotIndex];
+}
+
+/** 某个蛋窝今天有没有蛋（鸡已售出 / 没喂过 → 0） */
+export function coopNestYield(world: GameWorld, spotIndex: number): number {
+  const animalId = coopNestChickenId(spotIndex);
+  if (!animalId) return 0;
+  return world.animal.byId(animalId)?.yield ?? 0;
+}
+
+/** 今天一共有几窝有蛋（牌子上的「今日 N/窝数」读它；空窝 / 已售鸡不计） */
+export function coopEggNestCount(world: GameWorld): number {
+  return COOP_NEST_CHICKEN_IDS.reduce((n, _id, i) => n + (coopNestYield(world, i) > 0 ? 1 : 0), 0);
+}
+
+/** 鸡棚里还剩几只鸡（全卖光后蛋窝提示换文案） */
+export function coopHenCount(world: GameWorld): number {
+  return world.animal.list().filter((a) => a.species === 'chicken').length;
+}
+
+/** 收一个蛋窝：把对应鸡今天的全部鸡蛋入包；与畜牧面板共用同一条结算路径 */
+export function collectCoopNestEgg(world: GameWorld, spotIndex: number): CollectAnimalResult {
+  const animalId = coopNestChickenId(spotIndex);
+  if (!animalId) return { ok: false, reason: '这个窝不对应任何一只鸡' };
+  return collectAnimalProduct(world, animalId);
+}
+
+/**
  * 卖掉一只在栏牲口：AnimalSystem 标记售出 → 经济入账。售价取物种档案 sellPrice，
  * 不经过背包（牲口本身不是物品）。重复售卖由系统层拒绝。
  */
@@ -388,6 +442,55 @@ export function sellAnimal(world: GameWorld, animalId: string): SellAnimalResult
   world.economy.gain(r.sellPrice);
   saveNow(world);
   return { ok: true, animalId, label: r.label, sellPrice: r.sellPrice, money: world.economy.money };
+}
+
+/**
+ * 添购一只牲口（阶段 3）：先校验钱与棚容量，AnimalSystem 入栏后当场扣款存档。
+ * 买价取物种档案 buyPrice；容量不足由系统层拒绝，先扩舍再添。
+ */
+export type BuyAnimalResult =
+  | { ok: true; animalId: string; species: SpeciesId; label: string; buyPrice: number; count: number; capacity: number; money: number }
+  | { ok: false; reason: string };
+
+export function buyAnimal(world: GameWorld, species: SpeciesId): BuyAnimalResult {
+  const def = speciesDef(species);
+  if (world.animal.countOf(species) >= world.animal.capacityOf(species)) {
+    return { ok: false, reason: `棚里已满（${world.animal.countOf(species)}/${world.animal.capacityOf(species)}），先扩舍再添` };
+  }
+  if (world.economy.money < def.buyPrice) {
+    return { ok: false, reason: `钱不够（需 ${def.buyPrice} 文）` };
+  }
+
+  const r = world.animal.buyAnimal(species);
+  if (!r.ok) return { ok: false, reason: r.reason };
+
+  world.economy.spend(def.buyPrice);
+  saveNow(world);
+  return { ok: true, animalId: r.animalId, species, label: r.label, buyPrice: def.buyPrice, count: r.count, capacity: r.capacity, money: world.economy.money };
+}
+
+/**
+ * 扩舍（阶段 3）：提升某物种棚容量一档，按档案 expandCost 扣款存档；到封顶拒绝。
+ */
+export type ExpandBarnResult =
+  | { ok: true; species: SpeciesId; label: string; expandCost: number; capacity: number; maxCapacity: number; money: number }
+  | { ok: false; reason: string };
+
+export function expandBarn(world: GameWorld, species: SpeciesId): ExpandBarnResult {
+  const def = speciesDef(species);
+  if (!world.animal.canExpand(species)) {
+    return { ok: false, reason: `${def.label}棚已到最大容量 ${def.maxCapacity}，不能再扩` };
+  }
+  if (world.economy.money < def.expandCost) {
+    return { ok: false, reason: `钱不够（需 ${def.expandCost} 文）` };
+  }
+
+  const r = world.animal.expandBarn(species);
+  if (!r.ok) return { ok: false, reason: r.reason };
+
+  world.economy.spend(def.expandCost);
+  saveNow(world);
+  return { ok: true, species, label: r.label, expandCost: def.expandCost, capacity: r.capacity, maxCapacity: r.maxCapacity, money: world.economy.money };
 }
 
 /** 委托交差结果：成功带报酬 / 好感 / 是否升阶；失败带界面可展示的原因 */
@@ -412,11 +515,15 @@ export type QuestResult =
  * 报酬是「牌价之上的跑腿溢价」，每日一条；好感为辅。重复交差被拒绝（已完成的委托
  * 不再出现在 active 里）。
  */
-export function fulfillQuest(world: GameWorld): QuestResult {
+export function fulfillQuest(world: GameWorld, npcId: string): QuestResult {
   const active = world.quest.active();
   if (!active) return { ok: false, reason: '今天没有待办的委托' };
 
   const t = active.template;
+  // 主人拍板：告示板只读，必须走到发布委托的邻居跟前交差。
+  if (npcId !== t.npcId) {
+    return { ok: false, reason: `这份委托要交给${requireNpc(t.npcId).name}` };
+  }
   const have = world.inventory.countOf(t.itemId);
   if (have < t.qty) {
     const item = requireItem(t.itemId);
@@ -785,6 +892,57 @@ export function createNewSlot(
   startNewGame(world);
   saveNow(world);
   // 新时空 = 新的一局：重落会话零点，否则「首次播种耗时」会从上一条时空算起
+  emitSessionStart(world.bus, true);
+  world.bus.emit('slot:entered', { slotId: r.slot.id, day: world.time.currentDay });
+  return { ok: true, slotId: r.slot.id };
+}
+
+/**
+ * 二周目继承开局（NG+）：在全新平行时空的基础上，从当前母局带走三样东西 ——
+ *  ① 一半金钱（向下取整，叠在新局启动资金之上）；
+ *  ② 背包里全部种子（与新局赠送的当季种子叠加）；
+ *  ③ 已制造的工具升级（大号水壶 / 宽刃锄头 / 宽刃镰刀 / 锋利斧头）。
+ *
+ * 其余一律不继承：地块与作物、动物、设施当日次数与再生状态、图鉴成就、技能经验、
+ * 剧情 / NPC 记忆 / 鱼图鉴、宴席状态、关系好感、出货箱暂存、委托、食槽存量、水车旗帜、
+ * 背包扩容格数、非种子存货、角色位置，全部回到新局初始态。
+ *
+ * 母局进度保留在原槽，不被抹掉；新槽是普通存档，不记录母局引用。
+ */
+export function createNewGamePlusSlot(
+  world: GameWorld,
+  name: string,
+): { ok: true; slotId: string } | { ok: false; reason: string } {
+  // 必须在重置之前采集母局遗产：startNewGame 一清空背包 / 金钱 / 升级，就什么都带不走
+  const legacy = {
+    money: world.economy.money,
+    seeds: world.inventory.seeds().map((s) => ({ ...s })),
+    upgrades: { ...upgrades },
+  };
+
+  const r = world.save.createSlot(name);
+  if (!r.ok) return r;
+
+  startNewGame(world);
+
+  // ① 一半金钱；不足 1 文则不带（gain 本身也只收正数）
+  const legacyMoney = Math.floor(legacy.money * MONEY_LEGACY_RATIO);
+  if (legacyMoney > 0) world.economy.gain(legacyMoney);
+
+  // ② 母局种子逐条带入；背包满 / 堆叠上限失败就跳过该条，不阻塞开局
+  for (const seed of legacy.seeds) {
+    world.inventory.add(seed.itemId, seed.count);
+  }
+
+  // ③ 已造的工具升级保留（startNewGame 已把四项全置 false，这里按母局覆盖回来）
+  upgrades.watering = legacy.upgrades.watering;
+  upgrades.hoe = legacy.upgrades.hoe;
+  upgrades.sickle = legacy.upgrades.sickle;
+  upgrades.axe = legacy.upgrades.axe;
+
+  world.hotbar.ensureValid(world.inventory);
+  saveNow(world);
+  // 与 createNewSlot 同一口径：新时空诞生重落会话零点
   emitSessionStart(world.bus, true);
   world.bus.emit('slot:entered', { slotId: r.slot.id, day: world.time.currentDay });
   return { ok: true, slotId: r.slot.id };

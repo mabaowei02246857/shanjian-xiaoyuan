@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 
 import { EventBus } from '../src/bus';
-import { MATERIAL_IDS, BAIT_ID, ITEM_BY_ID, PROCESSED_IDS, produceId } from '../src/data/items';
+import { MATERIAL_IDS, BAIT_ID, ITEM_BY_ID, PROCESSED_IDS, LIVESTOCK_IDS, produceId } from '../src/data/items';
 import { RECIPES, recipeById } from '../src/data/recipes';
 import { CraftSystem, type ToolUpgrades } from '../src/systems/craftSystem';
 import { InventorySystem, INVENTORY_SLOTS, CRATE_SLOTS } from '../src/systems/inventorySystem';
@@ -73,6 +73,20 @@ describe('制造 —— 材料校验与原子结算', () => {
     expect(inventory.countOf(PROCESSED_IDS.tofu)).toBe(1);
     expect(events.length).toBe(1);
     expect(events[0].itemId).toBe(PROCESSED_IDS.tofu);
+  });
+
+  it('阶段 3 火腿深加工：1 份猪肉腌熏成 1 只火腿，原料扣减成品入包', () => {
+    const { inventory, craft, bus } = makeCraft();
+    inventory.add(LIVESTOCK_IDS.pork, 1);
+
+    const events = collect(bus, 'craft:done');
+    const result = craft.craft('ham');
+
+    expect(result.ok).toBe(true);
+    expect(inventory.countOf(LIVESTOCK_IDS.pork)).toBe(0);
+    expect(inventory.countOf(PROCESSED_IDS.ham)).toBe(1);
+    expect(events.length).toBe(1);
+    expect(events[0].itemId).toBe(PROCESSED_IDS.ham);
   });
 
   it('容量用满之后会明确拒绝并给出引导文案（需求 12）', () => {
@@ -152,6 +166,10 @@ describe('制造 —— 材料校验与原子结算', () => {
       for (const c of r.cost) {
         expect(ITEM_BY_ID.has(c.itemId)).toBe(true);
         expect(c.qty).toBeGreaterThan(0);
+      }
+      if (r.outcome.kind === 'item') {
+        expect(ITEM_BY_ID.has(r.outcome.itemId)).toBe(true);
+        expect(r.outcome.qty).toBeGreaterThan(0);
       }
     }
   });

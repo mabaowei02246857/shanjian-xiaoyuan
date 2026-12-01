@@ -83,6 +83,45 @@ describe('SaveSystem —— 写入与读取', () => {
     expect(loaded!.farm.plots).toHaveLength(snap.farm.plots.length);
   });
 
+  it('畜牧存档保留 collectedToday，读档后不会把当天已收的蛋补回来', () => {
+    const w = makeWorld();
+    const snap: SaveSnapshot = {
+      ...snapshotOf(w),
+      animals: {
+        day: 1,
+        animals: {
+          'chicken-1': { species: 'chicken', mood: 2, fedDay: 0, yield: 0, yieldDay: 1, sold: false, collectedToday: true },
+        },
+      },
+    };
+    w.save.save(snap);
+    const loaded = w.save.load();
+    expect(loaded!.animals!.animals['chicken-1'].collectedToday).toBe(true);
+    const exported = JSON.parse(w.save.exportJSON()!);
+    expect(exported.animals.animals['chicken-1'].collectedToday).toBe(true);
+  });
+
+  it('各棚容量（阶段 3）随存档往返保留，非法数值被归一化钳掉', () => {
+    const w = makeWorld();
+    const snap: SaveSnapshot = {
+      ...snapshotOf(w),
+      animals: {
+        day: 1,
+        capacity: { chicken: 7, pig: 2, cow: 1, dragon: 3, chickenBad: -2 },
+        animals: {
+          'chicken-1': { species: 'chicken', mood: 2, fedDay: 0, yield: 0, yieldDay: 1, sold: false, collectedToday: false },
+        },
+      },
+    };
+    w.save.save(snap);
+    const loaded = w.save.load();
+    expect(loaded!.animals!.capacity).toMatchObject({ chicken: 7, pig: 2, cow: 1 });
+    expect(loaded!.animals!.capacity!.dragon).toBeUndefined();
+
+    const exported = JSON.parse(w.save.exportJSON()!);
+    expect(exported.animals.capacity).toMatchObject({ chicken: 7, pig: 2, cow: 1 });
+  });
+
   it('写入与读取分别广播 save:written / save:loaded', () => {
     const w = makeWorld();
     const written = collect(w.bus, 'save:written');

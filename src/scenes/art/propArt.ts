@@ -10,6 +10,9 @@
  * 调用方直接按世界像素摆放，不再二次 setScale。
  */
 import bambooUrl from '../../assets/props/bamboo.png?inline';
+import barnChickenUrl from '../../assets/props/barn-chicken.png?inline';
+import barnCowUrl from '../../assets/props/barn-cow.png?inline';
+import barnPigUrl from '../../assets/props/barn-pig.png?inline';
 import caveFloorUrl from '../../assets/props/cave-floor.png?inline';
 import bridgePropUrl from '../../assets/props/bridge.png?inline';
 import chickenPropUrl from '../../assets/props/chicken.png?inline';
@@ -17,7 +20,6 @@ import cowPropUrl from '../../assets/props/cow.png?inline';
 import eggPropUrl from '../../assets/props/egg.png?inline';
 import jarUrl from '../../assets/props/jar.png?inline';
 import nestPropUrl from '../../assets/props/nest.png?inline';
-import lanternUrl from '../../assets/props/lantern.png?inline';
 import npcChenUrl from '../../assets/props/npc-chen.png?inline';
 import npcManUrl from '../../assets/props/npc-man.png?inline';
 import npcYunUrl from '../../assets/props/npc-yun.png?inline';
@@ -26,7 +28,6 @@ import portraitChenUrl from '../../assets/props/portrait-chen.png?inline';
 import portraitManUrl from '../../assets/props/portrait-man.png?inline';
 import portraitYunUrl from '../../assets/props/portrait-yun.png?inline';
 import rackUrl from '../../assets/props/rack.png?inline';
-import stallUrl from '../../assets/props/stall.png?inline';
 import trayUrl from '../../assets/props/tray.png?inline';
 import treeOakUrl from '../../assets/props/tree-oak.png?inline';
 import treePineUrl from '../../assets/props/tree-pine.png?inline';
@@ -44,10 +45,25 @@ import haybaleUrl from '../../assets/props/haybale.png?inline';
 import plantUrl from '../../assets/props/plant.png?inline';
 import scarecrowUrl from '../../assets/props/scarecrow.png?inline';
 import sideboardUrl from '../../assets/props/sideboard.png?inline';
-import stageUrl from '../../assets/props/stage.png?inline';
 import tableUrl from '../../assets/props/table.png?inline';
 import wardrobeUrl from '../../assets/props/wardrobe.png?inline';
 import waterjarUrl from '../../assets/props/waterjar.png?inline';
+import stoolUrl from '../../assets/props/stool.png?inline';
+import teatableUrl from '../../assets/props/teatable.png?inline';
+import cushionUrl from '../../assets/props/cushion.png?inline';
+import ricejarUrl from '../../assets/props/ricejar.png?inline';
+import grainstoreUrl from '../../assets/props/grainstore.png?inline';
+import firewoodUrl from '../../assets/props/firewood.png?inline';
+import oillampUrl from '../../assets/props/oillamp.png?inline';
+import teaserviceUrl from '../../assets/props/teaservice.png?inline';
+import bucketUrl from '../../assets/props/bucket.png?inline';
+import scrollUrl from '../../assets/props/scroll.png?inline';
+import bambooBlindUrl from '../../assets/props/bamboo-blind.png?inline';
+import hangGarlandUrl from '../../assets/props/hang-garland.png?inline';
+import benchUrl from '../../assets/props/bench.png?inline';
+import woodchestUrl from '../../assets/props/woodchest.png?inline';
+import basketUrl from '../../assets/props/basket.png?inline';
+import winejarUrl from '../../assets/props/winejar.png?inline';
 
 export interface PropArtAsset {
   key: string;
@@ -68,12 +84,6 @@ export const PROP_BAMBOO: PropArtAsset = { key: 'sjy-prop-bamboo', url: bambooUr
 
 /** 木制水车：渡口引水用，轮子会转 */
 export const PROP_WATERWHEEL: PropArtAsset = { key: 'sjy-prop-waterwheel', url: waterwheelUrl };
-
-/** 红灯笼：挂在集市摊棚的檐杆下 */
-export const PROP_LANTERN: PropArtAsset = { key: 'sjy-prop-lantern', url: lanternUrl };
-
-/** 乡集布棚摊（米瓦 + 靛蓝布顶、筐菜、木案、秤杆）：替代原来的三顶色条伞 */
-export const PROP_STALL: PropArtAsset = { key: 'sjy-prop-stall', url: stallUrl };
 
 /** 可砍阔叶树（树疤 + 团簇树冠 + 根部短草）：树林的两个变体之一 */
 export const PROP_TREE_OAK: PropArtAsset = { key: 'sjy-prop-tree-oak', url: treeOakUrl };
@@ -126,6 +136,17 @@ export const PROP_COW: PropArtAsset = { key: 'sjy-prop-cow', url: cowPropUrl };
 export const PROP_PIG: PropArtAsset = { key: 'sjy-prop-pig', url: pigPropUrl };
 export const PROP_CHICKEN: PropArtAsset = { key: 'sjy-prop-chicken', url: chickenPropUrl };
 
+/**
+ * 院子西侧三座畜棚（2026-11-24 AI 生图重做）。
+ *
+ * 原先是 `makeHouseVariant` 用同一张木屋轮廓换屋顶/墙色，三棚只靠颜色区分。
+ * 现在各给一张 128×112 的透明底棚体插画：茅草鸡棚、赤陶瓦猪棚、苔瓦牛棚，
+ * 都带粗描边与木/草细节，与院里的家畜、器物插画同一套语言。缺图时仍回退木屋变体。
+ */
+export const PROP_BARN_CHICKEN: PropArtAsset = { key: 'sjy-prop-barn-chicken', url: barnChickenUrl };
+export const PROP_BARN_PIG: PropArtAsset = { key: 'sjy-prop-barn-pig', url: barnPigUrl };
+export const PROP_BARN_COW: PropArtAsset = { key: 'sjy-prop-barn-cow', url: barnCowUrl };
+
 /** 院中池塘上的中式小板桥：原来的 style/bridge 是像素帧，缩 0.68 后满桥面都是方块 */
 export const PROP_BRIDGE: PropArtAsset = { key: 'sjy-prop-bridge', url: bridgePropUrl };
 
@@ -144,10 +165,39 @@ export const PROP_CABINET: PropArtAsset = { key: 'sjy-prop-cabinet', url: cabine
 export const PROP_SIDEBOARD: PropArtAsset = { key: 'sjy-prop-sideboard', url: sideboardUrl };
 export const PROP_WATERJAR: PropArtAsset = { key: 'sjy-prop-waterjar', url: waterjarUrl };
 export const PROP_PLANT: PropArtAsset = { key: 'sjy-prop-plant', url: plantUrl };
+
+/**
+ * 室内新增陈设四组（2026-11-25 AI 生图补品类）。
+ *
+ * 屋内横向铺满 3200px（100 格）可走区，原有八件家具在中段 1700–2400px 留下
+ * 一整段约 700px 的空地，三间邻居屋更只有床、桌、柜、地毯。这十二件按四组
+ * 补进去：坐具茶几 / 粮储收纳 / 生活器物 / 墙面装饰，都是透明底、扁平暖木色、
+ * 粗深褐描边的同一套画风。尺寸按调用处世界像素出图（40–76 高），不再 setScale。
+ */
+/** 坐具茶几：木矮凳 / 矮方几 / 草编蒲团 */
+export const PROP_STOOL: PropArtAsset = { key: 'sjy-prop-stool', url: stoolUrl };
+export const PROP_TEATABLE: PropArtAsset = { key: 'sjy-prop-teatable', url: teatableUrl };
+export const PROP_CUSHION: PropArtAsset = { key: 'sjy-prop-cushion', url: cushionUrl };
+/** 粮储收纳：陶米缸 / 竹编粮囤 / 劈柴垛 */
+export const PROP_RICEJAR: PropArtAsset = { key: 'sjy-prop-ricejar', url: ricejarUrl };
+export const PROP_GRAINSTORE: PropArtAsset = { key: 'sjy-prop-grainstore', url: grainstoreUrl };
+export const PROP_FIREWOOD: PropArtAsset = { key: 'sjy-prop-firewood', url: firewoodUrl };
+/** 生活器物：陶油灯 / 茶具托盘 / 水桶扁担 */
+export const PROP_OILLAMP: PropArtAsset = { key: 'sjy-prop-oillamp', url: oillampUrl };
+export const PROP_TEASERVICE: PropArtAsset = { key: 'sjy-prop-teaservice', url: teaserviceUrl };
+export const PROP_BUCKET: PropArtAsset = { key: 'sjy-prop-bucket', url: bucketUrl };
+/** 墙面装饰：中堂挂画 / 竹帘 / 五谷挂饰 */
+export const PROP_SCROLL: PropArtAsset = { key: 'sjy-prop-scroll', url: scrollUrl };
+export const PROP_BAMBOO_BLIND: PropArtAsset = { key: 'sjy-prop-bamboo-blind', url: bambooBlindUrl };
+export const PROP_HANG_GARLAND: PropArtAsset = { key: 'sjy-prop-hang-garland', url: hangGarlandUrl };
+
+/** 第二批四件（2026-11-25）：木长凳 / 带锁老木箱 / 竹编笸箩 / 陶酒坛 —— 补室内中后段稀薄的一段 */
+export const PROP_BENCH: PropArtAsset = { key: 'sjy-prop-bench', url: benchUrl };
+export const PROP_WOODCHEST: PropArtAsset = { key: 'sjy-prop-woodchest', url: woodchestUrl };
+export const PROP_BASKET: PropArtAsset = { key: 'sjy-prop-basket', url: basketUrl };
+export const PROP_WINEJAR: PropArtAsset = { key: 'sjy-prop-winejar', url: winejarUrl };
 /** 洞内碎石裂岩地面平铺纹理（320×320）：替代 createCave 的程序化泥地底色与隔行深浅 */
 export const PROP_CAVE_FLOOR: PropArtAsset = { key: 'sjy-prop-cave-floor', url: caveFloorUrl };
-/** 村中戏台（160×100）：替代戏台台基/四柱/顶棚/幕布色块 */
-export const PROP_STAGE: PropArtAsset = { key: 'sjy-prop-stage', url: stageUrl };
 /** 矿洞户外岩坡背景（320×96）：替代洞口后方灰蓝岩壁长条色块；洞口与门框由门户层画 */
 export const PROP_HILLSIDE: PropArtAsset = { key: 'sjy-prop-hillside', url: hillsideUrl };
 /** 农田稻草人（竖长）：替代田东侧立杆横架衣片草帽的程序化色块 */
@@ -170,14 +220,15 @@ export const PROP_ART_LIST: PropArtAsset[] = [
   PROP_RACK,
   PROP_BAMBOO,
   PROP_WATERWHEEL,
-  PROP_LANTERN,
-  PROP_STALL,
   PROP_TREE_OAK,
   PROP_TREE_PINE,
   ...NPC_ART_LIST,
   PROP_COW,
   PROP_PIG,
   PROP_CHICKEN,
+  PROP_BARN_CHICKEN,
+  PROP_BARN_PIG,
+  PROP_BARN_COW,
   PROP_BRIDGE,
   PROP_NEST,
   PROP_EGG,
@@ -189,8 +240,23 @@ export const PROP_ART_LIST: PropArtAsset[] = [
   PROP_SIDEBOARD,
   PROP_WATERJAR,
   PROP_PLANT,
+  PROP_STOOL,
+  PROP_TEATABLE,
+  PROP_CUSHION,
+  PROP_RICEJAR,
+  PROP_GRAINSTORE,
+  PROP_FIREWOOD,
+  PROP_OILLAMP,
+  PROP_TEASERVICE,
+  PROP_BUCKET,
+  PROP_SCROLL,
+  PROP_BAMBOO_BLIND,
+  PROP_HANG_GARLAND,
+  PROP_BENCH,
+  PROP_WOODCHEST,
+  PROP_BASKET,
+  PROP_WINEJAR,
   PROP_CAVE_FLOOR,
-  PROP_STAGE,
   PROP_HILLSIDE,
   PROP_SCARECROW,
   PROP_HAYBALE,

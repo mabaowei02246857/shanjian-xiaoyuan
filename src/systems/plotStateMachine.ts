@@ -84,7 +84,7 @@ export function transition(from: PlotLifecycle, action: PlotAction): TransitionR
  * plantedDay / wateredDays 四个原始字段，状态是算出来的，不额外存储 ——
  * 避免出现「存下来的状态」与「实际生长情况」不一致这种最难排查的 bug。
  */
-export function plotLifecycle(plot: PlotState, today: number): PlotLifecycle {
+export function plotLifecycle(plot: PlotState, today: number, wiltTolerance = 0): PlotLifecycle {
   if (!plot.tilled) return 'wild';
   if (plot.cropId === null || plot.plantedDay === null) return 'tilled';
 
@@ -92,7 +92,7 @@ export function plotLifecycle(plot: PlotState, today: number): PlotLifecycle {
   // 作物编号无法识别时按空地处理而不抛错 —— 存档损坏不应导致游戏无法启动
   if (!crop) return 'tilled';
 
-  const stage = getStage(crop, plot.plantedDay, plot.wateredDays, today);
+  const stage = getStage(crop, plot.plantedDay, plot.wateredDays, today, wiltTolerance);
   if (stage === 'wilted') return 'wilted';
   if (stage === 'mature') return 'harvestable';
   return 'growing';

@@ -5,6 +5,9 @@ import { LIVESTOCK_IDS, MATERIAL_IDS, WILD_IDS } from '../src/data/items';
 import {
   addFeedToTrough,
   collectAnimalProduct,
+  collectCoopNestEgg,
+  coopEggNestCount,
+  coopNestYield,
   feedAnimalsFromTrough,
   sellAnimal,
 } from '../src/session';
@@ -156,5 +159,74 @@ describe('B3 阶段 2 食槽编排流程', () => {
     const second = makeWorld();
     second.feeder.load(snap);
     expect(second.feeder.total).toBe(2);
+  });
+});
+
+describe('院子西侧鸡窝与畜牧产出合并（2026-11-24 迁回院西）', () => {
+  it('未喂鸡也每天各下一枚基础蛋；收走一窝后该窝清零', () => {
+    const { world } = makeWorld();
+    expect(coopEggNestCount(world)).toBe(5);
+    for (let i = 0; i < 5; i += 1) expect(coopNestYield(world, i)).toBe(1);
+
+    const r = collectCoopNestEgg(world, 0);
+    expect(r.ok).toBe(true);
+    expect(coopNestYield(world, 0)).toBe(0);
+    expect(coopEggNestCount(world)).toBe(4);
+    expect(collectCoopNestEgg(world, 0).ok).toBe(false);
+  });
+
+  it('喂过精料、次日该窝多下一枚；收窝入包并清空该鸡配额', () => {
+    const { world, animal, time, inventory } = makeWorld();
+    animal.feed('chicken-1', MATERIAL_IDS.feed);
+    time.advanceDayManually();
+
+    expect(coopEggNestCount(world)).toBe(5);
+    expect(coopNestYield(world, 0)).toBe(2);
+    expect(coopNestYield(world, 1)).toBe(1);
+
+    const before = inventory.countOf(WILD_IDS.egg);
+    const r = collectCoopNestEgg(world, 0);
+    expect(r.ok).toBe(true);
+    if (r.ok) {
+      expect(r.itemId).toBe(WILD_IDS.egg);
+      expect(r.qty).toBe(2);
+    }
+    expect(inventory.countOf(WILD_IDS.egg)).toBe(before + 2);
+    expect(animal.byId('chicken-1')!.yield).toBe(0);
+    expect(coopEggNestCount(world)).toBe(4);
+
+    // 同一窝不能收第二次，也不接受不存在的窝位
+    expect(collectCoopNestEgg(world, 0).ok).toBe(false);
+    expect(collectCoopNestEgg(world, 5).ok).toBe(false);
+  });
+
+  it('鸡卖掉后，它对应的窝不再有蛋', () => {
+    const { world, animal, time } = makeWorld();
+    animal.feed('chicken-2', MATERIAL_IDS.hay);
+    time.advanceDayManually();
+    expect(coopNestYield(world, 1)).toBe(1);
+
+    sellAnimal(world, 'chicken-2');
+    expect(coopNestYield(world, 1)).toBe(0);
+    expect(collectCoopNestEgg(world, 1).ok).toBe(false);
+  });
+
+  it('添购的新鸡占顺延窝位，可在窝边收蛋（2026-11-29 完备化）', () => {
+    const { world, animal, inventory } = makeWorld();
+    // 初始 5 只鸡占满 baseCapacity，先扩舍再添 chicken-6
+    expect(animal.expandBarn('chicken').ok).toBe(true);
+    const bought = animal.buyAnimal('chicken');
+    expect(bought.ok).toBe(true);
+    if (bought.ok) expect(bought.animalId).toBe('chicken-6');
+
+    // chicken-6 ↔ 窝位 index 5（chicken-1..10 稳定序号映射）；当天挂一枚基础蛋
+    expect(coopNestYield(world, 5)).toBe(1);
+    expect(coopEggNestCount(world)).toBe(6);
+
+    const before = inventory.countOf(WILD_IDS.egg);
+    const r = collectCoopNestEgg(world, 5);
+    expect(r.ok).toBe(true);
+    expect(coopNestYield(world, 5)).toBe(0);
+    expect(inventory.countOf(WILD_IDS.egg)).toBe(before + 1);
   });
 });

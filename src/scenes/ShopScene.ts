@@ -1,7 +1,7 @@
 import Phaser from 'phaser';
 
 import { bus } from '../bus';
-import { BUTTON_MIN_HEIGHT, FONT_FAMILY, VIEW_HEIGHT, VIEW_WIDTH } from '../config';
+import { FONT_FAMILY, VIEW_HEIGHT, VIEW_WIDTH } from '../config';
 import { buyBait, buyFertilizer, buyMaterialPack, buybackQty, economy, inventory, time } from '../context';
 import { CROPS, CROP_BY_ID } from '../data/crops';
 import { BAIT_ID, FERTILIZER_ID, ITEM_BY_ID, seedId, type ItemConfig } from '../data/items';
@@ -11,6 +11,7 @@ import type { MaterialPackKind } from '../data/services';
 import { addText, applyModalScale } from './renderScale';
 import { PRODUCE_ART, SEED_ART } from './art/cropArt';
 import { ITEM_ART } from './art/itemArt';
+import { attachQualityBadge, qualityTextColor } from './art/quality';
 import { UI } from './ui/theme';
 
 /**
@@ -26,17 +27,19 @@ import { UI } from './ui/theme';
  * 「以世界状态回声替代文字教程」的主张。
  */
 
-const PANEL = { x: 110, y: 92, w: 740, h: 436 };
+const PANEL = { x: 110, y: 92, w: 740, h: 474 };
 const COL_GAP = 16;
 const COL_W = (PANEL.w - 24 * 2 - COL_GAP) / 2;
 const LEFT_X = PANEL.x + 24;
 const RIGHT_X = LEFT_X + COL_W + COL_GAP;
 const HEADER_Y = PANEL.y + 76;
 const ROW_TOP = HEADER_Y + 30;
-const ROW_H = 42;
-const MAX_ROWS = 6;
+// 行高 50、行背景/热区 44：对齐 Fitts 最小舒适点击目标 44px（建议 §四·4）；
+// 行间距 6px 保证相邻行热区不重叠，避免买/卖邻键误触。
+const ROW_H = 50;
+const MAX_ROWS = 7;
 const ROW_BTN_W = 54;
-const ROW_BTN_H = Math.max(BUTTON_MIN_HEIGHT - 6, 34);
+const ROW_BTN_H = 44;
 /** 行内物品图标：源图 96×96，缩到 28px 高 */
 const ROW_ICON = 28;
 const ROW_ICON_SCALE = ROW_ICON / 96;
@@ -194,12 +197,13 @@ export class ShopScene extends Phaser.Scene {
     // 想换钱就拿到这儿卖 —— 与收成走同一条「卖 1 / 全卖」路径
     const sellable = [...inventory.produces(), ...inventory.materials()];
 
-    // 买列：消耗品（鱼饵、肥料）+ 材料补给包（木料、石料），其后才是当季种子
+    // 买列：消耗品（鱼饵、肥料）+ 草料 / 木料 / 石料补给，其后才是当季种子
     this.renderBaitRow();
     this.renderFertilizerRow();
+    this.renderMaterialPackRow('hay');
     this.renderMaterialPackRow('wood');
     this.renderMaterialPackRow('stone');
-    this.renderBuySeeds(buyable.map((c) => seedId(c.id)), 4);
+    this.renderBuySeeds(buyable.map((c) => seedId(c.id)), 5);
     // 卖列第一行是阿云当日紧俏作物的溢价收购，其后是牌价收成 / 物资
     this.renderBuybackRow();
     this.renderSellColumn(sellable.map((s) => s.itemId), 1);
@@ -239,20 +243,26 @@ export class ShopScene extends Phaser.Scene {
     this.addRowButton(LEFT_X + COL_W - 128, rowY, '买 1', COLOR_BTN_BUY, () => this.buyFertilizerOne());
   }
 
-  /** 买列第三 / 四行：木料、石料补给包，走买材料包编排（后期盈余的省力出口） */
+  /** 买列：草料 / 木料 / 石料补给，走买材料包编排（后期盈余的省力出口；草料是畜牧必需） */
   private renderMaterialPackRow(kind: MaterialPackKind): void {
     const pack = MATERIAL_PACKS[kind];
     const item = ITEM_BY_ID.get(pack.itemId);
     if (!item) return;
 
-    const rowIndex = kind === 'wood' ? 2 : 3;
-    const rowY = ROW_TOP + rowIndex * ROW_H;
+    const rowIndex: Record<MaterialPackKind, number> = { hay: 2, wood: 3, stone: 4 };
+    const rowY = ROW_TOP + rowIndex[kind] * ROW_H;
     this.addRowBackground(LEFT_X, rowY);
     const hasIcon = this.addRowIcon(LEFT_X + 8, rowY, item);
     const textX = LEFT_X + (hasIcon ? ROW_TEXT_X : ROW_TEXT_PLAIN);
-    this.addRowText(textX, rowY, `${item.name}包`, UI.font.text);
+    const isPack = kind !== 'hay';
+    this.addRowText(textX, rowY, isPack ? `${item.name}包` : item.name, UI.font.text);
     this.addRowPrice(LEFT_X + COL_W - 200, rowY, `${pack.price} 文`);
-    this.addRowSubText(textX, rowY, `含 ${pack.qty} 份${item.name}（省力补给）`, UI.font.greenInk);
+    this.addRowSubText(
+      textX,
+      rowY,
+      kind === 'hay' ? '牲口基础饲料' : `含 ${pack.qty} 份${item.name}（省力补给）`,
+      UI.font.greenInk,
+    );
 
     this.addRowButton(LEFT_X + COL_W - 128, rowY, '买 1', COLOR_BTN_BUY, () => this.buyMaterialPackOne(kind));
   }
@@ -333,7 +343,10 @@ export class ShopScene extends Phaser.Scene {
       this.addRowBackground(RIGHT_X, rowY);
       const hasIcon = this.addRowIcon(RIGHT_X + 8, rowY, item);
       const textX = RIGHT_X + (hasIcon ? ROW_TEXT_X : ROW_TEXT_PLAIN);
-      this.addRowText(textX, rowY, item.name, UI.font.text);
+      const iconCx = RIGHT_X + 8 + ROW_ICON / 2;
+      const iconCy = rowY + (ROW_H - 6) / 2;
+      attachQualityBadge(this, this.dynamic, iconCx, iconCy, ROW_ICON, itemId);
+      this.addRowText(textX, rowY, item.name, qualityTextColor(itemId) ?? UI.font.text);
       this.addRowPrice(RIGHT_X + COL_W - 200, rowY, `${item.price} 文`);
       this.addRowSubText(textX, rowY, `有 ${have} 份`, UI.font.goldInk);
 
@@ -371,19 +384,19 @@ export class ShopScene extends Phaser.Scene {
 
   private addRowText(x: number, rowY: number, text: string, color: string): void {
     this.dynamic.add(
-      addText(this, x, rowY + 8, text, { fontFamily: FONT_FAMILY, fontSize: '14px', color }),
+      addText(this, x, rowY + 10, text, { fontFamily: FONT_FAMILY, fontSize: '14px', color }),
     );
   }
 
   private addRowSubText(x: number, rowY: number, text: string, color: string): void {
     this.dynamic.add(
-      addText(this, x, rowY + 25, text, { fontFamily: FONT_FAMILY, fontSize: '11px', color }),
+      addText(this, x, rowY + 28, text, { fontFamily: FONT_FAMILY, fontSize: '11px', color }),
     );
   }
 
   private addRowPrice(x: number, rowY: number, text: string): void {
     this.dynamic.add(
-      addText(this, x, rowY + 12, text, {
+      addText(this, x, rowY + 14, text, {
         fontFamily: FONT_FAMILY,
         fontSize: '14px',
         color: UI.font.goldInk,

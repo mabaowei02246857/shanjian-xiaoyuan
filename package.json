@@ -17,6 +17,7 @@
     "test:watch": "vitest",
     "test:e2e": "node scripts/smoke.mjs",
     "capture": "node scripts/capture-ui.mjs",
+    "capture:ui": "node scripts/capture-ui.mjs",
     "analyze": "node scripts/analyze-analytics.mjs"
   },
   "dependencies": {

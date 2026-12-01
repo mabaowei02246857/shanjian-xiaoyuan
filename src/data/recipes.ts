@@ -1,4 +1,4 @@
-import { BAIT_ID, FISH_ID, MATERIAL_IDS, PROCESSED_IDS, WILD_IDS, produceId } from './items';
+import { BAIT_ID, FISH_ID, LIVESTOCK_IDS, MATERIAL_IDS, PROCESSED_IDS, WILD_IDS, produceId } from './items';
 
 /**
  * 制造配方（需求 13）—— 数据层，只描述「用什么换什么」。
@@ -114,6 +114,13 @@ export const RECIPES: readonly Recipe[] = [
     desc: '1 份鲜鱼风干，便于存放',
     cost: [{ itemId: FISH_ID, qty: 1 }],
     outcome: { kind: 'item', itemId: PROCESSED_IDS.fishDried, qty: 1 },
+  },
+  {
+    id: 'ham',
+    name: '火腿',
+    desc: '1 份猪肉腌熏深加工，耐存价高（阶段 3）',
+    cost: [{ itemId: LIVESTOCK_IDS.pork, qty: 1 }],
+    outcome: { kind: 'item', itemId: PROCESSED_IDS.ham, qty: 1 },
   },
   {
     id: 'livestock-hay',

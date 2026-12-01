@@ -20,7 +20,8 @@ export type Milestone =
   | 'tilled' // 首次锄地
   | 'planted' // 首次播种
   | 'watered' // 首次浇水
-  | 'harvested'; // 首次收获
+  | 'harvested' // 首次收获
+  | 'upgradedTool'; // 首次打造任一农具升级（水壶 / 宽刃锄头 / 宽刃镰刀 / 锋利斧头）
 
 /** 指引所处阶段：新手教学段 / 终局目标段 */
 export type GuidePhase = 'newbie' | 'festival';
@@ -64,7 +65,16 @@ export function currentGuide(
     return { phase: 'newbie', text: '等作物成熟，成熟后收获' };
   }
 
-  // 农事循环跑通 → 转向终局目标
+  // 农事循环跑通 → 可选强化：还没打造过任何农具升级时，提示去制造面板改造农具；
+  // 升级是可选增益（不影响丰收宴判定），造过任意一项后即转入终局目标段。
+  if (!milestones.has('upgradedTool')) {
+    return {
+      phase: 'newbie',
+      text: '可去制造面板升级农具：宽刃锄头、宽刃镰刀、锋利斧头更省力',
+    };
+  }
+
+  // 农具升级过（或无需强化）→ 转向终局目标
   if (!festival.won) {
     const next = festival.requirements.find((r) => !r.met);
     if (next) {
@@ -89,7 +99,9 @@ export function firstActionReward(milestone: Milestone): string | null {
     case 'watered':
       return '浇过水了，等它慢慢成熟';
     case 'harvested':
-      return '第一茬收成到手，可以去集市卖掉换钱';
+      return '第一茬收成到手，可以去货郎那儿卖掉换钱';
+    case 'upgradedTool':
+      return '农具升级好了，干活更顺手';
     default:
       return null;
   }

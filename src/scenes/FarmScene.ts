@@ -5,6 +5,7 @@ import {
   FONT_FAMILY,
   GRID_ORIGIN_Y,
   TILE,
+  VIEW_WIDTH,
   WORLD_HEIGHT,
   WORLD_WIDTH,
 } from '../config';
@@ -15,15 +16,16 @@ import {
   viewportHeight,
   viewportWidth,
 } from '../layout';
-import { advanceOneDay, addFeedToTrough, animal, feedAnimalsFromTrough, feeder, facility, farm, fishJournal, hotbar, inventory, npcSchedule, startupBoot, saveNow, story, time, weather } from '../context';
+import { advanceOneDay, addFeedToTrough, animal, enterSlot, feedAnimalsFromTrough, feeder, facility, farm, fishJournal, hotbar, inventory, npcSchedule, startupBoot, saveNow, story, time, weather, world } from '../context';
 import { FACILITIES, type Facility } from '../data/facilities';
 import { TINY_FARM_SHEET } from '../data/assets';
 import { HUD_BOTTOM_H } from './bottomBarLayout';
 import { CROP_BY_ID } from '../data/crops';
-import { storyNodeById } from '../data/story';
+import { openingNodeOfAct, storyNodeById } from '../data/story';
+import { passiveFactor } from '../data/skills';
 import { NPCS } from '../data/npcs';
 import { BAIT_ID, FISH_ID, ITEM_BY_ID } from '../data/items';
-import { type SpeciesId } from '../data/animals';
+import { moodVisual, type SpeciesId } from '../data/animals';
 import { FISHING_TOOL, TOOLS_BY_ID, type ToolId } from '../data/tools';
 import {
   CAST_CHARGE_MS,
@@ -52,11 +54,11 @@ import {
   DOOR_YARD,
   FARM_TILE_X,
   FARM_TILE_Y,
-  COOP_RECT,
-  COOP_GATE,
+  LIVESTOCK_RECT,
+  LIVESTOCK_BARN_RECTS,
+  LIVESTOCK_PEN_GATE,
   CAVE_RECT,
   DOCK_RECT,
-  MARKET_STALL_RECT,
   VILLAGE_STALL_RECT,
   NEIGHBOR_ROOMS,
   ORCHARD_RECT,
@@ -67,16 +69,21 @@ import {
   WORKSHOP_RECT,
   NPC_SCHEDULE_SPOTS,
   NPC_SPOTS,
+  QUEST_BOARD,
+  DELIVERY_BOX,
   RIVERBANK_RECT,
   ROOM_RECT,
   WATER_RECT,
   FIELD_PIXEL_RECT,
   FIELD_PLOT_TILE,
+  gridOfPixel,
+  isInteriorCell,
   isWalkableTile,
   regionAtPlayer,
   regionFirstRow,
   regionOfRow,
   regionTop,
+  REGIONS,
 } from '../data/worldMap';
 import type { RegionId } from '../data/worldMap';
 import {
@@ -92,7 +99,7 @@ import {
 import type { SeasonColors } from '../data/seasons';
 import { SEASONS } from '../data/seasons';
 import type { WeatherType } from '../data/weather';
-import { flags } from '../session';
+import { collectCoopNestEgg, coopEggNestCount, coopHenCount, coopNestYield, flags } from '../session';
 import { getStage } from '../systems/cropSystem';
 import { DEBRIS_MATERIAL } from '../systems/farmSystem';
 import { upgrades } from '../session';
@@ -109,6 +116,7 @@ import {
   makeHouseVariant,
   makeNpcTextures,
   makePickupTextures,
+  makeReedTexture,
   makeRockTexture,
   makeSceneryTextures,
   makeSoilTexture,
@@ -125,7 +133,7 @@ import {
   prepareSheetTexture,
 } from './art';
 import { addText, applyRenderScale } from './renderScale';
-import { PALETTE as ENV } from '../data/palette';
+import { PALETTE as ENV, lerpColor } from '../data/palette';
 import houseStyleUrl from '../assets/style/house.png?inline';
 import oakTreeStyleUrl from '../assets/style/oak-tree.png?inline';
 import oakTreeSmallStyleUrl from '../assets/style/oak-tree-small.png?inline';
@@ -143,6 +151,9 @@ import {
   NPC_ART,
   PORTRAIT_ART_LIST,
   PROP_ART_LIST,
+  PROP_BARN_CHICKEN,
+  PROP_BARN_COW,
+  PROP_BARN_PIG,
   PROP_BAMBOO,
   PROP_BED,
   PROP_BOOKSHELF,
@@ -158,7 +169,6 @@ import {
   PROP_FRAME_WOOD,
   PROP_HILLSIDE,
   PROP_JAR,
-  PROP_LANTERN,
   PROP_NEST,
   PROP_PIG,
   PROP_PLANT,
@@ -166,8 +176,6 @@ import {
   PROP_HAYBALE,
   PROP_SCARECROW,
   PROP_SIDEBOARD,
-  PROP_STAGE,
-  PROP_STALL,
   PROP_TABLE,
   PROP_TRAY,
   PROP_TREE_OAK,
@@ -175,6 +183,22 @@ import {
   PROP_WARDROBE,
   PROP_WATERJAR,
   PROP_WATERWHEEL,
+  PROP_BAMBOO_BLIND,
+  PROP_BUCKET,
+  PROP_CUSHION,
+  PROP_FIREWOOD,
+  PROP_GRAINSTORE,
+  PROP_HANG_GARLAND,
+  PROP_OILLAMP,
+  PROP_RICEJAR,
+  PROP_SCROLL,
+  PROP_STOOL,
+  PROP_TEASERVICE,
+  PROP_TEATABLE,
+  PROP_BENCH,
+  PROP_WOODCHEST,
+  PROP_BASKET,
+  PROP_WINEJAR,
 } from './art/propArt';
 
 // ---------------------------------------------------------------------------
@@ -198,22 +222,33 @@ const YARD_TEXTURE = {
 } as const;
 
 /**
- * 栏内各牲口的固定站位（世界格）。避开五个鸡窝位、左沿小门与四周栏线：
- * 窝位 (32,17)(33,18)(34,16)(36,17)(37,18)，小门 (31,17)。
- * 站位与档案实例一一对应；售出后该格自然空出，不补新牲口。
+ * 院子西侧畜棚区各牲口的固定站位（世界格）。2026-11-24 从村东迁回：
+ * 三棚贴着世界西缘上下排开，鸡棚在前、猪棚居中、牛棚在后；东侧 x4..8 是共用走道。
+ * 鸡站在蛋窝下方，猪牛站在各自棚前；食槽在鸡群与猪棚之间的空档，从棚前走一步就能放料。
  */
-const ANIMAL_SPOTS: Readonly<Record<string, { x: number; y: number }>> = {
-  'cow-1': { x: 36, y: 15 },
-  'pig-1': { x: 35, y: 18 },
-  'chicken-1': { x: 33, y: 15 },
-  'chicken-2': { x: 34, y: 15 },
-  'chicken-3': { x: 32, y: 16 },
-  'chicken-4': { x: 37, y: 16 },
-  'chicken-5': { x: 33, y: 17 },
+/**
+ * 各物种的棚前站位槽位（阶段 3 扩充）：前几位是开局固定位，后面是买动物后补的空位。
+ * 槽位都在东侧走道 x5..8，不压棚身、不压蛋窝（y5/6）与公共食槽 (7,9)；
+ * 同物种在栏动物按顺序落位，超出槽位数量时叠在最后一格兜底。
+ */
+const ANIMAL_SPOTS: Readonly<Record<SpeciesId, ReadonlyArray<{ x: number; y: number }>>> = {
+  chicken: [
+    { x: 5, y: 7 }, { x: 6, y: 7 }, { x: 7, y: 7 },
+    { x: 5, y: 8 }, { x: 6, y: 8 }, { x: 7, y: 8 },
+    { x: 8, y: 7 }, { x: 8, y: 8 },
+  ],
+  pig: [
+    { x: 6, y: 11 }, { x: 5, y: 11 }, { x: 7, y: 11 },
+    { x: 5, y: 12 }, { x: 7, y: 12 },
+  ],
+  cow: [
+    { x: 6, y: 15 }, { x: 5, y: 15 }, { x: 7, y: 15 },
+    { x: 5, y: 14 }, { x: 7, y: 14 },
+  ],
 };
 
-/** 食槽所在格（栏内右上，贴右栏线）；玩家从小门进圈后可走到槽旁放料 */
-const TROUGH_CELL = { x: 38, y: 15 } as const;
+/** 食槽所在格（鸡群与猪棚之间的东侧走道）：鸡猪牛共用，走到槽边点一下就放一份料 */
+const TROUGH_CELL = { x: 7, y: 9 } as const;
 
 /**
  * 大地图的分区（世界格坐标，一格 = TILE 像素）。
@@ -239,7 +274,10 @@ const MOVE_SPEED = 170;
  * 玩家其实看不见自己跨过的是什么。把屋子右移 16px 之后，门洞中心
  * （496）正好落在 15 列的中心，门框/门扇就有地方立了。
  */
-const HOME_CX = ORIGIN_X + GRID_W / 2 + 16;
+// 农舍锚点保持原院中心的 x496（第 15.5 列），不跟着农田东移：
+// 门洞、门垫、门前石板、屋旁灌木与 HOME_BLOCK 都用这一个世界坐标，
+// 农田让出西侧 4 格时只移田、不移家，才不会出现「门和门垫对不上」。
+const HOME_CX = 496;
 
 /**
  * 换区过场：**纸页擦过**（2026-11-20 重做，整段替换掉原来的黑场淡入淡出）。
@@ -502,6 +540,10 @@ export class FarmScene extends Phaser.Scene {
   private npcKeys!: Record<string, string>;
   /** 站位查找表："col,row" → npcId。点击时先查它，命中就是聊天而不是农活 */
   private readonly npcAt = new Map<string, string>();
+  /** 村道告示板点击热区；探针通过它走与玩家点击相同的距离校验 */
+  private questBoardHit?: Phaser.GameObjects.Rectangle;
+  /** 出货箱点击热区；同样走距离校验后再开界面 */
+  private deliveryBoxHit?: Phaser.GameObjects.Rectangle;
   /** 日程移动用的 NPC 可视对象（影子 / 立绘 / hit 区）与当前格 */
   private readonly npcViews = new Map<
     string,
@@ -544,6 +586,8 @@ export class FarmScene extends Phaser.Scene {
       cell: { x: number; y: number };
       home: { x: number; y: number };
       feeding: boolean;
+      /** 立绘在心情缩放前的基础倍率，心情变化时据此重算，避免越缩越小 */
+      baseScale: number;
     }
   >();
   /** 食槽 hit 区与槽内料量绘制（槽料变化时重画料堆） */
@@ -600,6 +644,10 @@ export class FarmScene extends Phaser.Scene {
   private nightOverlay!: Phaser.GameObjects.Rectangle;
   /** 天气氛围遮罩（B1）：晴透明 / 阴天灰 / 雨天冷蓝，深度在黑夜遮罩之下 */
   private weatherOverlay!: Phaser.GameObjects.Rectangle;
+  /** 雨天雨丝组（B1 界面）：屏幕空间下落的细线条，非雨天整体隐藏 */
+  private rainGroup!: Phaser.GameObjects.Container;
+  private rainDrops: Phaser.GameObjects.Rectangle[] = [];
+  private rainSpeeds: number[] = [];
   /** 本游戏日是否已强制回家过一次（换日重置） */
   private nightRestSent = false;
   /** 河里的水车（修好后出现并转动） */
@@ -624,11 +672,6 @@ export class FarmScene extends Phaser.Scene {
 
   private get ty(): number {
     return Math.round((this.py - TILE / 2) / TILE);
-  }
-
-  /** 像素位置 → 格坐标（与 tx/ty 同一套换算，供移动预判使用） */
-  private gridOf(p: number): number {
-    return Math.round((p - TILE / 2) / TILE);
   }
 
 
@@ -726,6 +769,21 @@ export class FarmScene extends Phaser.Scene {
   private keyA!: Phaser.Input.Keyboard.Key;
   private keyS!: Phaser.Input.Keyboard.Key;
   private keyD!: Phaser.Input.Keyboard.Key;
+  private spaceKey!: Phaser.Input.Keyboard.Key;
+
+  // ---- 长按连续浇水（2026-11-28 拍板：只浇水连续，播种/锄地/收获/清除均不连续）----
+  /** 本次按住是否来自鼠标指针（否则为键盘空格） */
+  private holdByPointer = false;
+  private holdCol = -1;
+  private holdRow = -1;
+  private holdIsField = false;
+  /** 上次连续浇水的时间戳（Phaser time.now），用于节流 */
+  private holdLastTick = 0;
+  /** 连续浇水两次之间的最小间隔，避免一帧一浇刷爆消息与特效 */
+  private static readonly HOLD_WATER_MS = 350;
+
+  /** 上一次广播过的区域；null 表示开局尚未发过，首帧即向顶栏报到 */
+  private lastRegionId: RegionId | null = null;
 
   private unsubscribers: Array<() => void> = [];
 
@@ -739,6 +797,9 @@ export class FarmScene extends Phaser.Scene {
   /** 上一帧见过的季节/天，用于判断是否真的跨季节/跨日（首帧不弹过场） */
   private prevSeason = -1;
   private prevDay = -1;
+  /** 当前在屏的过场字幕（标题 + 副题）；重播前先清掉，避免连续跨日新旧叠加 */
+  private bannerTitle: Phaser.GameObjects.Text | null = null;
+  private bannerSub: Phaser.GameObjects.Text | null = null;
 
   constructor() {
     super('FarmScene');
@@ -767,7 +828,7 @@ export class FarmScene extends Phaser.Scene {
     // 与工具栏图标共用「生成图 → 去白底 → 按目标像素缩图 → 内联」这一条链路
     for (const body of BODY_ART_LIST) this.load.image(body.key, body.url);
     for (const art of DEBRIS_ART_LIST) this.load.image(art.key, art.url);
-    // 中式器物插画（酱缸 / 晒匾 / 晒秋架 / 竹丛 / 水车 / 灯笼 / 集市布棚）：
+    // 中式器物插画（酱缸 / 晒匾 / 晒秋架 / 竹丛 / 水车）：
     // 同样是「生成图 → 去白底 → 按目标像素缩图 → 内联」，替换原先的纯色方块
     for (const art of PROP_ART_LIST) this.load.image(art.key, art.url);
     // 邻居对话头像（224×224 半身插画）：对话框里那块 104px 方框用，不再是方块小人放大
@@ -780,7 +841,7 @@ export class FarmScene extends Phaser.Scene {
     for (const art of ITEM_ART_LIST) this.load.image(art.key, art.url);
   }
 
-  create(): void {
+  create(data?: { slotId?: string }): void {
     // 画布后备缓冲是设计尺寸的 RENDER_SCALE 倍，先把相机缩放回设计空间
     applyRenderScale(this);
     // 图集后处理：草帧描边重着色为深绿（失败/未加载则跳过，解析层回退程序化纹理）
@@ -821,9 +882,10 @@ export class FarmScene extends Phaser.Scene {
     this.input.mouse?.disableContextMenu();
     this.game.canvas.addEventListener('contextmenu', (e) => e.preventDefault());
 
-    // 开局：没有任何时空就先建第一个，否则进入上次激活的那个平行时空。
-    // 「是否再弹选择列表」由 UIScene 按时空数决定（≥2 个才弹）。
-    const mode = startupBoot();
+    // 开局：标题页已选定时空则直接进入该槽；否则没有任何时空就先建第一个，
+    // 否则进入上次激活的那个平行时空。「是否再弹选择列表」由 UIScene 按时空数决定（≥2 个才弹）。
+    const pickedSlot = typeof data === 'object' && data && typeof data.slotId === 'string' ? data.slotId : null;
+    const mode = pickedSlot ? enterSlot(pickedSlot) : startupBoot();
 
     // 角色位置随存档往返；旧档/非法位置回出生点（自己屋里）
     this.px = (playerPos.x + 0.5) * TILE;
@@ -855,10 +917,11 @@ export class FarmScene extends Phaser.Scene {
     this.createYardFixtures();
     this.createRoom();
     this.createVillage();
+    this.createQuestBoard();
+    this.createDeliveryBox();
     this.createRiver();
     this.createNeighborRooms();
     this.createCave();
-    this.createMarket();
     // 门与出口的门框门扇：必须在各区地面/墙体都画完之后，才压得上屋身与墙
     this.createPortalArt();
     // 相机已按区封死、不外探（见 syncCameraRegion），不再需要边界遮罩；
@@ -961,6 +1024,14 @@ export class FarmScene extends Phaser.Scene {
       }),
       // 天气变化：切换氛围遮罩浓度（B1）
       bus.on('weather:changed', (p) => this.applyWeatherShade(p.weather)),
+      // 篇章按节气推进：切换到新幕时播出该幕开场过渡台词（完备化⑤）
+      bus.on('story:actChanged', (p) => {
+        const node = openingNodeOfAct(p.to);
+        if (node && !story.hasNode(node.id)) {
+          story.completeNode(node.id);
+          bus.emit('ui:message', { text: node.text, kind: 'info' });
+        }
+      }),
       // 摊位开合：冻结 / 恢复本场景输入
       bus.on('shop:opened', () => this.setFarmInputEnabled(false)),
       bus.on('shop:closed', () => this.setFarmInputEnabled(true)),
@@ -996,7 +1067,10 @@ export class FarmScene extends Phaser.Scene {
       // 畜牧事件：投喂后走槽边吃一口、售出后移除立绘、槽料变化刷新料堆
       bus.on('animal:fed', (p) => this.onAnimalFed(p)),
       bus.on('animal:sold', (p) => this.onAnimalSold(p)),
+      bus.on('animal:bought', (p) => this.onAnimalBought(p)),
       bus.on('feeder:changed', () => this.refreshTrough()),
+      // 第 18 项：地块操作被拒时的视觉反馈（轻震）；统一 denied 音由 SfxScene 订阅
+      bus.on('plot:actionRejected', (p) => this.shakeRejectedPlot(p)),
       // 世界数据整体换了一份（清档重开 / 切换平行时空 / 新建时空）：
       // 地块、杂物、角色位置、节气色都要跟着重绘。两条事件走同一个重绘方法 ——
       // 从 A 时空切到 B 时空时，内存里的世界还是 A 的画，不重绘就是「进度对不上画面」。
@@ -1028,6 +1102,14 @@ export class FarmScene extends Phaser.Scene {
     // 手动的「下一天」不走这条 tick，仍由编排层显式推进。
     this.frames += 1;
     if (this.inputGateOpen) time.tick(delta);
+    // 长按连续浇水（仅水壶）：按住期间按间隔浇目标格；非水壶/面板打开时自动停止
+    this.tickHoldWater(_time);
+    // 区域切换：跨屏进出不同区域时广播一次，顶栏常驻区域名据此刷新（界面层不另存区域状态）
+    const rid = this.regionId;
+    if (rid !== this.lastRegionId) {
+      this.lastRegionId = rid;
+      bus.emit('region:changed', { regionId: rid, name: REGIONS[rid].name });
+    }
     // NPC 日程：每 800ms 重算一次位置（时段 / 天气 / 篇章变化时邻居会走动）
     if (this.time.now >= this.nextNpcScheduleAt) {
       this.nextNpcScheduleAt = this.time.now + 800;
@@ -1042,6 +1124,8 @@ export class FarmScene extends Phaser.Scene {
     this.applyNightShade();
     // 天气遮罩位置跟随角色（浓度由 weather:changed 切换，见 applyWeatherShade）
     this.weatherOverlay?.setPosition(this.player.x, this.player.y);
+    // 雨天雨丝推进与相机对齐（非雨天组隐藏，直接返回）
+    this.updateRain(delta);
     // 树遮挡透明：绕到树冠后方时树叶变淡（不依赖输入门控，站定也生效）
     this.updateTreeOcclusion();
 
@@ -1236,7 +1320,7 @@ export class FarmScene extends Phaser.Scene {
     if (this.tx >= CAVE_RECT.x1 && this.tx <= CAVE_RECT.x2 && this.ty >= CAVE_RECT.y1 && this.ty <= CAVE_RECT.y2) {
       return 'sand';
     }
-    if (this.isInsideRoom(this.tx, this.ty)) return 'wood';
+    if (isInteriorCell(this.tx, this.ty)) return 'wood';
     if (
       this.tx >= RIVERBANK_RECT.x1 &&
       this.tx <= RIVERBANK_RECT.x2 &&
@@ -1246,16 +1330,6 @@ export class FarmScene extends Phaser.Scene {
       return 'sand';
     }
     return 'grass';
-  }
-
-  /** 某格是否在屋内（用来判断脚步声材质与门的进/出方向） */
-  private isInsideRoom(x: number, y: number): boolean {
-    const inHome = x >= ROOM_RECT.x1 && x <= ROOM_RECT.x2 && y >= ROOM_RECT.y1 && y <= ROOM_RECT.y2;
-    const inNeighbor = NEIGHBOR_ROOMS.some(
-      (n) => x >= n.rect.x1 && x <= n.rect.x2 && y >= n.rect.y1 && y <= n.rect.y2,
-    );
-    const inCave = x >= CAVE_RECT.x1 && x <= CAVE_RECT.x2 && y >= CAVE_RECT.y1 && y <= CAVE_RECT.y2;
-    return inHome || inNeighbor || inCave;
   }
 
   /**
@@ -1268,8 +1342,8 @@ export class FarmScene extends Phaser.Scene {
     const halfW = 10;
     const top = py - 4;
     const bottom = py + 8;
-    for (const gx of [this.gridOf(px - halfW), this.gridOf(px + halfW)]) {
-      for (const gy of [this.gridOf(top), this.gridOf(bottom)]) {
+    for (const gx of [gridOfPixel(px - halfW), gridOfPixel(px + halfW)]) {
+      for (const gy of [gridOfPixel(top), gridOfPixel(bottom)]) {
         if (!this.walkable(gx, gy)) return false;
         // 关着的门就是一块挡住门洞的木板：门洞格在 isWalkableTile 里恒为可走
         // （要从屋身/墙的阻挡里挖出来），真正的「开着才进得去」在这里判
@@ -1350,24 +1424,30 @@ export class FarmScene extends Phaser.Scene {
   }
 
   private createRoom(): void {
+    // 分层：bg 整屏铺深墙底色（小室之外不可走区域压在这层下面）；g 在上层画窄房间地板、墙与家具
+    const bg = this.add.graphics().setDepth(DEPTH_BACKDROP);
     const g = this.add.graphics().setDepth(DEPTH_SCENERY);
 
     const top = regionFirstRow('room') * TILE; // 640
     const bottom = top + REGION_HEIGHT; // 1280
-    const right = WORLD_WIDTH;
+    // 房间横向收窄到 ROOM_RECT（2026-11-25 方案①）：内宽 1..37 列，右侧超出列数压成深墙色背景
+    const roomLeft = ROOM_RECT.x1 * TILE;
+    const roomRight = (ROOM_RECT.x2 + 1) * TILE;
 
-    // 四面墙：贴区域边缘，围出「室内」
+    // 整屏深墙底色：小室之外的不可走区域压在这层下面（与矿洞小室同一模型；向左多铺一格盖住相机左探边角）
+    bg.fillStyle(0x463826);
+    bg.fillRect(-TILE, top, WORLD_WIDTH + 2 * TILE, REGION_HEIGHT);
+
+    // 四面墙：北/南墙整屏封合，西墙贴房间左界，东墙沿房间右界收口
     g.fillStyle(0x5d4a33);
     g.fillRect(0, top, WORLD_WIDTH, TILE); // 北墙（第 0 行，门开在这里）
     g.fillRect(0, bottom - TILE, WORLD_WIDTH, TILE); // 南墙
-    g.fillRect(0, top + TILE, TILE, REGION_HEIGHT - 2 * TILE); // 西墙
-    g.fillRect(right - TILE, top + TILE, TILE, REGION_HEIGHT - 2 * TILE); // 东墙
+    g.fillRect(roomLeft - TILE, top + TILE, TILE, REGION_HEIGHT - 2 * TILE); // 西墙
+    g.fillRect(roomRight, top + TILE, TILE, REGION_HEIGHT - 2 * TILE); // 东墙
 
     // 木地板：底色 + 逐行深浅交替的木板 + 错缝拼缝。
     // 之前只有稀疏两条缝，中央整片均匀棕，显得空；现在每行木板略有色差，
     // 纵向缝按行错开，远看是「一块块木板」而不是一整块平棕。
-    const roomLeft = TILE;
-    const roomRight = right - TILE;
     const roomTop = top + TILE;
     const roomBottom = bottom - TILE;
     g.fillStyle(0x8a6a45);
@@ -1397,9 +1477,8 @@ export class FarmScene extends Phaser.Scene {
     g.fillStyle(0x8a6a45);
     g.fillRect(doorX, top, TILE, TILE);
 
-    // 家什：床（西侧）、桌（门右）、书架（北墙）、木箱与水缸（南侧）、地毯（中央）。
-    // 房间占满一屏之后，只摆两件会显得空 —— 玩家在屋里能看到四面墙，
-    // 陈设的分量得配得上这个面积。位置都避开门口到中央的主通道
+    // 家什：床（西侧）、桌（门右）、书架（北墙东）、木箱与水缸（南侧）、地毯（中央）。
+    // 2026-11-25 房间收窄到 1..37 列后，全部家具压进 roomLeft..roomRight 内，分区贴墙摆放。
     const bedX = TILE * 2;
     const bedY = top + TILE * 2;
     if (!this.placeProp(PROP_BED, bedX, bedY, 96, 144)) {
@@ -1412,7 +1491,7 @@ export class FarmScene extends Phaser.Scene {
     }
 
     // 桌：门的右侧，与门留出一格多，进出不别扭
-    const tableX = TILE * 20;
+    const tableX = 560;
     const tableY = top + TILE * 3;
     if (!this.placeProp(PROP_TABLE, tableX, tableY, 116, 64)) {
       g.fillStyle(0x6f5442);
@@ -1421,9 +1500,9 @@ export class FarmScene extends Phaser.Scene {
       g.fillRect(tableX + 6, tableY + 6, 104, 52);
     }
 
-    // 书架：贴北墙。x 刻意避开右上角的小地图（它是 HUD，会盖住世界，
+    // 书架：贴北墙东侧。x 刻意避开右上角的小地图（它是 HUD，会盖住世界，
     // 摆在那底下等于没摆）
-    const shelfX = right - TILE * 22;
+    const shelfX = 960;
     if (!this.placeProp(PROP_BOOKSHELF, shelfX, top + TILE, 120, 74)) {
       g.fillStyle(0x6f5442);
       g.fillRect(shelfX, top + TILE, 120, 74);
@@ -1448,7 +1527,7 @@ export class FarmScene extends Phaser.Scene {
     g.strokeRect(TILE * 2 + 5, bottom - TILE * 4 + 5, 46, 46);
 
     // 水缸（方块桶身 + 高光）
-    const jarX = TILE * 22 - 32;
+    const jarX = 300;
     const jarY = bottom - TILE * 2 - 30;
     if (!this.placeProp(PROP_WATERJAR, jarX, jarY, 64, 60)) {
       g.fillStyle(0x5b6b72);
@@ -1457,9 +1536,10 @@ export class FarmScene extends Phaser.Scene {
       g.fillRect(jarX + 4, jarY - 10, 56, 12);
     }
 
-    // 地毯（方块矩形）
+    // 地毯（方块矩形）：居中于收窄后的房间，而非世界中央
+    const rugCx = (roomLeft + roomRight) / 2;
     g.fillStyle(0xa45252, 0.45);
-    g.fillRect(WORLD_WIDTH / 2 - 120, top + REGION_HEIGHT / 2 - 60, 240, 120);
+    g.fillRect(rugCx - 120, top + REGION_HEIGHT / 2 - 60, 240, 120);
 
     // ---- 沿墙补充家具：把超宽房间分区，消除中央大片空地感；全部贴墙、不挡门与主通道 ----
     // 东墙衣柜（双门立柜）
@@ -1476,8 +1556,8 @@ export class FarmScene extends Phaser.Scene {
       g.fillRect(wardX + 50, wardY + 86, 3, 10); // 右门钮
     }
 
-    // 北墙长条案（门与书架之间的空档），案上两只小陶罐
-    const sideX = 1050;
+    // 北墙长条案（门西侧空档），案上两只小陶罐
+    const sideX = 280;
     const sideY = top + 44;
     if (!this.placeProp(PROP_SIDEBOARD, sideX, sideY, 220, 56)) {
       g.fillStyle(0x6f5442);
@@ -1490,7 +1570,7 @@ export class FarmScene extends Phaser.Scene {
     }
 
     // 南墙矮柜
-    const cabX = 1050;
+    const cabX = 360;
     const cabY = bottom - 76;
     if (!this.placeProp(PROP_CABINET, cabX, cabY, 200, 52)) {
       g.fillStyle(0x6f5442);
@@ -1502,7 +1582,7 @@ export class FarmScene extends Phaser.Scene {
       g.strokeRect(cabX + 104, cabY + 6, 90, 40);
     }
 
-    // 两盆绿植柔化墙角（东柜旁、北案右端）
+    // 两盆绿植柔化墙角（东柜旁、北案西端）
     const plant = (px: number, py: number): void => {
       if (!this.placeProp(PROP_PLANT, px, py + 14, 36, 30, 0.5, 1)) {
         g.fillStyle(0x7a5a38); // 花盆
@@ -1514,7 +1594,83 @@ export class FarmScene extends Phaser.Scene {
       }
     };
     plant(roomRight - 140, bottom - 40);
-    plant(1310, top + 40);
+    plant(180, top + 40);
+
+    // ---- 四组新增陈设（2026-11-25）；房间收窄到 1..37 列后，按西粮储 / 中央茶席 / 东柜架三区重排 ----
+    // 坐具：木桌东侧添矮凳与矮几，桌面搁一盏油灯
+    if (!this.placeProp(PROP_STOOL, 600, top + TILE * 4 + 8, 39, 40)) {
+      g.fillStyle(0x8a6a45);
+      g.fillRect(600, top + TILE * 4 + 8, 39, 40);
+    }
+    if (!this.placeProp(PROP_TEATABLE, 700, top + TILE * 4, 58, 46)) {
+      g.fillStyle(0x6f5442);
+      g.fillRect(700, top + TILE * 4, 58, 46);
+    }
+    if (!this.placeProp(PROP_OILLAMP, 600, top + TILE * 3 + 12, 32, 46)) {
+      g.fillStyle(0x6f5442);
+      g.fillRect(600, top + TILE * 3 + 12, 32, 46);
+    }
+
+    // 粮储：进门西侧一组（米缸、柴垛）；粮囤靠东墙
+    if (!this.placeProp(PROP_RICEJAR, 300, top + TILE * 8, 52, 52)) {
+      g.fillStyle(0x7a5238);
+      g.fillRect(300, top + TILE * 8, 52, 52);
+    }
+    if (!this.placeProp(PROP_FIREWOOD, 360, top + TILE * 8 + 20, 65, 52)) {
+      g.fillStyle(0x8a6a45);
+      g.fillRect(360, top + TILE * 8 + 20, 65, 52);
+    }
+    if (!this.placeProp(PROP_GRAINSTORE, 900, top + TILE * 8 + 20, 55, 74)) {
+      g.fillStyle(0xb98a4e);
+      g.fillRect(900, top + TILE * 8 + 20, 55, 74);
+    }
+
+    // 生活器物：地毯上一席茶（蒲团 + 茶具）；水桶扁担靠东墙
+    if (!this.placeProp(PROP_CUSHION, 520, top + TILE * 10 + 24, 37, 30)) {
+      g.fillStyle(0xc9a76a);
+      g.fillRect(520, top + TILE * 10 + 24, 37, 30);
+    }
+    if (!this.placeProp(PROP_TEASERVICE, 620, top + TILE * 10 + 16, 53, 42)) {
+      g.fillStyle(0x6f5442);
+      g.fillRect(620, top + TILE * 10 + 16, 53, 42);
+    }
+    if (!this.placeProp(PROP_BUCKET, 1040, top + TILE * 12, 66, 52)) {
+      g.fillStyle(0x8a6a45);
+      g.fillRect(1040, top + TILE * 12, 66, 52);
+    }
+
+    // 墙面装饰：贴北墙下沿 —— 挂饰、中堂挂画；竹帘挂北墙东侧
+    if (!this.placeProp(PROP_SCROLL, 580, top + TILE, 53, 76)) {
+      g.fillStyle(0xd9c9a3);
+      g.fillRect(580, top + TILE, 53, 76);
+    }
+    if (!this.placeProp(PROP_HANG_GARLAND, 520, top + TILE, 46, 66)) {
+      g.fillStyle(0xa45252);
+      g.fillRect(520, top + TILE, 46, 66);
+    }
+
+    // ---- 第二批四件：东墙带一组（长凳、木箱、酒坛、笸箩）----
+    if (!this.placeProp(PROP_BENCH, 880, top + TILE * 4 + 8, 66, 34)) {
+      g.fillStyle(0x8a6a45);
+      g.fillRect(880, top + TILE * 4 + 8, 66, 34);
+    }
+    if (!this.placeProp(PROP_WOODCHEST, 960, top + TILE * 5 + 20, 55, 44)) {
+      g.fillStyle(0x6f5442);
+      g.fillRect(960, top + TILE * 5 + 20, 55, 44);
+    }
+    if (!this.placeProp(PROP_WINEJAR, 1040, top + TILE * 4 + 16, 38, 54)) {
+      g.fillStyle(0x5b3d26);
+      g.fillRect(1040, top + TILE * 4 + 16, 38, 54);
+    }
+    if (!this.placeProp(PROP_BASKET, 1100, top + TILE * 7 + 24, 42, 26)) {
+      g.fillStyle(0xc9b06a);
+      g.fillRect(1100, top + TILE * 7 + 24, 42, 26);
+    }
+    // 竹帘挂北墙东侧，与东柜同一屏
+    if (!this.placeProp(PROP_BAMBOO_BLIND, 1090, top + TILE, 50, 72)) {
+      g.fillStyle(0xc9b06a);
+      g.fillRect(1090, top + TILE, 50, 72);
+    }
   }
 
   /**
@@ -1565,22 +1721,27 @@ export class FarmScene extends Phaser.Scene {
     doorX: number,
     p: { wall: number; floor: number; floorAlt: number; seam: number; rug: number; wood: number; woodInner: number; bed: number; bedSheet: number; bedPillow: number },
   ): void {
+    const bg = this.add.graphics().setDepth(DEPTH_BACKDROP);
     const g = this.add.graphics().setDepth(DEPTH_SCENERY);
 
     const top = regionFirstRow(regionId) * TILE;
     const bottom = top + REGION_HEIGHT;
-    const right = WORLD_WIDTH;
-    const roomLeft = TILE;
-    const roomRight = right - TILE;
+    // 与自家屋同宽收窄（2026-11-25 方案①）：1..37 列，右侧超出列数压成深墙色背景
+    const roomLeft = ROOM_RECT.x1 * TILE;
+    const roomRight = (ROOM_RECT.x2 + 1) * TILE;
     const roomTop = top + TILE;
     const roomBottom = bottom - TILE;
 
-    // 四面墙
+    // 整屏深墙底色：小室之外的不可走区域压在这层下面（向左多铺一格盖住相机左探边角）
+    bg.fillStyle(0x463826);
+    bg.fillRect(-TILE, top, WORLD_WIDTH + 2 * TILE, REGION_HEIGHT);
+
+    // 四面墙：北/南墙整屏封合，西墙贴房间左界，东墙沿房间右界收口
     g.fillStyle(p.wall);
     g.fillRect(0, top, WORLD_WIDTH, TILE); // 北墙（门开在这里）
     g.fillRect(0, bottom - TILE, WORLD_WIDTH, TILE); // 南墙
-    g.fillRect(0, top + TILE, TILE, REGION_HEIGHT - 2 * TILE); // 西墙
-    g.fillRect(right - TILE, top + TILE, TILE, REGION_HEIGHT - 2 * TILE); // 东墙
+    g.fillRect(roomLeft - TILE, top + TILE, TILE, REGION_HEIGHT - 2 * TILE); // 西墙
+    g.fillRect(roomRight, top + TILE, TILE, REGION_HEIGHT - 2 * TILE); // 东墙
 
     // 木地板：底色 + 隔行板条 + 横向拼缝
     g.fillStyle(p.floor);
@@ -1632,9 +1793,10 @@ export class FarmScene extends Phaser.Scene {
       g.fillRect(wardX + 46, wardY + 6, 36, 168);
     }
 
-    // 地毯（中央）
+    // 地毯（中央）：居中于收窄后的房间
+    const rugCx = (roomLeft + roomRight) / 2;
     g.fillStyle(p.rug, 0.45);
-    g.fillRect(WORLD_WIDTH / 2 - 120, top + REGION_HEIGHT / 2 - 60, 240, 120);
+    g.fillRect(rugCx - 120, top + REGION_HEIGHT / 2 - 60, 240, 120);
 
     // 一盆绿植柔化墙角
     const plantPx = roomRight - 131;
@@ -1646,6 +1808,35 @@ export class FarmScene extends Phaser.Scene {
       g.fillCircle(roomRight - 131, bottom - 46, 9);
       g.fillCircle(roomRight - 138, bottom - 42, 6);
       g.fillCircle(roomRight - 124, bottom - 42, 6);
+    }
+
+    // ---- 各屋限量陈设（2026-11-25 AI 生图补品类）----
+    // 四屋同补「坐具茶几 / 粮储收纳 / 生活器物 / 墙面装饰」四组，但每屋只取一组主调、
+    // 配各自的地板与墙色 —— 三间屋子不再是同一个空模子。
+    // 三屋的门不在同一格（陈伯 224 / 阿云 512 / 小满 736），所以各屋按自己的门口算：
+    // 坐标落在「推门进来那一屏」内，且避开左侧任务栏遮住的世界 x 段。
+    const deco = (art: PropArtAsset, px: number, py: number, w: number, h: number): void => {
+      // 新品类纯装饰：缺图时宁可不画，也不回退成一块与画风不符的色块
+      this.placeProp(art, px, py, w, h);
+    };
+    if (regionId === 'n1') {
+      // 陈伯家（门 224）· 古朴农事：陶米缸、劈柴垛、矮凳、五谷挂饰
+      deco(PROP_RICEJAR, 200, top + TILE * 8, 52, 52);
+      deco(PROP_FIREWOOD, 270, top + TILE * 8 + 20, 65, 52);
+      deco(PROP_STOOL, 380, top + TILE * 8 + 12, 39, 40);
+      deco(PROP_HANG_GARLAND, 300, top + TILE, 46, 66);
+    } else if (regionId === 'n2') {
+      // 阿云家（门 512）· 清雅待客：矮方几、草编蒲团、茶具托盘、中堂挂画
+      deco(PROP_TEATABLE, 400, top + TILE * 8 + 4, 58, 46);
+      deco(PROP_CUSHION, 500, top + TILE * 10, 37, 30);
+      deco(PROP_TEASERVICE, 560, top + TILE * 8 + 8, 53, 42);
+      deco(PROP_SCROLL, 470, top + TILE, 53, 76);
+    } else {
+      // 小满家（门 736）· 年轻实用：竹编粮囤、水桶扁担、桌上油灯、垂挂竹帘
+      deco(PROP_GRAINSTORE, 800, top + TILE * 7 + 24, 55, 74);
+      deco(PROP_BUCKET, 880, top + TILE * 9 + 16, 66, 52);
+      deco(PROP_OILLAMP, TILE * 21 + 4, top + TILE * 3 + 12, 32, 46);
+      deco(PROP_BAMBOO_BLIND, 860, top + TILE, 50, 72);
     }
   }
 
@@ -1717,70 +1908,6 @@ export class FarmScene extends Phaser.Scene {
   }
 
   /**
-   * 集市屏（2026-11-22 路线 A）：村东推门进入的露天乡集一屏。
-   *
-   * 西侧杂货摊位（走到旁按 E 开货郎面板买卖），东侧戏台（空格触发看戏）；
-   * 北墙门洞格与门框由门户层统一画。可走区铺满整屏，与院子/村/河同模型。
-   */
-  private createMarket(): void {
-    const g = this.add.graphics().setDepth(DEPTH_SCENERY);
-    const top = regionFirstRow('market') * TILE;
-    const bottom = top + REGION_HEIGHT;
-
-    // 土路：北墙门洞（x=37）向南一条，再接横贯东西的横街，与村屏同一套路色
-    const gateCx = (37 + 0.5) * TILE;
-    g.fillStyle(0x7f6a44, 0.5);
-    g.fillRect(gateCx - 18, top + TILE, 36, bottom - top - TILE);
-    g.fillStyle(0xb29664, 0.62);
-    g.fillRect(gateCx - 16, top + TILE, 32, bottom - top - TILE);
-    const streetY = 186 * TILE;
-    g.fillStyle(0x7f6a44, 0.5);
-    g.fillRect(2 * TILE - 2, streetY, 46 * TILE + 4, 26);
-    g.fillStyle(0xb29664, 0.62);
-    g.fillRect(2 * TILE, streetY + 2, 46 * TILE, 22);
-
-    // 西侧杂货摊位：布棚 + 货案，檐下两盏红灯笼。缺图时回退程序化棚顶木案。
-    const stallCol = (MARKET_STALL_RECT.x1 + MARKET_STALL_RECT.x2) / 2;
-    const stallCx = (stallCol + 0.5) * TILE;
-    const stallBase = 187 * TILE;
-    if (!this.placeProp(PROP_STALL, stallCx, stallBase, 87, 72, 0.5, 1)) {
-      g.fillStyle(0x4e6b58, 0.95); // 布棚顶
-      g.fillRect(stallCx - 56, 183 * TILE, 112, 14);
-      g.fillStyle(0x8a6a45, 0.95); // 木货案
-      g.fillRect(stallCx - 48, 186 * TILE, 96, 16);
-    }
-    for (const lx of [stallCx - 30, stallCx + 30]) {
-      if (this.textures.exists(PROP_LANTERN.key)) {
-        this.add
-          .image(lx, 184 * TILE, PROP_LANTERN.key)
-          .setOrigin(0.5, 0)
-          .setDepth(DEPTH_SCENERY + 0.5);
-      }
-    }
-
-    // 东侧戏台：从村中空地迁入。台身 5 格居中于 STAGE_RECT，玩家站台南看戏。
-    const sx0 = 30 * TILE;
-    const sy0 = 183 * TILE;
-    const stageCx = sx0 + 5 * TILE / 2;
-    const stageBase = sy0 + 3 * TILE;
-    if (!this.placeProp(PROP_STAGE, stageCx, stageBase, 160, 100, 0.5, 1)) {
-      g.fillStyle(0x6d4230, 0.95); // 台基
-      g.fillRect(sx0, sy0 + 2 * TILE, 5 * TILE, TILE);
-      g.fillStyle(0x8a6a45, 0.95); // 台面
-      g.fillRect(sx0 + 4, sy0 + 2 * TILE - 4, 5 * TILE - 8, 6);
-      g.fillStyle(0x6d4230, 1); // 四柱
-      g.fillRect(sx0 + 2, sy0, 4, 2 * TILE);
-      g.fillRect(sx0 + 5 * TILE - 6, sy0, 4, 2 * TILE);
-      g.fillStyle(0xa45252, 0.95); // 顶棚
-      g.fillRect(sx0 - 6, sy0 - 8, 5 * TILE + 12, 10);
-      g.fillStyle(0x833f3f, 0.95);
-      g.fillRect(sx0 - 6, sy0 - 2, 5 * TILE + 12, 4);
-      g.fillStyle(0xd9c9a3, 0.9); // 台前沿幕布
-      g.fillRect(sx0 + 4, sy0 + 2 * TILE + 2, 5 * TILE - 8, 8);
-    }
-  }
-
-  /**
    * 院子里的入户门与村口路牌。
    *
    * 从 createRoom 里拆出来：这两样长在院子里，却一度跟着「屋内」的绘制函数走，
@@ -1841,19 +1968,19 @@ export class FarmScene extends Phaser.Scene {
     const top = regionFirstRow('village') * TILE; // 1280
     const bottom = top + REGION_HEIGHT; // 1920
 
-    // 贯穿南北的土路：从村屋门前的横街一直铺到村南口
-    // 先压一层深色路肩再铺亮色路面，路的边界才能从草里读出来
+    // 贯穿南北的土路：从村屋门前的横街一直铺到村南口。
+    // 路肩只压一层很淡的底色做区分，外圈再撒散点过渡，避免一圈硬描边切在草皮上。
     const roadX = 14 * TILE + TILE / 2 - 16;
     const roadTop = top + 4 * TILE;
     const roadH = bottom - roadTop;
-    g.fillStyle(0x7f6a44, 0.5);
+    g.fillStyle(0x7f6a44, 0.32);
     g.fillRect(roadX - 2, roadTop, 36, roadH);
     g.fillStyle(0xb29664, 0.62);
     g.fillRect(roadX, roadTop, 32, roadH);
 
     // 村屋门前的一条横街，把三户人家连起来
     const streetY = VILLAGE_HOUSE_BASE_Y + 8;
-    g.fillStyle(0x7f6a44, 0.5);
+    g.fillStyle(0x7f6a44, 0.32);
     g.fillRect(3 * TILE - 2, streetY, 24 * TILE + 4, 26);
     g.fillStyle(0xb29664, 0.62);
     g.fillRect(3 * TILE, streetY + 2, 24 * TILE, 22);
@@ -1872,6 +1999,24 @@ export class FarmScene extends Phaser.Scene {
         : VILLAGE_HOUSE_BASE_Y + 10 + drnd() * 22;
       g.fillStyle(drnd() > 0.5 ? 0xb89c6c : 0x8d7449, 0.55);
       g.fillRect(x, y, 2, 2);
+    }
+
+    // 路缘过渡：在土路左右两侧、横街上下缘外缘撒零散泥粒与草屑，
+    // 让土路边缘是「慢慢长回草皮」而不是一条直角切线。
+    for (let i = 0; i < 70; i += 1) {
+      const side = drnd() < 0.5 ? -1 : 1;
+      const onVertical = drnd() < 0.6;
+      if (onVertical) {
+        const x = side < 0 ? roadX - 2 - drnd() * 10 : roadX + 34 + drnd() * 10;
+        const y = roadTop + drnd() * roadH;
+        g.fillStyle(drnd() < 0.5 ? 0x8d7449 : 0x6f8956, 0.5);
+        g.fillRect(x, y, 2, 2);
+      } else {
+        const y = side < 0 ? streetY - drnd() * 8 : streetY + 26 + drnd() * 8;
+        const x = 3 * TILE + drnd() * 24 * TILE;
+        g.fillStyle(drnd() < 0.5 ? 0x8d7449 : 0x6f8956, 0.5);
+        g.fillRect(x, y, 2, 2);
+      }
     }
 
     // 三座小屋：同一结构、不同主色 —— 靠颜色认出「这是谁家」。
@@ -1938,6 +2083,87 @@ export class FarmScene extends Phaser.Scene {
   }
 
   /**
+   * 村道告示板（A5 界面）：只读查看最近委托，交差必须找发布邻居。
+   * 落点在纵向土路西侧，不额外占阻挡格；远处点击会提示先走近。
+   */
+  private createQuestBoard(): void {
+    const x = this.tileCenterX(QUEST_BOARD.x);
+    const y = this.tileCenterY(QUEST_BOARD.y);
+    const g = this.add.graphics().setDepth(DEPTH_SCENERY + 0.4);
+
+    // 两根木腿 + 双层木牌，和村口门框同一套暖木语言。
+    g.fillStyle(0x4b3526, 1);
+    g.fillRect(x - 16, y + 2, 5, 25);
+    g.fillRect(x + 11, y + 2, 5, 25);
+    g.fillStyle(0x5e402c, 1);
+    g.fillRect(x - 25, y - 23, 50, 31);
+    g.fillStyle(0x9a7045, 1);
+    g.fillRect(x - 22, y - 20, 44, 25);
+    g.fillStyle(0xd2b47a, 0.9);
+    g.fillRect(x - 19, y - 17, 38, 19);
+    addText(this, x, y - 8, '告示', {
+      fontFamily: FONT_FAMILY,
+      fontSize: '11px',
+      color: '#4b3526',
+      fontStyle: 'bold',
+    }).setOrigin(0.5, 0.5).setDepth(DEPTH_SCENERY + 0.5);
+
+    this.questBoardHit = this.add
+      .rectangle(x, y, 58, 58, 0xffffff, 0.001)
+      .setDepth(DEPTH_SCENERY + 0.6);
+    this.questBoardHit.setInteractive({ useHandCursor: true });
+    this.questBoardHit.on('pointerdown', () => {
+      const distance = Math.abs(this.tx - QUEST_BOARD.x) + Math.abs(this.ty - QUEST_BOARD.y);
+      if (distance > 1) {
+        bus.emit('ui:message', { text: '走到村道告示板跟前再看', kind: 'warn' });
+        return;
+      }
+      bus.emit('ui:questBoardRequested', {});
+    });
+  }
+
+  /**
+   * 自家门口出货箱（A6 界面）：点箱开只读+入箱面板，换日统一结算。
+   * 放在农舍东墙外一格，玩家出门右转就能看到；不阻挡走位。
+   */
+  private createDeliveryBox(): void {
+    const x = this.tileCenterX(DELIVERY_BOX.x);
+    const y = this.tileCenterY(DELIVERY_BOX.y);
+    const g = this.add.graphics().setDepth(DEPTH_SCENERY + 0.4);
+
+    g.fillStyle(0x2f2118, 0.35);
+    g.fillRect(x - 20, y + 9, 42, 12);
+    g.fillStyle(0x6b4a30, 1);
+    g.fillRect(x - 19, y - 3, 38, 24);
+    g.fillStyle(0x9a7045, 1);
+    g.fillRect(x - 16, y, 32, 18);
+    g.fillStyle(0x5b3d27, 1);
+    g.fillRect(x - 19, y - 10, 38, 9);
+    g.fillStyle(0xd1a24b, 1);
+    g.fillRect(x - 4, y - 2, 8, 7);
+    g.lineStyle(1, 0x3d2a1c, 1);
+    g.strokeRect(x - 16, y, 32, 18);
+    addText(this, x, y - 6, '出货', {
+      fontFamily: FONT_FAMILY,
+      fontSize: '8px',
+      color: '#f4e6c8',
+    }).setOrigin(0.5, 0.5).setDepth(DEPTH_SCENERY + 0.5);
+
+    this.deliveryBoxHit = this.add
+      .rectangle(x, y, 54, 54, 0xffffff, 0.001)
+      .setDepth(DEPTH_SCENERY + 0.6);
+    this.deliveryBoxHit.setInteractive({ useHandCursor: true });
+    this.deliveryBoxHit.on('pointerdown', () => {
+      const distance = Math.abs(this.tx - DELIVERY_BOX.x) + Math.abs(this.ty - DELIVERY_BOX.y);
+      if (distance > 1) {
+        bus.emit('ui:message', { text: '走到自家门口的出货箱跟前再打开', kind: 'warn' });
+        return;
+      }
+      bus.emit('ui:deliveryBoxRequested', {});
+    });
+  }
+
+  /**
    * 河边 —— 独占一屏：上半屏是草岸，下半屏是河面。
    *
    * 水面不可走但可点击：手持鱼竿、身边有鱼饵，点水面即垂钓。
@@ -1974,13 +2200,17 @@ export class FarmScene extends Phaser.Scene {
       ridge(x + 170, waterTop - 6, waterTop + 16, 220, ENV.stoneDark, 0.55);
     }
 
-    // 岸线：一条浅色沙石描出「这里可以站」。
-    // 之前 0.7 透明度压在深绿上会发灰，看起来像泥沼边而不是沙滩 —— 提亮并分层。
+    // 岸线：浅色沙石描出「这里可以站」。分三层做草→沙→水的过渡：
+    // 上缘浅沙渐隐带融进草皮，主体沙带承载落点，下缘湿沙贴水线，避免一条硬切色带。
     const g = this.add.graphics().setDepth(DEPTH_SCENERY);
+    g.fillStyle(0xd8c69c, 0.35);
+    g.fillRect(0, waterTop - 20, WORLD_WIDTH, 7);
     g.fillStyle(0xc9b489, 0.92);
     g.fillRect(0, waterTop - 14, WORLD_WIDTH, 14);
     g.fillStyle(0xdfd1ad, 0.95);
     g.fillRect(0, waterTop - 14, WORLD_WIDTH, 3);
+    g.fillStyle(0x9d8a63, 0.75);
+    g.fillRect(0, waterTop - 4, WORLD_WIDTH, 4);
 
     // 岸线沙砾：沿水边线撒深浅小粒，避免一条平色带
     let sgSeed = 20261031;
@@ -1988,9 +2218,9 @@ export class FarmScene extends Phaser.Scene {
       sgSeed = (sgSeed * 1664525 + 1013904223) % 4294967296;
       return sgSeed / 4294967296;
     };
-    for (let i = 0; i < 100; i += 1) {
+    for (let i = 0; i < 120; i += 1) {
       const x = srnd() * WORLD_WIDTH;
-      const y = waterTop - 14 + srnd() * 14;
+      const y = waterTop - 20 + srnd() * 20;
       g.fillStyle(srnd() > 0.5 ? 0xe3d6b4 : 0xa8976f, 0.6);
       g.fillRect(x, y, 2, 2);
     }
@@ -2005,10 +2235,16 @@ export class FarmScene extends Phaser.Scene {
       shoreSeed = (shoreSeed * 1664525 + 1013904223) % 4294967296;
       return shoreSeed / 4294967296;
     };
+    const dockX0 = DOCK_RECT.x1 * TILE - 16;
+    const dockX1 = (DOCK_RECT.x2 + 1) * TILE + 16;
+    const nearDock = (x: number): boolean => x > dockX0 && x < dockX1;
+    const nearBamboo = (x: number): boolean =>
+      Math.abs(x - 27 * TILE) < 24 || Math.abs(x - 47 * TILE) < 24;
     for (let i = 0; i < 36; i += 1) {
       const x = shoreRnd() * WORLD_WIDTH;
-      // 避让回村小路（格 4 一带），否则草会踩在路牌与路上
+      // 避让回村小路（格 4 一带）、渡口码头与竹丛，否则草会踩在路牌、码头与竹丛上
       if (Math.abs(x - (4 * TILE + 16)) < 64) continue;
+      if (nearDock(x) || nearBamboo(x)) continue;
       const y = waterTop - 8 - shoreRnd() * 26;
       if (shoreRnd() < 0.72) {
         const t = resolveWeedTex(this, shoreWeeds, Math.floor(shoreRnd() * shoreWeeds.length));
@@ -2021,6 +2257,28 @@ export class FarmScene extends Phaser.Scene {
         const r = resolveRockTex(this, shoreRockKey);
         this.add.image(x, y, r.key, r.frame).setScale(r.base * 0.45).setDepth(DEPTH_SCENERY + 0.5);
       }
+    }
+
+    // 芦苇丛：沿水岸成簇点缀，标示水陆交界；避让渡口码头、竹丛与回村小路。
+    // 确定性序列取值，不抽随机数，同一天读档/重开排布一致。
+    const reedKey = makeReedTexture(this);
+    let reedSeed = 20261128;
+    const reedRnd = () => {
+      reedSeed = (reedSeed * 1664525 + 1013904223) % 4294967296;
+      return reedSeed / 4294967296;
+    };
+    for (let col = 2; col < 100; col += 1) {
+      if (reedRnd() < 0.45) continue;
+      const x = col * TILE + 16 + reedRnd() * 12;
+      if (nearDock(x) || nearBamboo(x)) continue;
+      if (Math.abs(x - (4 * TILE + 16)) < 64) continue;
+      const y = waterTop - 12 - reedRnd() * 6;
+      const scale = 0.85 + reedRnd() * 0.3;
+      this.add
+        .image(x, y, reedKey)
+        .setOrigin(0.5, 1)
+        .setScale(scale)
+        .setDepth(DEPTH_SCENERY + 0.6);
     }
 
     // 回村的门框立在河岸北口（由 createPortalArt 统一画）—— 这里不再铺路牌
@@ -2051,7 +2309,7 @@ export class FarmScene extends Phaser.Scene {
    * 第六章的分区把它们画出来：
    *
    *   院子东 → 果园（东侧的第一条长期收益线）· 鸡舍 · 晒场作坊
-   *   村  东 → 林间（采集/觅食）· 集市
+   *   村  东 → 林间（采集/觅食）
    *   河  东 → 渡口（第二条钓鱼位，走远路换更好的鱼）
    *
    * 全部落在 worldMap 已声明为可走的区域内（worldMap.test.ts 有断言守着），
@@ -2083,79 +2341,26 @@ export class FarmScene extends Phaser.Scene {
       this.occluders.push({ img, hidden: false });
     }
 
-    // ---- 院子东：鸡舍与晒场 ----
-    const coopX = (COOP_RECT.x1 + 1) * TILE;
-    const coopY = (COOP_RECT.y2 + 1) * TILE;
-    this.add
-      .image(coopX, coopY, makeHouseVariant(this, 'coop', 0xb08a5a, 0x8a6a42, 0xe8ddc4))
-      .setOrigin(0.5, 1)
-      .setScale(0.93)
-      .setDepth(DEPTH_SCENERY);
-
-    // 鸡窝（2026-11-21）：蛋下在草编窝里，与鸡舍 5 个产蛋点位对齐（点位已移进围栏内）。
-    // 原来用 Graphics 画「浅棕矩形 + 内填草色」色块；换成 AI 草编窝位图，
-    // 缺图（单文件版 / 加载失败）回退原来的程序化色块。
-    const coopNestSpots: ReadonlyArray<readonly [number, number]> = [[32, 17], [33, 18], [34, 16], [36, 17], [37, 18]];
-    const nestArt = this.textures.exists(PROP_NEST.key);
-    for (const [col, row] of coopNestSpots) {
-      const cx = (col + 0.5) * TILE;
-      const cy = (row + 0.5) * TILE;
-      if (nestArt) {
-        this.add.image(cx, cy, PROP_NEST.key).setOrigin(0.5, 0.5).setDepth(DEPTH_SCENERY);
-      } else {
-        g.fillStyle(0xb89a5e, 0.95);
-        g.fillRect(cx - 14, cy - 7, 28, 15);
-        g.lineStyle(1, 0x8a6f3e, 0.9);
-        g.strokeRect(cx - 14, cy - 7, 28, 15);
-        // 窝内一点草色，避免就是一个纯色块
-        g.fillStyle(0x9a7d44, 0.9);
-        g.fillRect(cx - 9, cy + 2, 18, 8);
-      }
-    }
-
-    // 鸡舍围栏（2026-11-21 封合）：四面横杆 + 短桩把 COOP_RECT 周边一圈围死，
-    // 只在左沿正中留一格小门（COOP_GATE）供玩家进出 —— 阻挡判定在 worldMap.onCoopFence，
-    // 画面与规则共用同一份格坐标。门扇画成向内敞开的样子：人走到门格直接进圈。
-    const fxl = COOP_RECT.x1 * TILE;
-    const fxr = (COOP_RECT.x2 + 1) * TILE;
-    const fyt = COOP_RECT.y1 * TILE;
-    const fyb = (COOP_RECT.y2 + 1) * TILE;
-    const gateTop = COOP_GATE.y * TILE;
-    const gateBottom = (COOP_GATE.y + 1) * TILE;
-    g.fillStyle(ENV.wood, 0.95);
-    g.lineStyle(1, ENV.woodDark, 0.95);
-    // 上横杆（整条封死）
-    g.fillRect(fxl, fyt + 3, fxr - fxl, 5);
-    g.fillRect(fxl, fyt + 10, fxr - fxl, 5);
-    // 右横杆
-    g.fillRect(fxr - 5, fyt, 5, fyb - fyt);
-    g.fillRect(fxr - 12, fyt, 5, fyb - fyt);
-    // 下横杆（整条封死）
-    g.fillRect(fxl, fyb - 5, fxr - fxl, 5);
-    g.fillRect(fxl, fyb - 12, fxr - fxl, 5);
-    // 左横杆：门格上下两段，中间留出整格门洞
-    g.fillRect(fxl, fyt, 5, gateTop - fyt);
-    g.fillRect(fxl + 7, fyt, 5, gateTop - fyt);
-    g.fillRect(fxl, gateBottom, 5, fyb - gateBottom);
-    g.fillRect(fxl + 7, gateBottom, 5, fyb - gateBottom);
-    // 短桩：上沿、下沿逐格，右沿逐行，左沿逐行（门格那行不打桩）
-    for (let col = COOP_RECT.x1; col <= COOP_RECT.x2; col += 1) {
-      g.fillRect(col * TILE - 2, fyt, 4, 16);
-      g.fillRect(col * TILE - 2, fyb - 16, 4, 16);
-    }
-    for (let row = COOP_RECT.y1; row <= COOP_RECT.y2; row += 1) {
-      g.fillRect(fxr - 2, row * TILE - 2, 4, 16);
-      if (row !== COOP_GATE.y) g.fillRect(fxl - 2, row * TILE - 2, 4, 16);
-    }
-    // 小门：门洞上下两根加高门柱 + 一扇向内敞开的门板（横在门洞上沿内侧）
-    g.fillStyle(ENV.woodDark, 0.95);
-    g.fillRect(fxl - 3, gateTop - 4, 7, 20);
-    g.fillRect(fxl - 3, gateBottom - 16, 7, 20);
-    g.fillStyle(ENV.wood, 0.95);
-    g.fillRect(fxl + 4, gateTop + 3, TILE - 10, 5);
-    g.fillRect(fxl + 4, gateTop + 10, TILE - 10, 5);
-    g.fillStyle(ENV.woodDark, 0.9);
-    g.fillRect(fxl + TILE - 10, gateTop + 5, 3, 8);
+    // ---- 院子东：旧鸡舍已迁出（2026-11-24）----
+    // 鸡群、蛋窝（按在栏鸡占窝，封顶 10）与整圈围栏都已迁回院子西侧（见 createWestBarns），
+    // 原址只留一块搬迁指路牌：玩家回到空草地时不会对着空地找鸡。
+    const coopSignX = 36.5 * TILE;
+    const coopSignY = 16.5 * TILE;
+    const coopSign = this.add.graphics().setDepth(DEPTH_SCENERY + 0.3);
+    coopSign.fillStyle(0x4b3526, 1);
+    coopSign.fillRect(coopSignX - 2, coopSignY + 8, 4, 16);
+    coopSign.fillStyle(0x6a4a30, 1);
+    coopSign.fillRect(coopSignX - 42, coopSignY - 10, 84, 24);
+    coopSign.fillStyle(0xd2b47a, 0.95);
+    coopSign.fillRect(coopSignX - 39, coopSignY - 7, 78, 18);
+    addText(this, coopSignX, coopSignY + 2, '畜棚已迁至院西 ←', {
+      fontFamily: FONT_FAMILY,
+      fontSize: '10px',
+      color: '#4b3526',
+      fontStyle: 'bold',
+    })
+      .setOrigin(0.5, 0.5)
+      .setDepth(DEPTH_SCENERY + 0.4);
 
     // 晒场：一片压实的浅色地面
     g.fillStyle(0xd8c79a, 0.55);
@@ -2266,8 +2471,7 @@ export class FarmScene extends Phaser.Scene {
     // 画在上面的这些只是背景林。
 
     // ---- 村东：预留空地 ----
-    // 2026-11-22：集市已独立成可走动的一屏（从村东这格推门进去），
-    // 本区块只留一片泥地底色作村口空地，不再画摊位。
+    // 本区块只留一片泥地底色作村口空地，不画摊位。
     g.fillStyle(0xb8a06a, 0.6);
     g.fillRect(
       VILLAGE_STALL_RECT.x1 * TILE,
@@ -2308,10 +2512,125 @@ export class FarmScene extends Phaser.Scene {
         .setOrigin(0.5, 1)
         .setDepth(DEPTH_SCENERY + 0.6);
     }
+
+    // 钓点标识：码头偏东一端斜插一根钓竿，鱼线垂到水面、下挂红色浮标，
+    // 让人一眼看出这里能垂钓。纯装饰，不挂交互热区；位置压在码头板上，
+    // 故意留东端一格不立竿，避免压到右侧面板底下。
+    const rodX = (DOCK_RECT.x2 - 1) * TILE + 16;
+    const rodBaseY = dockY + 14;
+    g.lineStyle(2, 0x6b5238, 0.95);
+    g.lineBetween(rodX - 6, rodBaseY, rodX + 10, rodBaseY - 16);
+    g.lineStyle(1, 0xd8d2c4, 0.8);
+    g.lineBetween(rodX + 10, rodBaseY - 16, rodX + 10, dockY + 26);
+    g.fillStyle(0xd9534f, 0.95);
+    g.fillEllipse(rodX + 10, dockY + 26, 5, 3);
   }
 
   /**
-   * 六处设施的交互标记（果园 / 鸡舍 / 晒场 / 林间 / 集市 / 渡口）。
+   * 院子西侧畜棚区（2026-11-24 从村东迁回）。
+   *
+   * 农田整体东让 4 格后，三座棚贴着世界西缘上下排开，东侧 x4..8 留一条走道：
+   * 鸡棚在前、猪棚居中、牛棚在后。棚体改用 AI 生图的透明底插画（茅草 / 赤陶瓦 / 苔瓦），
+   * 缺图时回退 makeHouseVariant 的木屋轮廓；棚顶各挂一块深底小牌写名字。
+   *
+   * 蛋窝也画在这里（位置取 facilities.coop 的 visual.spots，封顶 10 窝），
+   * 但窝里有没有蛋由畜牧系统决定，见 renderFacilityPickups。
+   */
+  private createWestBarns(): void {
+    // 踩实的畜棚场：整片浅褐，东侧 x4..8 走道更亮一档，和旁边农田区分开
+    const g = this.add.graphics().setDepth(DEPTH_SCENERY - 0.7);
+    g.fillStyle(0xbfa773, 0.26);
+    g.fillRect(
+      LIVESTOCK_RECT.x1 * TILE,
+      LIVESTOCK_RECT.y1 * TILE,
+      (LIVESTOCK_RECT.x2 - LIVESTOCK_RECT.x1 + 1) * TILE,
+      (LIVESTOCK_RECT.y2 - LIVESTOCK_RECT.y1 + 1) * TILE,
+    );
+    g.fillStyle(0xd6c08c, 0.22);
+    g.fillRect(5 * TILE, LIVESTOCK_RECT.y1 * TILE, 4 * TILE, (LIVESTOCK_RECT.y2 - LIVESTOCK_RECT.y1 + 1) * TILE);
+
+    // 东侧木栅栏（阶段 3 起参与碰撞）：把畜棚走道与院子隔开，只在小门格留一道开口。
+    // 小门位置见 worldMap.LIVESTOCK_PEN_GATE；上下两段栏杆在门格处断开。
+    const fenceX = 8.7 * TILE;
+    const gateTop = LIVESTOCK_PEN_GATE.y * TILE;
+    const gateBottom = (LIVESTOCK_PEN_GATE.y + 1) * TILE;
+    g.lineStyle(3, 0x6b5136, 0.92);
+    g.lineBetween(fenceX, 1.2 * TILE, fenceX, gateTop);
+    g.lineBetween(fenceX, gateBottom, fenceX, LIVESTOCK_RECT.y2 * TILE);
+    g.lineStyle(2, 0x8a6a45, 0.9);
+    g.lineBetween(fenceX, 2.4 * TILE, fenceX, gateTop);
+    g.lineBetween(fenceX, gateBottom, fenceX, LIVESTOCK_RECT.y2 * TILE);
+    g.fillStyle(0x5b4530, 1);
+    for (let row = 1.2; row <= LIVESTOCK_RECT.y2; row += 2.2) {
+      if (Math.abs(row - LIVESTOCK_PEN_GATE.y) < 0.6) continue; // 小门格不立柱
+      g.fillRect(fenceX - 3, row * TILE, 6, 20);
+    }
+    // 小门两侧门柱 + 一道半掩的短门扇，开口一眼能认出是通道
+    g.fillRect(fenceX - 3, gateTop - 4, 6, 14);
+    g.fillRect(fenceX - 3, gateBottom - 10, 6, 14);
+    g.lineStyle(2, 0x7a5c3a, 0.95);
+    g.lineBetween(fenceX - 2, gateTop + 6, fenceX - 16, gateTop + 16);
+
+    const barns = [
+      { id: 'barn-chicken', species: 'chicken' as SpeciesId, baseRow: 6, art: PROP_BARN_CHICKEN, roof: 0xb08a5a, roofDark: 0x8a6a42, wall: 0xe8ddc4, name: '鸡棚' },
+      { id: 'barn-pig', species: 'pig' as SpeciesId, baseRow: 11, art: PROP_BARN_PIG, roof: 0xa86452, roofDark: 0x82483a, wall: 0xe3cbb0, name: '猪棚' },
+      { id: 'barn-cow', species: 'cow' as SpeciesId, baseRow: 15, art: PROP_BARN_COW, roof: 0x7c7452, roofDark: 0x5d563c, wall: 0xd9c39d, name: '牛棚' },
+    ] as const;
+    const cx = 3 * TILE;
+    for (const b of barns) {
+      const baseY = (b.baseRow + 1) * TILE;
+      this.add.ellipse(cx, baseY - 2, 120, 22, 0x20301a, 0.15).setDepth(DEPTH_SCENERY - 0.25);
+      const aiArt = this.textures.exists(b.art.key) ? b.art.key : null;
+      this.add
+        .image(cx, baseY, aiArt ?? makeHouseVariant(this, b.id, b.roof, b.roofDark, b.wall))
+        .setOrigin(0.5, 1)
+        .setScale(aiArt ? 1 : 0.98)
+        .setDepth(DEPTH_SCENERY);
+
+      // 棚名小牌：钉在棚体正面门楣上，而不是屋顶或屋顶上方 ——
+      // 屋顶上方会被标题条裁掉，门楣位置在玩家站到棚前时始终落在可视区。
+      const plateY = baseY - 64;
+      this.add.rectangle(cx, plateY, 58, 18, 0x3c3020, 0.88).setDepth(DEPTH_SCENERY + 0.9);
+      addText(this, cx, plateY, b.name, {
+        fontFamily: FONT_FAMILY,
+        fontSize: '11px',
+        color: '#f4e6c8',
+      })
+        .setOrigin(0.5, 0.5)
+        .setDepth(DEPTH_SCENERY + 1);
+
+      // 棚牌热区：点牌子打开该物种的棚舍管理面板（添购 / 扩舍，阶段 3）。
+      // 牌子在棚体正面 x3，玩家站东侧走道，距离判定放宽到两格。
+      const manageHit = this.add.rectangle(cx, plateY, 58, 22, 0xffffff, 0.001);
+      manageHit.setDepth(DEPTH_SCENERY + 1.2);
+      manageHit.setInteractive({ useHandCursor: true });
+      manageHit.on('pointerdown', () => {
+        if (!this.inputGateOpen) return;
+        if (Math.abs(3 - this.tx) <= 2 && Math.abs(b.baseRow - this.ty) <= 2) {
+          bus.emit('barn:manage', { species: b.species });
+        } else {
+          bus.emit('ui:message', { text: '走到棚前再管理畜棚', kind: 'warn' });
+        }
+      });
+    }
+
+    // 草编蛋窝：鸡棚前按窝位序号排开，里面有没有蛋由畜牧产出决定
+    const coop = FACILITIES.find((f) => f.id === 'coop');
+    const nestArt = this.textures.exists(PROP_NEST.key);
+    for (const spot of coop?.visual?.spots ?? []) {
+      if (nestArt) {
+        this.add.image(spot.x, spot.y, PROP_NEST.key).setOrigin(0.5, 0.5).setDepth(DEPTH_SCENERY + 0.9);
+      } else {
+        g.fillStyle(0xb89a5e, 0.95);
+        g.fillRect(spot.x - 14, spot.y - 7, 28, 15);
+        g.lineStyle(1, 0x8a6f3e, 0.9);
+        g.strokeRect(spot.x - 14, spot.y - 7, 28, 15);
+      }
+    }
+  }
+
+  /**
+   * 六处设施的交互标记（果园 / 鸡舍 / 晒场 / 林间 / 渡口 / 矿洞）。
    *
    * 每个设施立一块小木牌，牌上写着**动词 + 今日剩余次数** ——
    * 「今天还能在这儿做几次」是玩家决定行程的直接依据；
@@ -2357,13 +2676,24 @@ export class FarmScene extends Phaser.Scene {
         // 免得玩家从牌子进去却得到「凭空少一次」的结果
         const idx = this.nearestSpotIndex(f);
         if (idx === undefined) {
-          // 三种「点不到」要说三种话（2026-10-08 起第三种才成为可能）：
-          // 没额度了、手上的东西够不着、**这里的产出物还在长**
-          const soonest = this.shortestRegrowWait(f);
-          if (facility.remaining(f) <= 0 && soonest > 0) {
-            bus.emit('ui:message', { text: `${f.name}被${f.verb}空了 —— 还要 ${soonest} 天才长回`, kind: 'warn' });
-          } else if (facility.remaining(f) <= 0) {
-            bus.emit('ui:message', { text: `${f.name}今天已经${f.verb}完了，明天再来`, kind: 'warn' });
+          // 鸡棚：点牌子但手边没蛋，要么今天已经收完，要么鸡已全卖 —— 别拿「明天再来」糊弄
+          if (f.id === 'coop') {
+            const left = coopEggNestCount(world);
+            const hens = coopHenCount(world);
+            bus.emit('ui:message', {
+              text:
+                left > 0
+                  ? '走到窝边再收蛋'
+                  : hens > 0
+                    ? '今天的蛋已经收完了 —— 明天鸡还会再下；喂过且心情上佳的鸡会多下一枚'
+                    : '鸡棚里已经没有鸡了',
+              kind: 'warn',
+            });
+            return;
+          }
+          // 当日没有可采点位就给一句中性反馈；再生等待天数不在界面播报（周期细节见说明面板）
+          if (facility.remaining(f) <= 0) {
+            bus.emit('ui:message', { text: `${f.name}今天没有可采的`, kind: 'warn' });
           }
           return;
         }
@@ -2520,10 +2850,14 @@ export class FarmScene extends Phaser.Scene {
       // facility:used **不做对齐**：它在点位记录之前同步到达，此时对齐
       // 会把玩家刚点的那颗挤掉（时序见 syncPickedWithFacility 的注释）
       bus.on('facility:used', () => this.renderFacilityState()),
+      // 从畜牧面板收走鸡蛋 → 东棚窝里的蛋同步消失（同一个配额，不能留两处入口的残影）
+      bus.on('animal:collected', () => this.renderFacilityState()),
       bus.on('time:changed', () => {
         // 换日：FacilitySystem 的次数清零，点位记录跟着清空
         this.syncPickedWithFacility();
         this.renderFacilityState();
+        // 动物系统跨日会结算漏喂心情；等同一轮事件分发完再按最新档位刷新外观
+        this.time.delayedCall(0, () => this.refreshAnimalMoods());
       }),
       // 杂草长回来（2026-10-09）：数据层已经把 kind 写回 farm，
       // 但**画面上没人补精灵** —— `debris:regrown` 一直没有订阅者，
@@ -2565,6 +2899,20 @@ export class FarmScene extends Phaser.Scene {
       const f = FACILITIES.find((x) => x.id === item.id);
       if (!f) continue;
 
+      // 鸡棚（2026-11-24；2026-11-29 窝位动态化）：牌子写「今天几窝有蛋」，不写 FacilitySystem 的次数额度。
+      // 鸡每天先下一枚基础蛋；收完后写「今日已收」，喂料加成提示只在还有蛋时显示。
+      if (f.id === 'coop') {
+        const left = coopEggNestCount(world);
+        const hens = coopHenCount(world);
+        const nestTotal = f.visual?.spots.length ?? f.dailyUses;
+        const wrongTool = f.tool && f.tool !== this.tool;
+        const hint = wrongTool && left > 0 ? ` · 需${TOOLS_BY_ID.get(f.tool!)?.name ?? ''}` : '';
+        const tail = left === 0 ? (hens > 0 ? ' · 今日已收' : ' · 无鸡') : hint;
+        item.text.setText(`${f.name} · ${f.verb}\n今日 ${left}/${nestTotal}${tail}`);
+        item.text.setColor(left === 0 ? '#9c8f78' : hint ? '#ffd54f' : '#f4e6c8');
+        continue;
+      }
+
       // 酱缸（2026-11-20）：牌子上要说「空缸几只」，而不是「今天还能做几次」——
       // 三缸都在腌的时候，「今日 0/3」会被读成额度用完了，其实只是都在等
       if (f.brew) {
@@ -2587,45 +2935,14 @@ export class FarmScene extends Phaser.Scene {
       const left = facility.remaining(f);
 
       // 工具不对就把提示直接写进牌子 —— 玩家不必先点一下才知道拿错了工具。
-      // 只在「还有次数」时才提 —— 次数用完的牌子已经在说「明天再来」，
-      // 再叠一句工具提示会让人以为换个工具就能继续采
+      // 只在「还有次数」时才提 —— 次数用完时再叠工具提示会让人以为换个工具就能继续采
       const wrongTool = f.tool && f.tool !== this.tool;
       const hint = wrongTool && left > 0 ? ` · 需${TOOLS_BY_ID.get(f.tool!)?.name ?? ''}` : '';
 
-      /**
-       * 「今日 0/6」有两种完全不同的原因，牌子必须说清是哪一种（2026-10-08）：
-       *
-       *   - 今天的额度用完了 → 「明天再来」（第二天确实回满）
-       *   - **这处的点位还没长回来** → 「N 天后长回」（明天来也没有）
-       *
-       * 不说清的话，玩家第二天专程跑来扑空一次，就再也不信牌子上的话了。
-       */
-      const regrowHint = this.regrowHintFor(f, left);
-
-      item.text.setText(`${f.name} · ${f.verb}\n今日 ${left}/${f.dailyUses}${regrowHint || hint}`);
+      // 牌子只报当日剩余次数与工具提示；再生等待天数不在界面播报（周期细节见说明面板）
+      item.text.setText(`${f.name} · ${f.verb}\n今日 ${left}/${f.dailyUses}${hint}`);
       item.text.setColor(left === 0 ? '#9c8f78' : hint ? '#ffd54f' : '#f4e6c8');
     }
-  }
-
-  /**
-   * 牌子上的「还差几天长回来」。没事在长、或今天还有得做时返回空串。
-   *
-   * 取**最短**的等待天数而不是最长的：玩家想知道的是「最快什么时候有」，
-   * 那个数才决定他明天来不来。最长几天属于细节，写在牌子上只会让人放弃。
-   */
-  private regrowHintFor(f: Facility, left: number): string {
-    if (left > 0) return '';
-    const soonest = this.shortestRegrowWait(f);
-    return soonest > 0 ? ` · ${soonest} 天后长回` : '';
-  }
-
-  /** 这处设施里最快长回来的那个点位还要几天（没人在长则返回 0） */
-  private shortestRegrowWait(f: Facility): number {
-    let soonest = Infinity;
-    for (const i of facility.regrowingSpotIndices(f)) {
-      soonest = Math.min(soonest, facility.spotRegrowIn(f, i));
-    }
-    return Number.isFinite(soonest) ? soonest : 0;
   }
 
   /**
@@ -2661,9 +2978,12 @@ export class FarmScene extends Phaser.Scene {
         const tideGone = f?.tide
           ? !facility.hasTide(f, i) || facility.remaining(f) <= 0
           : false;
+        // 鸡窝（2026-11-24）：窝里有没有蛋只认对应那只鸡的今日配额。
+        // 没喂过、已售出、面板已经收过 → 蛋从画面上消失，不同时留一枚「看得见收不了」的蛋。
+        const coopEggGone = f?.id === 'coop' ? coopNestYield(world, i) <= 0 : false;
         const gone = isBrew || isPersistent
           ? false
-          : (taken?.has(i) ?? false) || regrowing.has(i) || tideGone;
+          : (taken?.has(i) ?? false) || regrowing.has(i) || tideGone || coopEggGone;
         // 水花与鱼影同生共死：鱼汛走了就不该还在冒泡。
         // 只在带 tide 的这处设施上动 —— tideMarks 按 spots 序号排，
         // 别的设施（果园/鸡舍）同样的序号不能去碰它
@@ -2728,6 +3048,8 @@ export class FarmScene extends Phaser.Scene {
     spots.forEach((s, i) => {
       // 已经拿走、或还在长的，都不算 —— 与画面上「看不见」严格一致
       if (!facility.isSpotAvailable(f, i)) return;
+      // 鸡窝另看畜牧产出：今天没喂过就一个都不能收
+      if (f.id === 'coop' && coopNestYield(world, i) <= 0) return;
       // 合并后的树林里树与菌丛混在一起：拿斧头只该「看到」树，
       // 拿镰刀/篮子只该「看到」菌丛 —— 否则空格会去敲最近的那个异类，
       // 然后玩家得到一句「那不是树」，读起来像出 bug 而不像操作规则
@@ -2768,6 +3090,51 @@ export class FarmScene extends Phaser.Scene {
   }
 
   /**
+   * 收一个鸡窝（2026-11-24）：蛋不再由设施自己「每天生」，而是对应鸡的今日产物。
+   *
+   * 走 session.collectCoopNestEgg —— 与右侧畜牧面板的「收取产物」同一条结算：
+   * 先试入包、背包满不丢蛋、成功后清掉这只鸡今天的配额。
+   * 窝里那一枚蛋是「这一窝」的视觉代表；高心情的鸡一窝两份，收一次全进背包。
+   */
+  private collectCoopNest(f: Facility, spotIndex: number): void {
+    const now = this.time.now;
+    if (now - this.lastFacilityHitAt < 500) return;
+    this.lastFacilityHitAt = now;
+
+    this.deferAction(() => {
+      const spot = f.visual?.spots[spotIndex];
+      if (!spot) return;
+      const reach = (f.reach ?? 1) * TILE;
+      if (Math.abs(spot.x - this.px) > reach || Math.abs(spot.y - this.py) > reach) {
+        bus.emit('ui:message', { text: '太远了，走到窝边再收蛋', kind: 'warn' });
+        return;
+      }
+
+      const r = collectCoopNestEgg(world, spotIndex);
+      if (!r.ok) {
+        bus.emit('ui:message', { text: r.reason, kind: 'warn' });
+        return;
+      }
+      this.finishSpot(f, spotIndex, `收蛋 —— 鸡蛋 ×${r.qty}`);
+    });
+  }
+
+  /**
+   * 设施操作失败的界面反馈（2026-11-29 第 22 项）。
+   *
+   * 再生中（regrowing）与当日额度用完（daily-limit）不在界面播报等待天数或「明天再来」，
+   * 统一收口为中性提示；其余原因（工具不对 / 缺材料 / 背包满 / 指错位置等）
+   * 原样带出系统层的可执行指引。系统层的判定与返回值本身保留不动。
+   */
+  private facilityFailToast(f: Facility, r: { reason?: string; message: string }): void {
+    if (r.reason === 'regrowing' || r.reason === 'daily-limit') {
+      bus.emit('ui:message', { text: `${f.name}今天没有可采的`, kind: 'warn' });
+    } else if (r.message) {
+      bus.emit('ui:message', { text: r.message, kind: 'warn' });
+    }
+  }
+
+  /**
    * 左键点一个产出物：敲一下，敲满才拿走（2026-10-04）。
    *
    * 与旧路径（`useFacility`，走木牌或空格）的区别就是这一条：
@@ -2780,6 +3147,11 @@ export class FarmScene extends Phaser.Scene {
    * （东西晃一下、飘出「1/3」），玩家才知道「我在砍它，还差两下」。
    */
   private hitFacilitySpot(f: Facility, spotIndex: number): void {
+    // 鸡窝不吃 FacilitySystem 的「点数再生」：有没有蛋看畜牧系统
+    if (f.id === 'coop') {
+      this.collectCoopNest(f, spotIndex);
+      return;
+    }
     // 酱缸与撒网都不该走「敲几下」那套（2026-11-20）：
     // 缸是放/起，网是撒/收，一次点击就是一个完整意图，没有进度可数
     if (f.brew) {
@@ -2816,9 +3188,7 @@ export class FarmScene extends Phaser.Scene {
 
       const r = facility.hit(f, spotIndex, this.tool);
       if (!r.ok) {
-        if (r.reason !== 'already-gone' && r.message) {
-          bus.emit('ui:message', { text: r.message, kind: 'warn' });
-        }
+        if (r.reason !== 'already-gone') this.facilityFailToast(f, r);
         return;
       }
 
@@ -2881,7 +3251,7 @@ export class FarmScene extends Phaser.Scene {
 
       const r = facility.use(f, this.tool, spotIndex);
       if (!r.ok) {
-        if (r.message) bus.emit('ui:message', { text: r.message, kind: 'warn' });
+        this.facilityFailToast(f, r);
         return;
       }
 
@@ -3024,7 +3394,7 @@ export class FarmScene extends Phaser.Scene {
     const spot = f.visual.spots[spotIndex];
     const r = facility.use(f, this.tool, spotIndex);
     if (!r.ok) {
-      if (r.message) bus.emit('ui:message', { text: r.message, kind: 'warn' });
+      this.facilityFailToast(f, r);
       return;
     }
     // 鱼汛当天只有一次：拉起网后这处水面就空了（renderFacilityState 会把它收掉）
@@ -3432,7 +3802,11 @@ export class FarmScene extends Phaser.Scene {
     const zone = castZone(power);
     const candidates = fishCandidates(zone, weather.currentWeather, time.currentSeason.id);
     const fish = pickFish(candidates);
-    const cfg = tensionConfigFor(fish?.rarity ?? 'common');
+    const cfg = tensionConfigFor(
+      fish?.rarity ?? 'common',
+      false,
+      passiveFactor('fishing', world.skill.levelOf('fishing')),
+    );
 
     this.tensionCfg = cfg;
     this.tensionState = createTension();
@@ -3655,20 +4029,23 @@ export class FarmScene extends Phaser.Scene {
         this.textures.get(key).setFilter(Phaser.Textures.FilterMode.NEAREST);
       }
     }
-    const bottom = GRID_ORIGIN_Y + farm.height * TILE;
     const hasStyleAssets = this.textures.exists(YARD_TEXTURE.oakTree) && this.textures.exists(YARD_TEXTURE.house);
     const treeKey = hasStyleAssets ? YARD_TEXTURE.oakTree : keys.tree;
     const trunkFrame = hasStyleAssets ? this.styleFrame(YARD_TEXTURE.oakTree, 'body', 11, 9, 41, 63) : null;
 
+    // 老树从西侧畜棚区移到农田与果园之间的南端，给三棚让出完整的 x0..8；
+    // 树冠仍在院子东侧，与池塘、果园同一片景，不挡棚体也不挡走道。
+    const yardTreeX = 944;
+    const yardTreeBaseY = REGION_HEIGHT - 6;
     // 素材树裁掉透明边后 41×63，按 2 倍落地（82×126），并垫一层贴地投影，
     // 让树从「贴在草面上的贴纸」变成「站在地上的物体」
     if (hasStyleAssets) {
       this.add
-        .ellipse(58, bottom - 2, 72, 18, 0x20301a, 0.16)
+        .ellipse(yardTreeX, yardTreeBaseY - 2, 72, 18, 0x20301a, 0.16)
         .setDepth(DEPTH_SCENERY - 0.2);
     }
     this.sceneryTree = this.add
-      .image(58, bottom, treeKey, trunkFrame ?? undefined)
+      .image(yardTreeX, yardTreeBaseY, treeKey, trunkFrame ?? undefined)
       .setOrigin(0.5, 1)
       .setScale(hasStyleAssets ? 2 : 1.5)
       .setDepth(DEPTH_SCENERY);
@@ -3712,7 +4089,8 @@ export class FarmScene extends Phaser.Scene {
    */
   private createYardLifestyle(keys: { tree: string; house: string }): void {
     const style = makeYardStyleTextures(this);
-    const pondX = ORIGIN_X + GRID_W - 40;
+    // 池塘留在原位置（农田东移后仍在田南），不跟着 ORIGIN_X 漂到果园/晒场
+    const pondX = (VIEW_WIDTH - GRID_W) / 2 + GRID_W - 40;
     const pondY = GRID_ORIGIN_Y + 470;
 
     this.yardPondRect = new Phaser.Geom.Rectangle(
@@ -3757,11 +4135,9 @@ export class FarmScene extends Phaser.Scene {
     // 与旁边的插画树、插画角色、插画摊位是两种语言。
     // art 给出按世界像素出好的插画（scale = 1）；缺图则退回像素帧那条路径。
     //
-    // 圈养（2026-11-21）：原来牛、猪、两只鸡散在池塘四周草地上，看着像满地图乱跑。
-    // 现在统一圈进四面封合的围栏（COOP_RECT 周边一圈栏线 + 左沿小门），
-    // 站位避开栏线与窝位，与鸡窝同一套格坐标；人从小门（COOP_GATE）进出。
-    // 家畜（2026-11-22 阶段 2）：按畜牧档案逐只绑定 animalId，可右键查看 / 售卖；
-    // 食槽独立绘制，牲口从槽里取食。站位避开窝位、小门与栏线（见 ANIMAL_SPOTS）。
+    // 圈养（2026-11-24 迁回院子西侧）：农田东让 4 格后，三棚与鸡窝落在 x0..8；
+    // 这里先铺畜棚地面、画 AI 棚体和蛋窝，再按畜牧档案创建牲口与公共食槽。
+    this.createWestBarns();
     this.createAnimals();
     this.createTrough();
 
@@ -3781,8 +4157,8 @@ export class FarmScene extends Phaser.Scene {
     const hasOakSprites = this.textures.exists(YARD_TEXTURE.oakTree);
     const hasSmallOakSprite = this.textures.exists(YARD_TEXTURE.oakTreeSmall);
     const extraTrees: Array<[number, number, number, string, string | null]> = [
-      [ORIGIN_X + GRID_W + 74, GRID_ORIGIN_Y + 72, hasOakSprites ? 2 : 1.28, hasOakSprites ? YARD_TEXTURE.oakTree : keys.tree, hasOakSprites ? this.styleFrame(YARD_TEXTURE.oakTree, 'body', 11, 9, 41, 63) : null],
-      [ORIGIN_X + GRID_W + 150, GRID_ORIGIN_Y + 306, hasSmallOakSprite ? 1 : 1.04, hasSmallOakSprite ? YARD_TEXTURE.oakTreeSmall : keys.tree, hasSmallOakSprite ? this.styleFrame(YARD_TEXTURE.oakTreeSmall, 'body', 13, 3, 79, 34) : null],
+      [ORIGIN_X + GRID_W + 18, GRID_ORIGIN_Y + 72, hasOakSprites ? 2 : 1.28, hasOakSprites ? YARD_TEXTURE.oakTree : keys.tree, hasOakSprites ? this.styleFrame(YARD_TEXTURE.oakTree, 'body', 11, 9, 41, 63) : null],
+      [ORIGIN_X + GRID_W + 24, GRID_ORIGIN_Y + 306, hasSmallOakSprite ? 1 : 1.04, hasSmallOakSprite ? YARD_TEXTURE.oakTreeSmall : keys.tree, hasSmallOakSprite ? this.styleFrame(YARD_TEXTURE.oakTreeSmall, 'body', 13, 3, 79, 34) : null],
     ];
     extraTrees.forEach(([x, y, scale, texture, frame], index) => {
       // 贴地投影：与主体分开的椭圆，深浅两层，避免树像浮在草面上
@@ -3841,7 +4217,7 @@ export class FarmScene extends Phaser.Scene {
     const to = GROUND_OVERLAY[this.colorTo];
     const t = this.colorMix;
     const settled = t >= 1 || this.colorFrom === this.colorTo;
-    const color = settled ? to.color : this.lerpColor(from.color, to.color, t);
+    const color = settled ? to.color : lerpColor(from.color, to.color, t);
     const alpha = settled ? to.alpha : from.alpha + (to.alpha - from.alpha) * t;
     overlay.setFillStyle(color, alpha);
   }
@@ -3944,55 +4320,96 @@ export class FarmScene extends Phaser.Scene {
 
     const style = makeYardStyleTextures(this);
     animal.list().forEach((ref, i) => {
-      const spot = ANIMAL_SPOTS[ref.id];
-      if (!spot) return;
-      const x = (spot.x + 0.5) * TILE;
-      const y = (spot.y + 0.5) * TILE;
-      const art = this.animalArt(ref.species, style);
-
-      const shadow = this.add.ellipse(x, y + 12, 22, 8, 0x000000, 0.16).setDepth(DEPTH_SCENERY - 0.2);
-
-      const hasArt = this.textures.exists(art.art.key);
-      const styled = !hasArt && this.textures.exists(art.tex);
-      const img = (
-        hasArt
-          ? this.add.image(x, y, art.art.key)
-          : styled
-            ? this.add.image(x, y, art.tex, 0)
-            : this.add.image(x, y, art.fb)
-      )
-        .setOrigin(0.5, 1)
-        .setScale(hasArt ? 1 : styled ? art.scale : art.fbScale)
-        .setDepth(DEPTH_SCENERY + 0.3);
-
-      // 呼吸起伏，错开相位；只纵向微动，站位与距离判定不变
-      this.tweens.add({
-        targets: img,
-        y: y - 3,
-        duration: 1500 + i * 260,
-        delay: i * 180,
-        yoyo: true,
-        repeat: -1,
-        ease: 'Sine.easeInOut',
-      });
-
-      const hit = this.add.rectangle(x, y, TILE - 2, TILE - 2, 0xffffff, 0.001);
-      hit.setDepth(DEPTH_NPC - 1);
-      hit.setInteractive({ useHandCursor: true });
-      hit.on('pointerdown', (pointer: Phaser.Input.Pointer) => {
-        if (!this.inputGateOpen) return;
-        // 右键查看牲口；左键留给采摘 / 农活，不在动物身上触发
-        if (pointer.button !== 2) return;
-        if (Math.abs(spot.x - this.tx) <= 1 && Math.abs(spot.y - this.ty) <= 1) {
-          bus.emit('animal:inspect', { animalId: ref.id });
-        } else {
-          bus.emit('ui:message', { text: '太远了，走近再看牲口', kind: 'warn' });
-        }
-      });
-
-      this.animalViews.set(ref.id, { img, shadow, hit, cell: { x: spot.x, y: spot.y }, home: { x, y }, feeding: false });
+      const spot = this.animalSpotFor(ref.id, ref.species);
+      this.spawnAnimalView(ref, spot, style, i);
     });
   }
+
+  /** 某只牲口在本物种槽位里的序号 → 取对应站位；超出槽位数量叠最后一格兜底 */
+  private animalSpotFor(animalId: string, species: SpeciesId): { x: number; y: number } {
+    const spots = ANIMAL_SPOTS[species];
+    const sameSpecies = animal.list().filter((a) => a.species === species);
+    const idx = Math.max(0, sameSpecies.findIndex((a) => a.id === animalId));
+    return spots[Math.min(idx, spots.length - 1)];
+  }
+
+  /** 创建一只牲口的立绘 / 影子 / hit 区，登记进 animalViews；开局重建与添购补画共用 */
+  private spawnAnimalView(
+    ref: { id: string; species: SpeciesId; mood: number },
+    spot: { x: number; y: number },
+    style: ReturnType<typeof makeYardStyleTextures>,
+    phase: number,
+  ): void {
+    const x = (spot.x + 0.5) * TILE;
+    const y = (spot.y + 0.5) * TILE;
+    const art = this.animalArt(ref.species, style);
+
+    const shadow = this.add.ellipse(x, y + 12, 22, 8, 0x000000, 0.16).setDepth(DEPTH_SCENERY - 0.2);
+
+    const hasArt = this.textures.exists(art.art.key);
+    const styled = !hasArt && this.textures.exists(art.tex);
+    const baseScale = hasArt ? 1 : styled ? art.scale : art.fbScale;
+    const vis = moodVisual(ref.mood);
+    const img = (
+      hasArt
+        ? this.add.image(x, y, art.art.key)
+        : styled
+          ? this.add.image(x, y, art.tex, 0)
+          : this.add.image(x, y, art.fb)
+    )
+      .setOrigin(0.5, 1)
+      .setScale(baseScale * vis.scale)
+      .setAlpha(vis.alpha)
+      .setDepth(DEPTH_SCENERY + 0.3);
+    if (vis.tint !== null) img.setTint(vis.tint);
+
+    // 呼吸起伏，错开相位；只纵向微动，站位与距离判定不变。
+    // 欠佳更慢更轻、上佳更快更挺，与色温/体态一起表达心情档位。
+    this.tweens.add({
+      targets: img,
+      y: y - vis.breathAmp,
+      duration: vis.breathMs + phase * 260,
+      delay: phase * 180,
+      yoyo: true,
+      repeat: -1,
+      ease: 'Sine.easeInOut',
+    });
+
+    const hit = this.add.rectangle(x, y, TILE - 2, TILE - 2, 0xffffff, 0.001);
+    hit.setDepth(DEPTH_NPC - 1);
+    hit.setInteractive({ useHandCursor: true });
+    hit.on('pointerdown', (pointer: Phaser.Input.Pointer) => {
+      if (!this.inputGateOpen) return;
+      // 右键查看牲口；左键留给采摘 / 农活，不在动物身上触发
+      if (pointer.button !== 2) return;
+      if (Math.abs(spot.x - this.tx) <= 1 && Math.abs(spot.y - this.ty) <= 1) {
+        bus.emit('animal:inspect', { animalId: ref.id });
+      } else {
+        bus.emit('ui:message', { text: '太远了，走近再看牲口', kind: 'warn' });
+      }
+    });
+
+    this.animalViews.set(ref.id, { img, shadow, hit, cell: { x: spot.x, y: spot.y }, home: { x, y }, feeding: false, baseScale });
+  }
+
+  /**
+   * 投喂或跨日改变心情后，按新档位刷新立绘的色温、体态与透明度。
+   * 只改视觉，不动站位 / 碰撞 / 右键距离判定；呼吸 tween 不重启动，避免打断进食动画。
+   */
+  private applyAnimalMood(animalId: string, mood: number): void {
+    const v = this.animalViews.get(animalId);
+    if (!v) return;
+    const vis = moodVisual(mood);
+    v.img.setScale(v.baseScale * vis.scale).setAlpha(vis.alpha);
+    if (vis.tint === null) v.img.clearTint();
+    else v.img.setTint(vis.tint);
+  }
+
+  /** 跨日心情衰减后统一刷新一遍外观（等动物系统结算完再取快照） */
+  private refreshAnimalMoods(): void {
+    for (const ref of animal.list()) this.applyAnimalMood(ref.id, ref.mood);
+  }
+
 
   /** 绘制食槽（木槽 + 槽内料堆），并挂左键放料的 hit 区 */
   private createTrough(): void {
@@ -4002,6 +4419,13 @@ export class FarmScene extends Phaser.Scene {
     const g = this.add.graphics().setDepth(DEPTH_SCENERY + 0.1);
     this.troughFeedGfx = g;
     this.refreshTrough();
+    addText(this, (TROUGH_CELL.x + 0.5) * TILE, (TROUGH_CELL.y + 0.5) * TILE + 4, '食槽', {
+      fontFamily: FONT_FAMILY,
+      fontSize: '8px',
+      color: '#f4e6c8',
+    })
+      .setOrigin(0.5, 0.5)
+      .setDepth(DEPTH_SCENERY + 0.2);
 
     const x = (TROUGH_CELL.x + 0.5) * TILE;
     const y = (TROUGH_CELL.y + 0.5) * TILE;
@@ -4023,11 +4447,18 @@ export class FarmScene extends Phaser.Scene {
     const x = (TROUGH_CELL.x + 0.5) * TILE;
     const y = (TROUGH_CELL.y + 0.5) * TILE;
     g.clear();
-    // 槽体
-    g.fillStyle(0x8a6a42, 0.95);
-    g.fillRect(x - 15, y - 6, 30, 14);
-    g.lineStyle(1, 0x6a4f2e, 0.9);
-    g.strokeRect(x - 15, y - 6, 30, 14);
+    // 槽体：两条木腿 + 厚木外框 + 深色内槽，空槽也一眼能认成「料槽」而不是一块木板。
+    g.fillStyle(0x5a4228, 1);
+    g.fillRect(x - 14, y + 5, 4, 7);
+    g.fillRect(x + 10, y + 5, 4, 7);
+    g.fillStyle(0x6a4f2e, 0.98);
+    g.fillRect(x - 18, y - 9, 36, 17);
+    g.fillStyle(0x9a7045, 1);
+    g.fillRect(x - 16, y - 7, 32, 13);
+    g.fillStyle(0x4b3526, 0.55);
+    g.fillRect(x - 14, y - 5, 28, 8);
+    g.lineStyle(1, 0x5a4228, 0.8);
+    g.strokeRect(x - 18, y - 9, 36, 17);
 
     const snap = feeder.snapshot();
     if (snap.total > 0) {
@@ -4064,10 +4495,28 @@ export class FarmScene extends Phaser.Scene {
   /** 某只牲口被投喂后：走到槽边吃一口，再踱回原位（短动画，不做持续寻路） */
   private onAnimalFed(p: { animalId: string }): void {
     const v = this.animalViews.get(p.animalId);
+    const ref = animal.byId(p.animalId);
+    if (ref) this.applyAnimalMood(p.animalId, ref.mood);
     if (!v || v.feeding) return;
     v.feeding = true;
     const troughX = (TROUGH_CELL.x + 0.5) * TILE - 6;
     const troughY = (TROUGH_CELL.y + 0.5) * TILE;
+    const distance = Phaser.Math.Distance.Between(v.img.x, v.img.y, troughX, troughY) / TILE;
+    // 三棚拉长后，牛离公共食槽有 7 格。让它用 320ms 横穿整条走道，
+    // 看起来是瞬移而不是「走过去吃」—— 远处的牲口只在原地低头，近处的才跑槽边。
+    if (distance > 3) {
+      this.tweens.add({
+        targets: v.img,
+        y: v.img.y - 4,
+        duration: 180,
+        yoyo: true,
+        hold: 120,
+        onComplete: () => {
+          v.feeding = false;
+        },
+      });
+      return;
+    }
     this.tweens.add({
       targets: v.img,
       x: troughX,
@@ -4089,6 +4538,18 @@ export class FarmScene extends Phaser.Scene {
     v.shadow.destroy();
     v.hit.destroy();
     this.animalViews.delete(p.animalId);
+    // 鸡被卖掉后，它在东棚对应的窝不该再留一枚蛋
+    this.renderFacilityState();
+  }
+
+  /** 添购一只牲口入栏：按物种槽位补画立绘；容量 / 校验在编排层完成 */
+  private onAnimalBought(p: { animalId: string; species: SpeciesId }): void {
+    const ref = animal.byId(p.animalId);
+    if (!ref) return;
+    const spot = this.animalSpotFor(ref.id, ref.species);
+    const style = makeYardStyleTextures(this);
+    this.spawnAnimalView(ref, spot, style, this.animalViews.size);
+    this.renderFacilityState();
   }
 
   /**
@@ -4161,6 +4622,8 @@ export class FarmScene extends Phaser.Scene {
       bus.emit('ui:message', { text: '太远了，走过去再操作', kind: 'warn' });
       return;
     }
+    // 手持水壶时记下按住目标格，供长按连续浇水（仅浇水，播种等不连续）
+    this.markHoldPointer(col, row, false);
 
     // 杂物优先于农活：点击有杂草/石块的格子是「清除」，而不是锄地。
     // 这是低门槛即时反馈 —— 玩家在作物生长的空档也能「捡点东西」。
@@ -4253,12 +4716,13 @@ export class FarmScene extends Phaser.Scene {
       bed.lineStyle(1, 0xa4805a, 0.22);
       bed.lineBetween(bedX + 2, ly + 2, bedX + bedW - 2, ly + 2);
     }
-    // 四周压暗一圈：地边上的湿土更深，避免土块像浮在草上
-    bed.fillStyle(0x6f5030, 0.35);
-    bed.fillRect(bedX, bedY, bedW, 6);
-    bed.fillRect(bedX, bedY + bedH - 6, bedW, 6);
-    bed.fillRect(bedX, bedY, 6, bedH);
-    bed.fillRect(bedX + bedW - 6, bedY, 6, bedH);
+    // 四周压暗一圈：只留很淡的湿土边，边框收窄、降透明，
+    // 避免一圈深色直角把土块像卡纸一样切在草皮上。
+    bed.fillStyle(0x6f5030, 0.16);
+    bed.fillRect(bedX, bedY, bedW, 4);
+    bed.fillRect(bedX, bedY + bedH - 4, bedW, 4);
+    bed.fillRect(bedX, bedY, 4, bedH);
+    bed.fillRect(bedX + bedW - 4, bedY, 4, bedH);
 
     // 已锄地的垄沟与外沿：整片一张 Graphics，按连通块重绘（见 rebuildTilledEdges）
     this.tilledEdges = this.add.graphics().setDepth(DEPTH_SOIL_EDGE);
@@ -4585,10 +5049,10 @@ export class FarmScene extends Phaser.Scene {
     const fy1 = GRID_ORIGIN_Y - 4;
     const fy2 = GRID_ORIGIN_Y + farm.height * TILE + 4;
 
-    // 固定避让点：屋门垫（DOOR_YARD）、村口路牌（格 4,17）
+    // 固定避让点：屋门垫（DOOR_YARD）、村口门框（格 12,17，2026-11-29 自西侧畜棚场挪出）
     const avoid: Array<[number, number, number]> = [
       [DOOR_YARD.x * TILE, DOOR_YARD.y * TILE, TILE * 1.6],
-      [4 * TILE, 17 * TILE, TILE * 1.6],
+      [12 * TILE, 17 * TILE, TILE * 1.6],
     ];
 
     const inPlot = (x: number, y: number): boolean =>
@@ -4598,7 +5062,7 @@ export class FarmScene extends Phaser.Scene {
       Boolean(this.yardPondRect?.contains(x, y));
     // 避让已有固定物：果园果树、鸡舍/鸡窝/蛋、晒场酱缸与晒匾 ——
     // 随机但要符合常理，草石枝不能长到树、鸡蛋上或落进酱缸
-    const facilityRects = [ORCHARD_RECT, COOP_RECT, WORKSHOP_RECT];
+    const facilityRects = [ORCHARD_RECT, LIVESTOCK_RECT, WORKSHOP_RECT, ...LIVESTOCK_BARN_RECTS];
     const inFacility = (x: number, y: number): boolean =>
       facilityRects.some(
         (rc) =>
@@ -5116,6 +5580,7 @@ export class FarmScene extends Phaser.Scene {
     this.keyA = kb.addKey(Phaser.Input.Keyboard.KeyCodes.A);
     this.keyS = kb.addKey(Phaser.Input.Keyboard.KeyCodes.S);
     this.keyD = kb.addKey(Phaser.Input.Keyboard.KeyCodes.D);
+    this.spaceKey = kb.addKey(Phaser.Input.Keyboard.KeyCodes.SPACE);
 
     // R：强制复位卡住的过渡（自救入口）。
     // 万一出现「全黑/动不了」，玩家不必刷新页面也能脱身
@@ -5152,7 +5617,7 @@ export class FarmScene extends Phaser.Scene {
             // 结论是「次数判断错了」—— 而次数其实还剩 4。
             if (facility.remaining(near) <= 0) {
               bus.emit('ui:message', {
-                text: `${near.name}今天已经${near.verb}完了，明天再来`,
+                text: `${near.name}今天没有可采的`,
                 kind: 'warn',
               });
             }
@@ -5206,6 +5671,10 @@ export class FarmScene extends Phaser.Scene {
       if (!this.isInsideGrid(pointer.worldX, pointer.worldY)) {
         bus.emit('ui:mistap', { x: Math.round(pointer.worldX), y: Math.round(pointer.worldY) });
       }
+    });
+    // 松开鼠标：结束鼠标侧的长按连续浇水（空格长按由 spaceKey.isDown 独立判断）
+    this.input.on('pointerup', () => {
+      this.holdByPointer = false;
     });
 
     // 「下一天」按钮由 UIScene 发出请求，经事件总线回到本场景执行
@@ -5281,7 +5750,63 @@ export class FarmScene extends Phaser.Scene {
     bus.emit('ui:message', { text: def.text, kind: 'info' });
   }
 
-  private act(col: number, row: number, isField: boolean = false): void {
+  /** 记下鼠标按住的目标格（仅手持水壶）；供长按连续浇水，播种等工具不进入。 */
+  private markHoldPointer(col: number, row: number, isField: boolean): void {
+    if (this.tool !== 'can') {
+      this.holdByPointer = false;
+      return;
+    }
+    this.holdByPointer = true;
+    this.holdCol = col;
+    this.holdRow = row;
+    this.holdIsField = isField;
+    this.holdLastTick = this.time.now;
+  }
+
+  /**
+   * 长按连续浇水：按住（鼠标按住地块 / 空格按住）期间，按节流间隔对目标格浇水。
+   * 只对手持水壶成立；锄地、播种、收获、清除一律不连续。站在设施旁不连续浇地块。
+   */
+  private tickHoldWater(time: number): void {
+    if (!this.inputGateOpen || this.tool !== 'can') {
+      this.holdByPointer = false;
+      return;
+    }
+    // 站在设施（树/棚舍/晒场）旁时，空格意图是用设施，不连续浇脚下地。
+    if (facility.at(this.tx, this.ty)) {
+      return;
+    }
+
+    let col = -1;
+    let row = -1;
+    let isField = false;
+    let held = false;
+    if (this.holdByPointer && this.holdCol >= 0) {
+      col = this.holdCol;
+      row = this.holdRow;
+      isField = this.holdIsField;
+      held = true;
+    } else if (this.spaceKey && this.spaceKey.isDown) {
+      const inField = this.regionId === 'field';
+      const cell = inField
+        ? this.fieldCellUnderPlayer() ?? this.fieldCellFacing()
+        : this.farmCellUnderPlayer() ?? this.farmCellFacing();
+      if (cell) {
+        col = cell.col;
+        row = cell.row;
+        isField = inField;
+        held = true;
+      }
+    }
+
+    if (!held) return;
+    if (time - this.holdLastTick < FarmScene.HOLD_WATER_MS) return;
+    this.holdLastTick = time;
+    // quiet：连续浇水不重复弹消息、不重复泼水（重复浇过的地由系统层挡掉）
+    this.act(col, row, isField, true);
+  }
+
+  private act(col: number, row: number, isField: boolean = false, quiet: boolean = false): void {
     // 先转身再看工具够不够：点哪块地人就朝哪块，工具不对也别用后脑勺对着它
     this.faceToCell(col, row, isField);
     // 工具升级（需求 13 水壶 + A8 锄头 / 镰刀）：对应工具升级后，一次覆盖周围 3×3。
@@ -5306,9 +5831,12 @@ export class FarmScene extends Phaser.Scene {
       }
       if (acted > 0) {
         const verb = this.tool === 'can' ? '浇' : this.tool === 'hoe' ? '翻' : '清';
-        bus.emit('ui:message', { text: `一次${verb}了 ${acted} 块地`, kind: 'success' });
-        this.floatText(col, row, `${verb}了 ${acted} 块`, '#8ecae6', isField);
-        if (this.tool === 'can') this.waterSplash(col, row, isField);
+        // 连续浇水（quiet）下不重复弹消息、飘字与泼水，避免按住时刷屏；结算照常。
+        if (!quiet) {
+          bus.emit('ui:message', { text: `一次${verb}了 ${acted} 块地`, kind: 'success' });
+          this.floatText(col, row, `${verb}了 ${acted} 块`, '#8ecae6', isField);
+        }
+        if (this.tool === 'can' && !quiet) this.waterSplash(col, row, isField);
         // 3×3 一次改了九格：只有单格路径会 refreshPlot，
         // 这里不补一次整片刷新，翻过的九块地会停在旧画面上
         if (isField) this.refreshAllFieldPlots();
@@ -5340,7 +5868,8 @@ export class FarmScene extends Phaser.Scene {
       this.floatText(col, row, '+1', '#ffd54f', isField);
       this.harvestBurst(col, row, isField);
     }
-    if (result.ok && result.action === 'water') {
+    // 重复浇过的地 to===from：不泼水；连续浇水（quiet）下也不重复泼水。
+    if (result.ok && result.action === 'water' && !quiet && result.to !== result.from) {
       this.waterSplash(col, row, isField);
     }
     if (result.ok && result.action === 'fertilize') {
@@ -5366,7 +5895,7 @@ export class FarmScene extends Phaser.Scene {
     }
 
     // 文案由系统层返回、场景层发送 —— 系统层不决定用什么口吻对玩家说话
-    if (result.message) bus.emit('ui:message', result.message);
+    if (!quiet && result.message) bus.emit('ui:message', result.message);
     if (result.ok) saveNow();
   }
 
@@ -5527,25 +6056,11 @@ export class FarmScene extends Phaser.Scene {
     const t = this.colorMix;
     if (t >= 1 || this.colorFrom === this.colorTo) return to;
     return {
-      sky: this.lerpColor(from.sky, to.sky, t),
-      soilRaw: this.lerpColor(from.soilRaw, to.soilRaw, t),
-      soilTilled: this.lerpColor(from.soilTilled, to.soilTilled, t),
-      soilWet: this.lerpColor(from.soilWet, to.soilWet, t),
+      sky: lerpColor(from.sky, to.sky, t),
+      soilRaw: lerpColor(from.soilRaw, to.soilRaw, t),
+      soilTilled: lerpColor(from.soilTilled, to.soilTilled, t),
+      soilWet: lerpColor(from.soilWet, to.soilWet, t),
     };
-  }
-
-  private lerpColor(a: number, b: number, t: number): number {
-    const ar = (a >> 16) & 255;
-    const ag = (a >> 8) & 255;
-    const ab = a & 255;
-    const br = (b >> 16) & 255;
-    const bg = (b >> 8) & 255;
-    const bb = b & 255;
-    return (
-      (Math.round(ar + (br - ar) * t) << 16) |
-      (Math.round(ag + (bg - ag) * t) << 8) |
-      Math.round(ab + (bb - ab) * t)
-    );
   }
 
   /**
@@ -5585,6 +6100,9 @@ export class FarmScene extends Phaser.Scene {
    * fixedToCamera：跟随相机固定在屏幕中央，不随角色移动；播完自毁。
    */
   private playOverlayBanner(big: string, small: string, isSeason: boolean): void {
+    // 连续点「结束今日」会在旧横幅淡出前又跨一天；先停掉并销毁上一条，
+    // 否则新旧两组字幕叠在屏幕中央，文字糊在一起。
+    this.clearOverlayBanner();
     const cx = this.cameras.main.centerX;
     const cy = this.cameras.main.centerY - 40;
     const title = this.add
@@ -5612,6 +6130,8 @@ export class FarmScene extends Phaser.Scene {
       .setScrollFactor(0)
       .setDepth(9000)
       .setAlpha(0);
+    this.bannerTitle = title;
+    this.bannerSub = sub;
     const hold = isSeason ? 1800 : 900;
     this.tweens.add({
       targets: [title, sub],
@@ -5628,10 +6148,26 @@ export class FarmScene extends Phaser.Scene {
           onComplete: () => {
             title.destroy();
             sub.destroy();
+            if (this.bannerTitle === title) this.bannerTitle = null;
+            if (this.bannerSub === sub) this.bannerSub = null;
           },
         });
       },
     });
+  }
+
+  /** 停掉并销毁当前在屏的过场字幕（若有），重播横幅前调用 */
+  private clearOverlayBanner(): void {
+    if (this.bannerTitle) {
+      this.tweens.killTweensOf(this.bannerTitle);
+      this.bannerTitle.destroy();
+      this.bannerTitle = null;
+    }
+    if (this.bannerSub) {
+      this.tweens.killTweensOf(this.bannerSub);
+      this.bannerSub.destroy();
+      this.bannerSub = null;
+    }
   }
 
   /**
@@ -5692,11 +6228,11 @@ export class FarmScene extends Phaser.Scene {
       bed.lineStyle(1, 0xa07c56, 0.22);
       bed.lineBetween(fx + 2, ly + 2, fx + fw - 2, ly + 2);
     }
-    bed.fillStyle(0x6b4d2d, 0.35);
-    bed.fillRect(fx, fy, fw, 6);
-    bed.fillRect(fx, fy + fh - 6, fw, 6);
-    bed.fillRect(fx, fy, 6, fh);
-    bed.fillRect(fx + fw - 6, fy, 6, fh);
+    bed.fillStyle(0x6b4d2d, 0.16);
+    bed.fillRect(fx, fy, fw, 4);
+    bed.fillRect(fx, fy + fh - 4, fw, 4);
+    bed.fillRect(fx, fy, 4, fh);
+    bed.fillRect(fx + fw - 4, fy, 4, fh);
 
     // 木围栏：四边两道横杆 + 立柱。纯装饰，可走格由 worldMap 的 FIELD_RECT 决定 ——
     // 不把围栏做成碰撞，是因为田块本身要能走上去操作，围栏只负责「这是一片田」
@@ -6048,6 +6584,12 @@ export class FarmScene extends Phaser.Scene {
       this.hideCellHint();
       return;
     }
+    // 按住拖动时把连续浇水目标格跟到当前悬停格（大田）
+    if (this.holdByPointer) {
+      this.holdCol = col;
+      this.holdRow = row;
+      this.holdIsField = true;
+    }
     const text = this.describeFieldCell(col, row);
     if (!text) {
       this.hideCellHint();
@@ -6095,6 +6637,7 @@ export class FarmScene extends Phaser.Scene {
       bus.emit('ui:message', { text: '太远了，走到田边再操作', kind: 'warn' });
       return;
     }
+    this.markHoldPointer(col, row, true);
     this.deferAction(() => this.act(col, row, true));
   }
 
@@ -6136,6 +6679,38 @@ export class FarmScene extends Phaser.Scene {
     // 单格变化也会改变「哪些格是连着的」：整片的垄沟与外沿要跟着重画。
     // 批量刷新走 refreshAllPlots 的 false，避免 260 格各重建一次。
     if (rebuild) this.rebuildTilledEdges();
+  }
+
+  /**
+   * 第 18 项：地块操作被状态机拒绝时，除统一 denied 合成音（SfxScene 订阅）外，
+   * 给被点那一格的土块 / 作物一个小幅左右轻震，作为视觉反馈。
+   *
+   * 未锄的野地没有可见视图，直接跳过 —— 拒绝音已给出反馈，不凭空画一个抖动框。
+   * 这里只做画面表现，不动埋点计数，避免放大误操作率指标。
+   */
+  private shakeRejectedPlot(p: { x: number; y: number; field?: boolean }): void {
+    const col = p.x;
+    const row = p.y;
+    const soil = p.field ? this.fieldSoilRects[row]?.[col] : this.soilRects[row]?.[col];
+    const crop = p.field ? this.fieldCrops[row]?.[col] : this.cropSprites[row]?.[col];
+    const targets = [soil, crop].filter(
+      (o): o is Phaser.GameObjects.Rectangle | Phaser.GameObjects.Image => Boolean(o) && o.visible,
+    );
+    if (targets.length === 0) return;
+    const baseX = p.field ? this.fieldCellX(col) : this.cellX(col);
+    for (const obj of targets) {
+      this.tweens.killTweensOf(obj);
+      obj.setX(baseX);
+      this.tweens.add({
+        targets: obj,
+        x: baseX - 3,
+        duration: 55,
+        yoyo: true,
+        repeat: 1,
+        ease: 'Sine.easeInOut',
+        onComplete: () => obj.setX(baseX),
+      });
+    }
   }
 
   private refreshAllPlots(): void {
@@ -6568,7 +7143,7 @@ export class FarmScene extends Phaser.Scene {
     }
     this.tweens.add({ targets: v.light, alpha: 1, duration: ms });
     bus.emit('door:used', {
-      kind: this.isInsideRoom(v.spec.door.to.x, v.spec.door.to.y) ? 'enter' : 'leave',
+      kind: isInteriorCell(v.spec.door.to.x, v.spec.door.to.y) ? 'enter' : 'leave',
     });
   }
 
@@ -6694,7 +7269,7 @@ export class FarmScene extends Phaser.Scene {
     // 落地不该再响一次关门声。
     if (!silent) {
       bus.emit('door:used', {
-        kind: this.isInsideRoom(door.to.x, door.to.y) ? 'enter' : 'leave',
+        kind: isInteriorCell(door.to.x, door.to.y) ? 'enter' : 'leave',
       });
     }
 
@@ -7066,10 +7641,37 @@ export class FarmScene extends Phaser.Scene {
     this.weatherOverlay = this.add
       .rectangle(0, 0, 4096, 4096, 0xffffff, 0)
       .setDepth(4900);
+    this.createRainDrops();
     this.applyWeatherShade(weather.currentWeather);
   }
 
-  /** 按当日天气切换遮罩浓度；晴透、阴灰、雨冷蓝。雨线粒子等复杂视觉留界面板块 */
+  /** 确定性伪随机（0..1）：雨丝初始位置 / 速度不依赖 Math.random，读档一致 */
+  private rainRand(seed: number): number {
+    const x = Math.sin(seed * 12.9898) * 43758.5453;
+    return x - Math.floor(x);
+  }
+
+  /** 构建雨天雨丝组：细斜线钉在相机空间，非雨天整体隐藏 */
+  private createRainDrops(): void {
+    const COUNT = 34;
+    const hw = VIEW_WIDTH / 2;
+    const hh = viewportHeight() / 2;
+    this.rainGroup = this.add.container(0, 0).setDepth(4950).setVisible(false);
+    this.rainDrops = [];
+    this.rainSpeeds = [];
+    for (let i = 0; i < COUNT; i += 1) {
+      const x = (this.rainRand(i * 2) - 0.5) * 2 * hw;
+      const y = (this.rainRand(i * 2 + 1) - 0.5) * 2 * hh;
+      const drop = this.add
+        .rectangle(x, y, 2, 13, 0xc3d6e6, 0.55)
+        .setAngle(10);
+      this.rainGroup.add(drop);
+      this.rainDrops.push(drop);
+      this.rainSpeeds.push(5.5 + this.rainRand(i + 100) * 3.5);
+    }
+  }
+
+  /** 按当日天气切换遮罩浓度与雨丝显隐；晴透、阴灰、雨冷蓝 + 落雨 */
   private applyWeatherShade(w: WeatherType): void {
     const overlay = this.weatherOverlay;
     if (!overlay) return;
@@ -7081,6 +7683,24 @@ export class FarmScene extends Phaser.Scene {
       overlay.setFillStyle(0xffffff, 0);
     }
     overlay.setPosition(this.player.x, this.player.y);
+    this.rainGroup?.setVisible(w === 'rain');
+  }
+
+  /** 雨丝每帧推进：对齐相机中心，落出视野底部后回顶部重排 */
+  private updateRain(delta: number): void {
+    if (!this.rainGroup?.visible) return;
+    const view = this.cameras.main.worldView;
+    this.rainGroup.setPosition(view.x + view.width / 2, view.y + view.height / 2);
+    const hh = view.height / 2;
+    const step = delta / 16.67;
+    for (let i = 0; i < this.rainDrops.length; i += 1) {
+      const drop = this.rainDrops[i];
+      drop.y += this.rainSpeeds[i] * step;
+      if (drop.y > hh) {
+        drop.y = -hh - 6;
+        drop.x = (this.rainRand(i * 2 + this.time.now) - 0.5) * view.width;
+      }
+    }
   }
 
   /** 每帧按当天进度刷新黑夜遮罩浓度，并在入夜时强制回家休息 */
@@ -7284,6 +7904,12 @@ export class FarmScene extends Phaser.Scene {
     if (!this.inputGateOpen || !this.isWithinReach(col, row)) {
       this.hideCellHint();
       return;
+    }
+    // 按住拖动时把连续浇水目标格跟到当前悬停格（院子地块）
+    if (this.holdByPointer) {
+      this.holdCol = col;
+      this.holdRow = row;
+      this.holdIsField = false;
     }
     const text = this.describeCell(col, row);
     if (!text) {

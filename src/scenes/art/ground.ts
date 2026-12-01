@@ -228,4 +228,47 @@ export function makeRockTexture(scene: Phaser.Scene): string {
   g.destroy();
   return KEY_ROCK;
 }
-export { KEY_GRASS, KEY_ROCK };
+const KEY_REED = 'sjy-reed';
+/**
+ * 河岸芦苇丛（2026-11-28 第 15 项）：透明底一簇三秆，细长深绿秆 + 顶部棕黄穗。
+ * 与岸边普通杂草（makeWeedTextures）区分开 —— 芦苇更高、有穗，用来标示水岸交界。
+ */
+export function makeReedTexture(scene: Phaser.Scene): string {
+  if (scene.textures.exists(KEY_REED)) return KEY_REED;
+  const g = offscreen(scene);
+  const w = 32;
+  const h = 44;
+
+  // [基部 x, 基部 y, 顶 x, 顶 y]：三秆高低错落、略向外斜
+  const stems: Array<[number, number, number, number]> = [
+    [9, h - 4, 7, 12],
+    [16, h - 4, 17, 7],
+    [23, h - 4, 25, 14],
+  ];
+  stems.forEach(([bx, by, tx, ty], i) => {
+    const stemColor = i === 1 ? 0x558f3a : 0x3f7d2e;
+    g.lineStyle(1.5, stemColor, 0.95);
+    g.beginPath();
+    g.moveTo(bx, by);
+    g.lineTo(tx, ty);
+    g.strokePath();
+    // 顶部棕黄芦苇穗，包住秆顶
+    g.fillStyle(i === 1 ? 0xc9a65a : 0xb8924a, 0.95);
+    g.fillRoundedRect(tx - 2, ty - 2, 4, 9, 2);
+    // 根部两短片草叶
+    g.lineStyle(1, 0x6f9e46, 0.8);
+    g.beginPath();
+    g.moveTo(bx, by);
+    g.lineTo(bx - 4, by - 5);
+    g.moveTo(bx, by);
+    g.lineTo(bx + 4, by - 4);
+    g.strokePath();
+  });
+
+  g.generateTexture(KEY_REED, w, h);
+  scene.textures.get(KEY_REED).setFilter(Phaser.Textures.FilterMode.NEAREST);
+  g.destroy();
+  return KEY_REED;
+}
+
+export { KEY_GRASS, KEY_ROCK, KEY_REED };

@@ -3,7 +3,7 @@ import { describe, expect, it } from 'vitest';
 import { CROPS, CROP_BY_ID } from '../src/data/crops';
 import type { CropConfig } from '../src/data/crops';
 import { DAYS_PER_SEASON, SEASONS } from '../src/data/seasons';
-import { WILT_AFTER_DRY_DAYS, getProgress, getStage, gradeCrop, isSeasonFit } from '../src/systems/cropSystem';
+import { WILT_AFTER_DRY_DAYS, getProgress, getStage, getYield, gradeCrop, isSeasonFit } from '../src/systems/cropSystem';
 import type { CropStage, SeasonId } from '../src/types/game';
 import { range } from './helpers';
 
@@ -61,6 +61,15 @@ describe('getStage —— 作物生长纯函数', () => {
 
   it('未达到枯萎阈值时不判枯萎', () => {
     expect(getStage(cucumber, start, [start], start + WILT_AFTER_DRY_DAYS - 1)).not.toBe('wilted');
+  });
+
+  it('耕种宽容：额外宽容天数抬高枯萎阈值，达到抬高后的阈值才枯萎（不增产、不改品质）', () => {
+    // 宽容 1 天：阈值 3 → 4；断水 3 天仍生长，断水 4 天才枯
+    expect(getStage(cucumber, start, [start], start + WILT_AFTER_DRY_DAYS, 1)).not.toBe('wilted');
+    expect(getStage(cucumber, start, [start], start + WILT_AFTER_DRY_DAYS + 1, 1)).toBe('wilted');
+    // 宽容 2 天：阈值 3 → 5；断水 4 天仍生长
+    expect(getStage(cucumber, start, [start], start + WILT_AFTER_DRY_DAYS + 1, 2)).not.toBe('wilted');
+    expect(getStage(cucumber, start, [start], start + WILT_AFTER_DRY_DAYS + 2, 2)).toBe('wilted');
   });
 
   it('已成熟的作物不会因断水而枯萎', () => {
@@ -300,5 +309,13 @@ describe('gradeCrop —— 施肥提质一档（肥料消耗品）', () => {
     const wrongStart = 1; // 芒种，非适播
     expect(gradeCrop(cucumber, wrongStart, range(wrongStart, wrongStart + 5), wrongStart + 5)).toBe('silver');
     expect(gradeCrop(cucumber, wrongStart, range(wrongStart, wrongStart + 5), wrongStart + 5, true)).toBe('gold');
+  });
+});
+
+describe('getYield —— 份数随品质（2026-11-29 完备化①）', () => {
+  it('普通 1 / 优质 2 / 极品 3，确定性无随机', () => {
+    expect(getYield('normal')).toBe(1);
+    expect(getYield('silver')).toBe(2);
+    expect(getYield('gold')).toBe(3);
   });
 });

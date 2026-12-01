@@ -10,11 +10,12 @@
 import Phaser from 'phaser';
 
 import { domMetricsPanel } from '../dom/metricsPanel';
-import { GRID_ORIGIN_Y, RENDER_SCALE, TILE, VIEW_HEIGHT, WORLD_WIDTH } from '../config';
+import { domSlotDialog } from '../dom/slotDialog';
+import { GRID_ORIGIN_Y, INITIAL_MONEY, RENDER_SCALE, TILE, VIEW_HEIGHT, WORLD_WIDTH } from '../config';
 import { currentZoom, legacyOffsetX, viewportHeight, viewportWidth } from '../layout';
 import { HUD_BOTTOM_H, bottomBarLayout } from '../scenes/bottomBarLayout';
 import { menuLayout } from '../scenes/menuLayout';
-import { ORIGIN_X, REGION_ORDER, regionTop } from '../data/worldMap';
+import { DELIVERY_BOX, ORIGIN_X, QUEST_BOARD, REGION_ORDER, regionTop, isWalkableTile } from '../data/worldMap';
 import { SPEED_OPTIONS } from '../systems/timeSystem';
 import { FACILITIES } from '../data/facilities';
 import {
@@ -27,6 +28,8 @@ import {
 import type { Facility } from '../data/facilities';
 import { BAIT_ID, FISH_ID, ITEM_BY_ID } from '../data/items';
 import type { ToolId } from '../data/tools';
+import type { SpeciesId } from '../data/animals';
+import type { MaterialPackKind } from '../data/services';
 import { buildExport, computeMetrics, toCsv } from '../systems/metricsSystem';
 import {
   advanceOneDay,
@@ -34,6 +37,9 @@ import {
   animal,
   bus,
   createNewSlot,
+  createNewGamePlusSlot,
+  craft,
+  delivery,
   deleteSlotById,
   economy,
   enterSlot,
@@ -41,11 +47,16 @@ import {
   farm,
   feeder,
   inventory,
+  quest,
+  renameSlotById,
   save,
   saveNow,
   story,
   time,
+  upgrades,
+  world,
 } from '../context';
+import { COOP_NEST_CHICKEN_IDS, collectAnimalProduct, coopEggNestCount, coopNestYield, buyAnimal as sessionBuyAnimal, expandBarn as sessionExpandBarn, buyMaterialPack as sessionBuyMaterialPack } from '../session';
 
 /**
  * 构造 __SJY__ 探针对象。
@@ -484,13 +495,171 @@ export function buildProbes(game: Phaser.Game): Record<string, unknown> {
     // 直接触发一次邻居交谈（绕过点击命中），用于二分定位对话链路问题
     interact: (npcId: string) => bus.emit('npc:interact', { npcId }),
 
+    // ---- 村道告示板 / 委托交差（A5 界面）----
+    questBoard: () => quest.board().map((entry) => ({
+      day: entry.day,
+      templateId: entry.template.id,
+      npcId: entry.template.npcId,
+      itemId: entry.template.itemId,
+      qty: entry.template.qty,
+      rewardMoney: entry.template.rewardMoney,
+      done: entry.done,
+      expired: entry.expired,
+    })),
+    questBoardCell: () => ({ ...QUEST_BOARD }),
+    /** 走场景告示板热区自身的 pointerdown，包含「必须走近」的距离校验 */
+    clickQuestBoard: () => {
+      const scene = game.scene.getScene('FarmScene') as unknown as {
+        questBoardHit?: { emit: (event: string) => void };
+      };
+      if (!scene.questBoardHit) return false;
+      scene.questBoardHit.emit('pointerdown');
+      return true;
+    },
+    questPanelRows: () => {
+      const ui = game.scene.getScene('UIScene') as unknown as {
+        debugQuestPanelRows: () => Array<{ day: number; status: string; muted: boolean }>;
+      };
+      return ui.debugQuestPanelRows();
+    },
+    questButton: () => {
+      if (!game.scene.isActive('DialogueScene')) return null;
+      const scene = game.scene.getScene('DialogueScene') as unknown as {
+        debugQuestButton?: () => { label: string; enabled: boolean; visible: boolean };
+      } | null;
+      return scene?.debugQuestButton?.() ?? null;
+    },
+    clickQuest: () => {
+      if (!game.scene.isActive('DialogueScene')) return false;
+      const scene = game.scene.getScene('DialogueScene') as unknown as {
+        debugClickQuest?: () => boolean;
+      } | null;
+      return scene?.debugClickQuest?.() ?? false;
+    },
+    // ---- 送礼面板（A4 界面）----
+    giftEntry: () => {
+      if (!game.scene.isActive('DialogueScene')) return null;
+      const scene = game.scene.getScene('DialogueScene') as unknown as {
+        debugGiftEntry?: () => { visible: boolean };
+      } | null;
+      return scene?.debugGiftEntry?.() ?? null;
+    },
+    openGift: () => {
+      if (!game.scene.isActive('DialogueScene')) return false;
+      const scene = game.scene.getScene('DialogueScene') as unknown as {
+        debugOpenGift?: () => boolean;
+      } | null;
+      return scene?.debugOpenGift?.() ?? false;
+    },
+    giftPanel: () => {
+      if (!game.scene.isActive('DialogueScene')) return { open: false, rows: [] };
+      const scene = game.scene.getScene('DialogueScene') as unknown as {
+        debugGiftPanel?: () => {
+          open: boolean;
+          rows: Array<{ itemId: string; name: string; count: number; taste: string; enabled: boolean }>;
+        };
+      } | null;
+      return scene?.debugGiftPanel?.() ?? { open: false, rows: [] };
+    },
+    clickGift: (itemId: string) => {
+      if (!game.scene.isActive('DialogueScene')) return false;
+      const scene = game.scene.getScene('DialogueScene') as unknown as {
+        debugClickGift?: (id: string) => boolean;
+      } | null;
+      return scene?.debugClickGift?.(itemId) ?? false;
+    },
+    closeGift: () => {
+      if (!game.scene.isActive('DialogueScene')) return false;
+      const scene = game.scene.getScene('DialogueScene') as unknown as {
+        debugCloseGift?: () => boolean;
+      } | null;
+      return scene?.debugCloseGift?.() ?? false;
+    },
+    closeDialogue: () => {
+      if (game.scene.isActive('DialogueScene')) game.scene.stop('DialogueScene');
+      return !game.scene.isActive('DialogueScene');
+    },
+
+    // ---- 门口出货箱（A6 界面）----
+    deliveryBoxCell: () => ({ ...DELIVERY_BOX }),
+    /** 走箱子热区自身的 pointerdown，包含「必须走近」的距离校验 */
+    clickDeliveryBox: () => {
+      const scene = game.scene.getScene('FarmScene') as unknown as {
+        deliveryBoxHit?: { emit: (event: string) => void };
+      };
+      if (!scene.deliveryBoxHit) return false;
+      scene.deliveryBoxHit.emit('pointerdown');
+      return true;
+    },
+    deliveryRows: () => {
+      const ui = game.scene.getScene('UIScene') as unknown as {
+        debugDeliveryRows: () => Array<{ index: number; kind: 'box' | 'bag'; itemId: string; qty: number }>;
+      };
+      return ui.debugDeliveryRows();
+    },
+    clickDeliveryRow: (index: number) => {
+      const ui = game.scene.getScene('UIScene') as unknown as {
+        debugClickDeliveryRow: (i: number) => boolean;
+      };
+      return ui.debugClickDeliveryRow(index);
+    },
+    deliveryPending: () => ({ count: delivery.pendingCount(), total: delivery.pendingTotal(), entries: delivery.entries() }),
+
     // ---- 畜牧（B3 阶段 2）----
     // 在栏牲口快照（系统层数据，供 e2e 断言售出过滤 / 心情 / 饲喂 / 配额）
     animals: () => animal.list(),
+    // 调试：内部挂账日期 + 已收标记，核对读档不会把收过的蛋补回来
+    animalStates: () => animal.debugStates(),
     // 食槽存量快照（草料 / 精饲料 / 合计）
     feederStock: () => feeder.snapshot(),
     // 等价于右键某只牲口：打开信息面板（绕过合成右键命中）
     inspectAnimal: (animalId: string) => bus.emit('animal:inspect', { animalId }),
+    // 村西鸡窝：每窝对应鸡的今日蛋量 + 有蛋的窝数（验证蛋只看畜牧产出）
+    coopEggs: () => ({
+      nestCount: coopEggNestCount(world),
+      nests: COOP_NEST_CHICKEN_IDS.map((chickenId, i) => ({ index: i, chickenId, yield: coopNestYield(world, i) })),
+    }),
+    // 等价于点一下食槽：走真实「放一份料 → 未喂牲口来吃」路径（喂食 e2e 用）
+    troughFeed: () => {
+      const scene = game.scene.getScene('FarmScene') as unknown as { onTroughClicked: () => void };
+      return new Promise((resolve) => {
+        game.events.once(Phaser.Core.Events.POST_STEP, () => {
+          resolve({ stock: feeder.snapshot(), animals: animal.list() });
+        });
+        scene.onTroughClicked();
+      });
+    },
+    // 等价于畜牧面板「收下」：走 collectAnimalProduct，验证收面板蛋后窝里的蛋同步消失
+    collectAnimal: (animalId: string) => collectAnimalProduct(world, animalId),
+    // 阶段 3：各物种在栏数 / 当前容量（核对添购入栏与扩舍扩容）
+    animalCapacity: () => ({
+      chicken: { count: animal.countOf('chicken'), capacity: animal.capacityOf('chicken') },
+      pig: { count: animal.countOf('pig'), capacity: animal.capacityOf('pig') },
+      cow: { count: animal.countOf('cow'), capacity: animal.capacityOf('cow') },
+    }),
+    // 等价于棚舍面板「添购」：走 session.buyAnimal，含容量与钱校验、当场扣款存档
+    buyAnimal: (species: SpeciesId) => sessionBuyAnimal(world, species),
+    // 等价于棚舍面板「扩舍」：走 session.expandBarn，含封顶与钱校验、当场扣款存档
+    expandBarn: (species: SpeciesId) => sessionExpandBarn(world, species),
+    // 测试专用：把钱设到指定数额（验添购 / 扩舍的扣款与余额校验）
+    grantMoney: (amount: number) => economy.load({ money: amount }),
+    /** 开局启动资金（验二周目金钱结转口径用，只读） */
+    initialMoney: () => INITIAL_MONEY,
+    /** 已造的工具升级（验二周目工具等级保留用，只读） */
+    toolUpgrades: () => ({ ...upgrades }),
+    // 等价于制造面板点一行：走 craft 系统原子结算（验火腿深加工链路）
+    craftRecipe: (recipeId: string) => craft.craft(recipeId),
+    // 等价于货郎材料包一行：走 session.buyMaterialPack（验草料直购链路）
+    buyPack: (kind: MaterialPackKind) => sessionBuyMaterialPack(world, kind),
+    // 场景里每只牲口的落点（世界格）：验证 7 只都迁到了村东，不再留旧院圈
+    animalCells: () => {
+      const scene = game.scene.getScene('FarmScene') as unknown as {
+        animalViews: Map<string, { cell: { x: number; y: number } }>;
+      };
+      return [...scene.animalViews.entries()].map(([id, v]) => ({ id, x: v.cell.x, y: v.cell.y }));
+    },
+    // 阶段 3 围栏：某格是否可走（验东缘阻挡与小门 / 窝位放行）
+    walkable: (x: number, y: number) => isWalkableTile(x, y),
 
     // ---- 埋点指标面板（流程表 5.6）----
     //
@@ -613,6 +782,8 @@ export function buildProbes(game: Phaser.Game): Record<string, unknown> {
         toggleMenuPanel: (o?: boolean) => void;
         toggleCollectionPanel: (o?: boolean) => void;
         toggleSkillPanel: (o?: boolean) => void;
+        toggleQuestPanel: (o?: boolean) => void;
+        toggleDeliveryPanel: (o?: boolean) => void;
         debugPanelOpen: (id: string) => boolean;
       };
       if (id === 'craft') ui.toggleCraftPanel(true);
@@ -622,6 +793,8 @@ export function buildProbes(game: Phaser.Game): Record<string, unknown> {
       else if (id === 'menu') ui.toggleMenuPanel(true);
       else if (id === 'collection') ui.toggleCollectionPanel(true);
       else if (id === 'skill') ui.toggleSkillPanel(true);
+      else if (id === 'quest') ui.toggleQuestPanel(true);
+      else if (id === 'delivery') ui.toggleDeliveryPanel(true);
       return ui.debugPanelOpen(id);
     },
     /** 流速下拉是否展开（2026-10-04：改成下拉选择，不再点一下循环） */
@@ -904,11 +1077,22 @@ export function buildProbes(game: Phaser.Game): Record<string, unknown> {
       const r = createNewSlot(name);
       return r.ok ? { ok: true, id: r.slotId } : { ok: false, reason: r.reason };
     },
+    /** 二周目继承开局：带一半金钱 / 全部种子 / 已造工具升级开新时空 */
+    createPlusSlot: (name: string) => {
+      const r = createNewGamePlusSlot(name);
+      return r.ok ? { ok: true, id: r.slotId } : { ok: false, reason: r.reason };
+    },
     /** 删掉某个时空 */
     deleteSlot: (id: string) => {
       deleteSlotById(id);
       return true;
     },
+    /** 重命名某个时空（后端口径：空名 / 超长返回 false，不查重名） */
+    renameSlot: (id: string, name: string) => renameSlotById(id, name),
+    /** 导出当前激活时空为 JSON 字符串（无激活槽返回 null），供 e2e 核验存档往返 */
+    exportJSON: () => save.exportJSON(),
+    /** 从 JSON 字符串导入为新时空（不自动切入），返回会话层原始结果 */
+    importJSON: (raw: string, rawName?: string) => save.importJSON(raw, rawName),
     menuOpen: () => {
       const ui = game.scene.getScene('UIScene') as unknown as { debugMenuOpen: () => boolean } | null;
       return ui ? ui.debugMenuOpen() : false;
@@ -918,6 +1102,22 @@ export function buildProbes(game: Phaser.Game): Record<string, unknown> {
     helpOpen: () => {
       const ui = game.scene.getScene('UIScene') as unknown as { debugHelpOpen: () => boolean } | null;
       return ui ? ui.debugHelpOpen() : false;
+    },
+
+    /** 说明面板滚动状态：偏移 / 内容高 / 可视高 / 内容子对象数 */
+    helpScroll: () => {
+      const ui = game.scene.getScene('UIScene') as unknown as {
+        debugHelpScroll: () => { scroll: number; contentH: number; viewH: number; children: number };
+      } | null;
+      return ui ? ui.debugHelpScroll() : null;
+    },
+
+    /** 制造面板滚动状态：偏移 / 内容高 / 可视高 / 内容子对象数 */
+    craftScroll: () => {
+      const ui = game.scene.getScene('UIScene') as unknown as {
+        debugCraftScroll: () => { scroll: number; contentH: number; viewH: number; children: number };
+      } | null;
+      return ui ? ui.debugCraftScroll() : null;
     },
 
     /** 提示条当前的不透明度（2026-10-04：应淡到 0，不能停在 0.3 半透明） */
@@ -953,6 +1153,30 @@ export function buildProbes(game: Phaser.Game): Record<string, unknown> {
     },
     /** DOM 指标面板当前渲染出的可见文本（冒烟用来断言「面板真的画出来了」） */
     domMetricsTexts: () => domMetricsPanel.texts(),
+    /** 时空创建 / 重命名 DOM 弹窗当前是否开着 */
+    slotDialogOpen: () => domSlotDialog.isOpen(),
+    /** 弹窗可见文本（断言标题 / 继承清单真的渲染出来了） */
+    slotDialogTexts: () => domSlotDialog.texts(),
+    /** 弹窗输入框当前值 */
+    slotDialogInput: () => domSlotDialog.inputValue(),
+    /** 弹窗二周目勾选态（仅创建模式） */
+    slotDialogPlus: () => domSlotDialog.plusChecked(),
+    /** 触发首页「创建新时空」弹窗（直通场景方法，e2e 断言弹窗渲染用） */
+    openSlotCreateDialog: () => {
+      const sc = game.scene.getScene('TitleScene') as unknown as { openCreateDialog?: () => void } | null;
+      sc?.openCreateDialog?.();
+      return true;
+    },
+    /** 触发「重命名时空」弹窗（直通场景方法，e2e 断言弹窗渲染用） */
+    openSlotRenameDialog: (id: string) => {
+      const slot = save.listSlots().find((s) => s.id === id);
+      if (!slot) return false;
+      const sc = game.scene.getScene('TitleScene') as unknown as {
+        openRenameDialog?: (slot: unknown) => void;
+      } | null;
+      sc?.openRenameDialog?.(slot);
+      return true;
+    },
     /** 任意场景主相机的状态（弹窗居中偏移的核对用） */
     sceneCam: (key: string) => {
       const sc = game.scene.getScene(key) as unknown as {

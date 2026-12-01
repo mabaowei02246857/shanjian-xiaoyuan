@@ -51,6 +51,58 @@ export const SKILL_XP: Readonly<Record<SkillId, Readonly<Record<string, number>>
   },
 };
 
+/**
+ * 技能等级被动加成（2026-11-29 完备化②；2026-11-30 补齐 farming / foraging）。
+ *
+ * 轻量被动提效：只放宽操作容错 / 小幅情感增益，**不解锁配方、不改动定价与产量路径**。
+ * 倍率表按下标即等级（0~4）给系数；0 级为基准 1.0。fishing（收线绿区宽度）、
+ * social（送礼好感）走这张倍率表；farming / foraging 的提效是「宽容天数 / 减少敲击」
+ * 这类非倍率口径，另见下方 `WILT_TOLERANCE_BY_LEVEL` / `FORAGING_HITS_SAVED_BY_LEVEL`，
+ * 表里这两条保留基准 1.0、不参与倍率消费。
+ */
+export const SKILL_PASSIVE: Readonly<Record<SkillId, readonly number[]>> = {
+  farming: [1, 1, 1, 1, 1],
+  foraging: [1, 1, 1, 1, 1],
+  fishing: [1, 1.05, 1.1, 1.15, 1.2],
+  social: [1, 1, 1.1, 1.15, 1.2],
+};
+
+/** 取某技能当前等级的被动系数；等级越界按 0 / 满级钳制 */
+export function passiveFactor(skill: SkillId, level: number): number {
+  const table = SKILL_PASSIVE[skill];
+  const idx = Math.max(0, Math.min(MAX_SKILL_LEVEL, Math.floor(level)));
+  return table[idx];
+}
+
+/** 等级 → 索引的统一钳制（非法 / 越界等级回退 0 级或满级） */
+function clampLevel(level: number): number {
+  return Math.max(0, Math.min(MAX_SKILL_LEVEL, Math.floor(level)));
+}
+
+/**
+ * farming 等级 → 额外宽容的断水天数（2026-11-30）。
+ * 基准连续断水 3 天即枯萎（见 `cropSystem.WILT_AFTER_DRY_DAYS`）；高等级只放宽失败
+ * 惩罚，**不增加产出、不改定价与品质判定**。0/1 级不宽容，2/3 级 +1 天，满级 +2 天。
+ */
+export const WILT_TOLERANCE_BY_LEVEL: readonly number[] = [0, 0, 1, 1, 2];
+
+/** 取耕种等级对应的额外宽容断水天数；等级越界钳制 */
+export function wiltToleranceDays(level: number): number {
+  return WILT_TOLERANCE_BY_LEVEL[clampLevel(level)];
+}
+
+/**
+ * foraging 等级 → 伐木减少的敲击次数（2026-11-30）。
+ * 只省力气、不提高单次产出；与锋利斧头升级**取较优、不叠加**（在 facilitySystem
+ * 内取两者最小值）。0/1 级不减，2/3 级 -1 下，满级 -2 下。
+ */
+export const FORAGING_HITS_SAVED_BY_LEVEL: readonly number[] = [0, 0, 1, 1, 2];
+
+/** 取觅食等级对应的减免敲击次数；等级越界钳制 */
+export function foragingHitsSaved(level: number): number {
+  return FORAGING_HITS_SAVED_BY_LEVEL[clampLevel(level)];
+}
+
 /** 经验值 → 等级（纯函数）。非法 / 负经验回退 0 级 */
 export function levelForXp(xp: number): number {
   if (!Number.isFinite(xp) || xp <= 0) return 0;

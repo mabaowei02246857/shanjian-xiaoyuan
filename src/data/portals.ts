@@ -246,24 +246,11 @@ export const DOOR_PORTALS: readonly DoorPortalSpec[] = [
     id: 'mine-in', at: { x: 8, y: 160 }, front: { x: 8, y: 161 },
     art: 'cave', tone: 'daylight', solid: true, w: 40, h: 40,
   }),
-  // 村东空地 ↔ 集市屏（2026-11-22）：两扇都是露天乡集，往门里看是天光。
-  // 村侧这扇关门也要挡门洞：门前是开阔空地、南北都走得通，若不挡，玩家直冲会在
-  // 开门的 340ms 等待期内穿过门洞格、脱离触发格，看着像「穿过门却没进集市」。
-  // 挡一格后玩家必然停在门前格推门，门开再进，与院子北口通大田那扇门同构。
-  makeDoor({
-    id: 'market-out', at: { x: 37, y: 58 }, front: { x: 37, y: 59 },
-    art: 'leaf', tone: 'daylight', solid: true, w: 40, h: 40, label: '集市',
-  }),
-  makeDoor({
-    // 集市北墙门：楣上方会被屏顶裁掉、门槛下方又压站位，故不挂匾；回村靠北墙门、土路与落地提示指引。
-    id: 'market-in', at: { x: 37, y: 180 }, front: { x: 37, y: 181 },
-    art: 'leaf', tone: 'daylight', solid: true, w: 40, h: 40,
-  }),
 ];
 
 /** 四个区域出口：两条南北向的村道 + 院子南口 + 河边北口 */
 export const EXIT_PORTALS: readonly ExitPortalSpec[] = [
-  makeExit({ id: 'yard-to-village', at: { x: 4, y: 17 }, region: 'yard', edge: 'bottom', dir: 'down', label: '村口 · 去村里' }),
+  makeExit({ id: 'yard-to-village', at: { x: 12, y: 17 }, region: 'yard', edge: 'bottom', dir: 'down', label: '村口 · 去村里' }),
   makeExit({ id: 'village-to-yard', at: { x: 11, y: 44 }, region: 'village', edge: 'top', dir: 'up', label: '回院子' }),
   makeExit({ id: 'village-to-river', at: { x: 26, y: 56 }, region: 'village', edge: 'bottom', dir: 'down', label: '去河边' }),
   makeExit({ id: 'river-to-village', at: { x: 4, y: 64 }, region: 'river', edge: 'top', dir: 'up', label: '回村里' }),

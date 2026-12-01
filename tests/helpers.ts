@@ -51,7 +51,9 @@ export function makeWorld() {
   const economy = new EconomySystem(bus, inventory);
   const relation = new RelationSystem(bus);
   const hotbar = new HotbarSystem(bus);
-  const farm = new FarmSystem(bus, time, inventory);
+  // 技能先于 farm/facility 创建：把只读视图注入二者，耕种宽容与觅食减次才能在单测世界里复现
+  const skill = new SkillSystem(bus);
+  const farm = new FarmSystem(bus, time, inventory, undefined, undefined, [], skill);
   const save = new SaveSystem(bus, store, () => 1_700_000_000_000);
   // 多平行时空：测试世界默认带一个「测试时空」槽并设为激活，
   // 这样 save()/load() 开箱即用，不必每个测试先建槽。
@@ -68,12 +70,11 @@ export function makeWorld() {
     restore: false,
     slotId: () => save.activeSlot,
   });
-  const facility = new FacilitySystem(bus, time, inventory, upgrades, economy);
+  const facility = new FacilitySystem(bus, time, inventory, upgrades, skill);
   const collection = new CollectionSystem(bus);
   const delivery = new DeliverySystem(bus, time, inventory, economy);
   const quest = new QuestSystem(bus, time);
   const weather = new WeatherSystem(bus, time);
-  const skill = new SkillSystem(bus);
   const story = new StorySystem(bus);
   const npcSchedule = new NpcScheduleSystem(bus);
   const npcMemory = new NpcMemorySystem(bus);

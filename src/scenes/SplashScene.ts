@@ -8,9 +8,9 @@ import { UI } from './ui/theme';
 /**
  * 开屏（Splash）：进入游戏前的短暂品牌动画。
  *
- * 定位：产品化的第一印象，不是标题菜单（本游戏没有独立存档选择菜单，
- * 开局直接进 FarmScene）。这里只做一段「暖色山间晨景 + 木牌标题」的
- * 轻动画，约 2.6 秒后自动淡出进入农场；点击任意处 / 空格 / 回车可立即跳过。
+ * 定位：产品化的第一印象，一段「暖色山间晨景 + 木牌标题」的轻动画，
+ * 约 2.6 秒后自动淡出进入标题 / 存档选择场景（TitleScene）；点击任意处 /
+ * 空格 / 回车可立即跳过。
  *
  * 全部程序化绘制，不依赖外部图片；配色沿用星露谷式饱和暖调。
  *
@@ -236,7 +236,7 @@ export class SplashScene extends Phaser.Scene {
     // 与 FarmScene 的 260ms 淡入拼成一次穿黑转场（ui/theme.ts 的 MOTION 刻度）
     this.cameras.main.fadeOut(380, 0x000000, 1);
     this.cameras.main.once('camerafadeoutcomplete', () => {
-      this.scene.start('FarmScene');
+      this.scene.start('TitleScene');
     });
   }
 }

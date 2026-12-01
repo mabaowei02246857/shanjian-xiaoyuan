@@ -135,6 +135,8 @@ export const PROCESSED_IDS = {
   jam: 'produce:jam',
   /** 鱼干：鲜鱼风干 */
   fishDried: 'produce:fish-dried',
+  /** 火腿：猪肉腌熏深加工（阶段 3） */
+  ham: 'produce:ham',
 } as const;
 
 /**
@@ -247,6 +249,7 @@ const MISC_ITEMS: readonly ItemConfig[] = [
   { id: PROCESSED_IDS.chiliDried, kind: 'produce', cropId: 'wild', name: '干辣椒', price: 34 },
   { id: PROCESSED_IDS.jam, kind: 'produce', cropId: 'wild', name: '果酱', price: 20 },
   { id: PROCESSED_IDS.fishDried, kind: 'produce', cropId: 'wild', name: '鱼干', price: 22 },
+  { id: PROCESSED_IDS.ham, kind: 'produce', cropId: 'wild', name: '火腿', price: 38, desc: '猪肉腌熏而成的深加工品，比鲜猪肉耐存价高' },
 
   { id: MATERIAL_IDS.fiber, kind: 'material', cropId: 'material', name: '纤维', price: 3, desc: '清杂草得来的。按 C 制造：2 份搓 3 个鱼饵' },
   { id: MATERIAL_IDS.stone, kind: 'material', cropId: 'material', name: '石料', price: 4, desc: '搬石头得来的。按 C 制造：做木箱、大号水壶都要它' },
