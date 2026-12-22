@@ -11,6 +11,7 @@ import {
 } from '../config';
 import {
   currentZoom,
+  getZoom,
   onViewportChange,
   stepZoom,
   viewportHeight,
@@ -362,8 +363,8 @@ const DEPTH_NPC = 8;
 // 林地可砍树：比原 0.92 放大以符合真实比例，但不过度——1.15+ 树冠会盖住
 // 两格、玩家站树后看不见自己，故取 1.18 兼顾放大与可见性。
 const TREE_SCALE = 1.18;
-/** 铜矿石 AI 插画（96×96）在场景里缩到约 22px 高 */
-const ORE_ART_SCALE = 22 / 96;
+/** 铜矿石 AI 插画（96×96）在场景里缩到约 26px 高 */
+const ORE_ART_SCALE = 26 / 96;
 
 const DEPTH_PLAYER = 10;
 
@@ -1263,7 +1264,9 @@ export class FarmScene extends Phaser.Scene {
    * 连续缩放：滚轮上滚放大、下滚缩小，每步 0.12，夹在 [1, 2]（上限 2 倍）。
    *
    * 缩放叠在基础 zoom 上（见 layout.stepZoom），窗口 resize 重算基础值后保留
-   * 当前倍率。放大后可视区变小，bounds 由 Phaser 自动收边，不会露出世界外。
+   * 当前倍率。每次缩放后必须重算 syncCameraRegion：相机上下外探量随 userZoom
+   * 换算（见该方法注释），只 setZoom + followPlayer 会让旧档位的 bounds 卡在
+   * 新档位上，表现为「放大走到边缘后缩小，人物与贴边部件被顶栏/底栏遮挡」（#322）。
    * 屏幕固定的远景层（A 方案）随倍率同步抵消缩放。
    */
   private bindZoomWheel(): void {
@@ -1277,8 +1280,8 @@ export class FarmScene extends Phaser.Scene {
       stepZoom(dir, 0.12);
       this.cameras.main.setZoom(currentZoom());
       this.syncBackdropZoom();
-      // 立即把镜头重新对准角色（bounds 内自动收边），下一帧 followPlayer 也会跟上
-      this.followPlayer();
+      // 重算当前档位的相机 bounds 并立即对准角色（内部 snapCamera → followPlayer）
+      this.syncCameraRegion();
     };
     canvas.addEventListener('wheel', onWheel, { passive: false });
     this.events.once(Phaser.Scenes.Events.SHUTDOWN, () => {
@@ -2046,7 +2049,9 @@ export class FarmScene extends Phaser.Scene {
           villageFrame ?? undefined,
         )
         .setOrigin(0.5, 1)
-        .setScale(hasHouseSprite ? 1.35 : 1)
+        // 2026-12-08 #321：缩放收到 1.0，使屋顶顶回到村区顶（1280）以内，
+        // 不再探进上一区与南墙横带/家具叠压；底面锚点不变，门洞与 NPC 站位对齐不动。
+        .setScale(hasHouseSprite ? 1.0 : 1)
         .setDepth(DEPTH_SCENERY);
     });
 
@@ -2340,27 +2345,6 @@ export class FarmScene extends Phaser.Scene {
         .setDepth(DEPTH_SCENERY);
       this.occluders.push({ img, hidden: false });
     }
-
-    // ---- 院子东：旧鸡舍已迁出（2026-11-24）----
-    // 鸡群、蛋窝（按在栏鸡占窝，封顶 10）与整圈围栏都已迁回院子西侧（见 createWestBarns），
-    // 原址只留一块搬迁指路牌：玩家回到空草地时不会对着空地找鸡。
-    const coopSignX = 36.5 * TILE;
-    const coopSignY = 16.5 * TILE;
-    const coopSign = this.add.graphics().setDepth(DEPTH_SCENERY + 0.3);
-    coopSign.fillStyle(0x4b3526, 1);
-    coopSign.fillRect(coopSignX - 2, coopSignY + 8, 4, 16);
-    coopSign.fillStyle(0x6a4a30, 1);
-    coopSign.fillRect(coopSignX - 42, coopSignY - 10, 84, 24);
-    coopSign.fillStyle(0xd2b47a, 0.95);
-    coopSign.fillRect(coopSignX - 39, coopSignY - 7, 78, 18);
-    addText(this, coopSignX, coopSignY + 2, '畜棚已迁至院西 ←', {
-      fontFamily: FONT_FAMILY,
-      fontSize: '10px',
-      color: '#4b3526',
-      fontStyle: 'bold',
-    })
-      .setOrigin(0.5, 0.5)
-      .setDepth(DEPTH_SCENERY + 0.4);
 
     // 晒场：一片压实的浅色地面
     g.fillStyle(0xd8c79a, 0.55);
@@ -2780,6 +2764,12 @@ export class FarmScene extends Phaser.Scene {
             img.setDepth(DEPTH_SCENERY + 2);
             // 矿石插画自带目标缩放：渲染复位时按它还原，不被下面的 setScale(1) 覆盖
             if (oreArt) (img as unknown as { baseScale: number }).baseScale = ORE_ART_SCALE;
+            // 矿石脚下一层柔和贴地投影：把矿石从碎石泥地上托起来，免得和满地灰白碎石混成一团
+            if (f.visual!.icon === 'ore') {
+              this.add
+                .ellipse(s.x, s.y + TILE / 2 - 2, 24, 8, 0x000000, 0.22)
+                .setDepth(DEPTH_SCENERY + 1);
+            }
             // 歪的 / 侧躺的蛋：绕自身中心旋转，命中区跟着贴图一起转
             if (eggPose && eggPose.angle !== 0) img.setAngle(eggPose.angle);
             // 小图标（蛋/果/菌/鱼）贴图只有 20~28px，命中区跟着贴图走会偏窄 ——
@@ -7763,24 +7753,34 @@ export class FarmScene extends Phaser.Scene {
    * 表现为「人已经到村里了，画面却还停在院子」。
    */
   /**
-   * 把相机锁在当前区域内，bounds 高度=区高、不外探（2026-11-02 由外探+遮罩改为封死）。
+   * 把相机锁在当前区域内；上下沿各留一段随缩放档位换算的外探（2026-12-08 #322 / #323）。
    *
-   * 旧方案让下沿外探 `HUD_BOTTOM_H` 给脚下让位、再用不透明遮罩条盖住漏入的
-   * 相邻区；遮罩深铺进相邻区并抬高层级后会反向盖住隔壁地板/庭院（即「整屏纯绿
-   * 只剩小人」），且静态遮罩无法同时满足「上一区外探盖住本区」与「本区贴顶看到自己」。
-   * 封死后相机根本到不了区外，也就不需要遮罩。底部工具栏是 UIScene 独立叠加层，
-   * 按视口高度贴底，不依赖相机外探让位。
+   * 可见画框上沿被顶栏遮挡带盖住、下沿被底部工具栏盖住，真正可见的世界区间是
+   * [worldView.y + inset.top / camZoom, worldView.bottom - inset.bottom / camZoom]，
+   * camZoom 为相机真实缩放 currentZoom（基础缩放 × userZoom）。
+   *
+   * 上沿外探按 userZoom 换算（#321/#322 既定平衡，刚够露出探顶村屋屋顶与贴顶门框）；
+   * 下沿外探按 currentZoom 换算（#323），使可见底沿对齐本区边界，不再漏除基础缩放
+   * 而越界钻进下方相邻区顶部。玩家走到区顶/区底边缘时，相机仍有余量把人物让进可见区。
+   *
+   * 左右没有相邻纵向区，横向仍保留侧栏安全内边距，让贴边角色不钻进侧栏后面。
    */
   private syncCameraRegion(): void {
     this.updateCameraSafeInsets();
-    // 按区封死：bounds 高度=区高，相机不外探到相邻区。配合删除边界遮罩，
-    // 既消除「纯绿盖住全屋」，也消除「本区顶部露出上一区绿带 / 院底漏出门字」。
-    // 底部工具栏是 UIScene 独立叠加层，按视口贴底，不依赖相机外探让位。
+    const { left, right, top, bottom } = this.cameraSafeInsets;
+    const regionTopY = regionTop(this.regionId);
+    const userZoom = Math.max(0.01, getZoom());
+    // 上沿保留 #321/#322 的既定平衡：外探量按 userZoom 换算，刚够把探过区顶的
+    // 村屋屋顶与贴顶门框抬进可见画框（不再随基础缩放收窄，避免屋顶回潮被裁）。
+    const topOverscan = top / userZoom;
+    // 下沿按相机真实缩放 currentZoom（= 基础缩放 × userZoom）换算：可见底沿对齐
+    // 本区边界，不再因漏除基础缩放而越界钻进下方相邻区顶部（#323 底部渗漏回潮）。
+    const bottomOverscan = bottom / currentZoom();
     this.cameras.main.setBounds(
-      -this.cameraSafeInsets.left,
-      regionTop(this.regionId) - this.cameraSafeInsets.top,
-      WORLD_WIDTH + this.cameraSafeInsets.left + this.cameraSafeInsets.right,
-      REGION_HEIGHT + this.cameraSafeInsets.top + this.cameraSafeInsets.bottom,
+      -left,
+      regionTopY - topOverscan,
+      WORLD_WIDTH + left + right,
+      REGION_HEIGHT + topOverscan + bottomOverscan,
     );
     this.snapCamera();
   }

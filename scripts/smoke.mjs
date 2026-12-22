@@ -1835,9 +1835,9 @@ async function main() {
 
   const farmTexts = JSON.parse(await evaluate(client, `JSON.stringify(window.__SJY__.debug.texts().map((x) => x.t))`));
   check(
-    '三棚各有中文牌，旧院地址有迁回院西的指示牌',
-    ['鸡棚', '猪棚', '牛棚', '畜棚已迁至院西 ←'].every((t) => farmTexts.includes(t)),
-    `牌面：${['鸡棚', '猪棚', '牛棚', '畜棚已迁至院西 ←'].map((t) => `${t}=${farmTexts.includes(t)}`).join('，')}`,
+    '三棚各有中文牌',
+    ['鸡棚', '猪棚', '牛棚'].every((t) => farmTexts.includes(t)),
+    `牌面：${['鸡棚', '猪棚', '牛棚'].map((t) => `${t}=${farmTexts.includes(t)}`).join('，')}`,
   );
 
   const eggsDay0 = JSON.parse(await evaluate(client, `JSON.stringify(window.__SJY__.debug.coopEggs())`));

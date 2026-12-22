@@ -1148,6 +1148,8 @@ export class UIScene extends Phaser.Scene {
       () => toolCenterX(0) - TOOL_SLOT / 2 - 8,
     );
     toolPlate.setStrokeStyle(1, UI.colors.strokeDark, 0.8);
+    // 背板随工具条一起显隐：否则进屋藏起格子图标后，会留下一排空背板槽
+    this.toolBarObjects.push(toolPlate);
 
     TOOLS.forEach((tool, i) => {
       const cy = SLOT_CENTER_Y();
@@ -3642,7 +3644,9 @@ export class UIScene extends Phaser.Scene {
     // 工具条只在**户外**显示，进屋即隐。背包与菜单按钮任何区域都留着 ——
     // 屋里用不到锄头镰刀，但「我有什么」和「下一天」在屋里照样要看。
     // （曾经把整组底部界面都藏掉，结果出生点就在屋里 —— 玩家开局第一屏是空的。）
-    const inRoom = INTERIOR_REGION_IDS.includes(spec.id);
+    // 矿洞虽按室内处理（脚步声 / 小地图侧标），但它是采矿作业场景、要拿锄头敲矿石，
+    // 工具条必须留；只有纯起居室（自家屋 / 邻居屋）才把农具工具条藏起来。
+    const inRoom = spec.id !== 'cave' && INTERIOR_REGION_IDS.includes(spec.id);
     if (inRoom !== this.hudHidden) {
       this.hudHidden = inRoom;
       for (const obj of this.toolBarObjects) obj.setVisible(!inRoom);
